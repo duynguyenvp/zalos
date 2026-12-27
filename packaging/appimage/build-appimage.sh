@@ -480,7 +480,7 @@ if [ -f "${TOOL}" ] && [ -x "${TOOL}" ]; then
         fi
     fi
 
-    UPDATE_INFO="gh-releases-zsync|cpfriend1721994|zalos|latest|Zalos-*-${ARCH}.AppImage.zsync"
+    UPDATE_INFO="gh-releases-zsync|duynguyenvp|zalos|latest|Zalos-*-${ARCH}.AppImage.zsync"
     RUNTIME_ARGS=(-n -u "${UPDATE_INFO}" --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 --mksquashfs-opt -b --mksquashfs-opt 1M)
     [ -s "${RUNTIME_FILE}" ] && RUNTIME_ARGS+=(--runtime-file "${RUNTIME_FILE}")
 

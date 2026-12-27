@@ -11,7 +11,7 @@ Version:        %{zalos_version}
 Release:        1%{?dist}
 Summary:        Native Qt6 (C++/QML) messaging client for Zalo on Linux
 License:        MIT AND BSD-3-Clause AND OFL-1.1
-URL:            https://github.com/cpfriend1721994/zalos
+URL:            https://github.com/duynguyenvp/zalos
 
 Requires:       mesa-libGL
 Requires:       mesa-libEGL

@@ -5,7 +5,7 @@ TAG="${1:?usage: ci-release-notes.sh <tag> [output-file]}"
 OUT="${2:-release-notes.md}"
 
 CHANGELOG="${CHANGELOG:-CHANGELOG.md}"
-REPO="${GITHUB_REPOSITORY:-cpfriend1721994/zalos}"
+REPO="${GITHUB_REPOSITORY:-duynguyenvp/zalos}"
 WEBSITE="https://zalos.pages.dev/"
 
 VERSION="${TAG#v}"

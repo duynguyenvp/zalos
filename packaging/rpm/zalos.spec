@@ -9,7 +9,7 @@ Version:        1.3.4
 Release:        1%{?dist}
 Summary:        Native Qt6 (C++/QML) messaging client for Zalo on Linux
 License:        MIT AND BSD-3-Clause AND OFL-1.1
-URL:            https://github.com/cpfriend1721994/zalos
+URL:            https://github.com/duynguyenvp/zalos
 Source0:        %{name}-%{version}.tar.gz
 
 %global __provides_exclude_from ^%{_libdir}/%{name}/(qt6)/.*$

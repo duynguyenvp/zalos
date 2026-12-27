@@ -2261,21 +2261,21 @@ Item {
                                         variant: "secondary"
                                         iconName: "open_external"
                                         text: I18n.t("Nhật ký thay đổi", "Changelog")
-                                        onClicked: ZaloClient.openExternalUrl("https://github.com/cpfriend1721994/zalos/releases")
+                                        onClicked: ZaloClient.openExternalUrl("https://github.com/duynguyenvp/zalos/releases")
                                     }
 
                                     ZButton {
                                         variant: "secondary"
                                         iconName: "globe"
                                         text: "GitHub"
-                                        onClicked: ZaloClient.openExternalUrl("https://github.com/cpfriend1721994/zalos")
+                                        onClicked: ZaloClient.openExternalUrl("https://github.com/duynguyenvp/zalos")
                                     }
 
                                     ZButton {
                                         variant: "secondary"
                                         iconName: "help"
                                         text: I18n.t("Báo lỗi", "Report issue")
-                                        onClicked: ZaloClient.openExternalUrl("https://github.com/cpfriend1721994/zalos/issues")
+                                        onClicked: ZaloClient.openExternalUrl("https://github.com/duynguyenvp/zalos/issues")
                                     }
                                 }
 

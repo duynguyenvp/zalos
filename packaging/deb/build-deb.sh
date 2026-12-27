@@ -57,7 +57,7 @@ Maintainer: Zalos Developers <noreply@zalos.invalid>
 Installed-Size: ${INSTALLED_SIZE}
 Section: net
 Priority: optional
-Homepage: https://github.com/cpfriend1721994/zalos
+Homepage: https://github.com/duynguyenvp/zalos
 Depends: ${PKG_DEPENDS}
 Recommends: libopenh264-7 | libopenh264-8
 Suggests: cups-client
