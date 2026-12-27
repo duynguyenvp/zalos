@@ -5,10 +5,10 @@
 %global _find_debuginfo_dwz_opts %{nil}
 
 Name:           zalos
-Version:        1.3.4
+Version:        1.7.4
 Release:        1%{?dist}
 Summary:        Native Qt6 (C++/QML) messaging client for Zalo on Linux
-License:        MIT AND BSD-3-Clause AND OFL-1.1
+License:        MIT AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0 AND OFL-1.1 AND LGPL-2.1-or-later AND LGPL-3.0-only AND Unicode-3.0
 URL:            https://github.com/duynguyenvp/zalos
 Source0:        %{name}-%{version}.tar.gz
 
@@ -24,6 +24,7 @@ BuildRequires:  openh264-devel
 BuildRequires:  zlib-devel
 BuildRequires:  openssl-devel
 BuildRequires:  xz-devel
+BuildRequires:  libzstd-devel
 BuildRequires:  desktop-file-utils
 
 Requires:       mesa-libGL
@@ -36,14 +37,16 @@ Requires:       libxkbcommon-x11
 Requires:       libwayland-client
 Requires:       libwayland-cursor
 Requires:       libwayland-egl
-Requires:       xcb-util-cursor
 Requires:       openssl-libs
+Requires:       libcurl.so.4()(64bit)
 Requires:       xz-libs
 Requires:       zlib
 Requires:       libzstd
-Requires:       libpng
+Requires:       libbrotli
+Requires:       libdrm
 Requires:       libicu
 Requires:       pulseaudio-libs
+Requires:       libXext
 Requires:       libXrandr
 Requires:       krb5-libs
 Recommends:     openh264
@@ -82,14 +85,160 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 %{_libexecdir}/%{name}/zalos-call-audio
 %{_libdir}/%{name}/qt6
 %license %{_datadir}/licenses/%{name}/zcall-cpp.LICENSE
+%license %{_datadir}/licenses/%{name}/LICENSE
+%license %{_datadir}/licenses/%{name}/THIRD_PARTY_NOTICES.md
+%license %{_datadir}/licenses/%{name}/licenses/*
 %{_datadir}/applications/%{name}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
 %{_datadir}/metainfo/io.github.cpfriend1721994.zalos.metainfo.xml
-%{_datadir}/%{name}/fonts/ZalosEmoji-CBDT.ttf
+%{_datadir}/%{name}/fonts/TwemojiMozilla.ttf
 %{_datadir}/%{name}/fonts/NotoSans-VF.ttf
 %license %{_datadir}/%{name}/fonts/NotoSans-OFL.txt
+%license %{_datadir}/%{name}/fonts/TwemojiMozilla-CC-BY-4.0.txt
 
 %changelog
+* Fri Dec 25 2026 Zalos Team <dev@zalos.local> - 1.7.4-1
+- Stop redrawing the window without need while reading older messages.
+
+* Fri Dec 25 2026 Zalos Team <dev@zalos.local> - 1.7.3-1
+- Show who reacted in a small menu right above the reactions, on hover or click.
+- Forward a whole album; view and draw on a waiting picture before sending.
+- Keep tags in single photo captions; less memory in open chats.
+- Simpler settings pages; optionally open the last chat at startup.
+- Reload pictures that failed on a weak network; keep the window size after clicking a notification.
+- Give memory back after a minute without use, also with the window open.
+- Less memory for rounded pictures, avatars and conversation rows.
+
+* Thu Dec 24 2026 Zalos Team <dev@zalos.local> - 1.7.2-1
+- Translate photo captions, video captions and link messages.
+- Switching back to a conversation left at the bottom returns to its newest message.
+- Notice a lost network sooner while a VPN stays up; less memory for hidden interface parts and viewed pictures.
+- Lighter chat scrolling; no black band on the ended call screen; actions on just-sent messages.
+
+* Wed Dec 23 2026 Zalos Team <dev@zalos.local> - 1.7.1-1
+- Release graphics memory while the window is hidden (hardware acceleration), smaller texture atlas and fewer mipmaps.
+- More visible jump-to-latest button, calmer pinned message bar, timestamped screenshot and edited photo file names.
+
+* Sun Dec 20 2026 Zalos Team <dev@zalos.local> - 1.7.0-1
+- Optional system SQLite via ZALOS_SYSTEM_SQLITE (off by default; the bundled SQLite stays the default).
+
+* Sun Dec 20 2026 Zalos Team <dev@zalos.local> - 1.6.5-1
+- Chat scroll state, message row layout data, link text and extra data cached per message; composer send, message menu and conversation switch moved to the core.
+
+* Sat Dec 19 2026 Zalos Team <dev@zalos.local> - 1.6.4-1
+- Offline data is fully written when the app closes; shutdown always waits for the sync worker (PR #91).
+
+* Fri Dec 18 2026 Zalos Team <dev@zalos.local> - 1.6.3-1
+- Lower chat and idle memory usage (StyledText message bubbles, avoid duplicate photo caching, smaller cacheBuffer and raw cache cap, trim when minimized).
+
+* Thu Dec 17 2026 Zalos Team <dev@zalos.local> - 1.6.2-1
+- Conversation info can delete a chat's history, like Zalo PC (#85).
+- Copy group link moved to the chat header, next to search.
+- Storage settings list saved media per chat and clear several chats' saved data at once; messages are kept (#85).
+
+* Wed Dec 16 2026 Zalos Team <dev@zalos.local> - 1.6.1-1
+- Smoother chats: out-of-order confirms, deletions and edits update only the affected rows; search uses a time index.
+- Tooltips and message parts load only when needed; chat, call and conversation info screens split into lazy parts.
+- Fixed data from a previous account after signing out, early success notices, and screen-share temporary files.
+
+* Tue Dec 15 2026 Zalos Team <dev@zalos.local> - 1.6.0-1
+- Group management and community improvements, seen-by backup preservation, theme upgrades, and chat performance and layout fixes.
+
+* Mon Dec 14 2026 Zalos Team <dev@zalos.local> - 1.5.5-1
+- No more crashes when downloading media or link previews from old or broken servers; failed media is retried once (#82).
+- Pictures, files and link previews download through libcurl; the package now requires it.
+- Group description changes from other devices show at once with a notice in the chat.
+- Label menu on the rail, Conversation bar settings tab and label icons in the chat list.
+- Group description editing, group actions by role and disappearing messages in Conversation info.
+- Profile-style contact card, profile cover, QR code sharing; Add to groups and Share contact card in the chat header.
+- Photo collage for photos sent together; group chat rows show who is typing.
+- Fixed font picker names, one-line message box hint and forwarding memory use.
+- Lower memory at start-up; notification sounds play through the system sound player.
+
+* Sun Dec 13 2026 Zalos Team <dev@zalos.local> - 1.5.4-1
+- Touch screens: long-press menus, swipe to reply, swipe chat rows for pin, mute and archive, pinch to zoom images, bottom-sheet menus in narrow windows.
+- Personal QR codes: show, copy, save or share your QR code, and open other people's QR links.
+- Contacts tabs for Official accounts, Strangers and deleted accounts.
+- Forward a message to several chats at once; recall shows a 3-second undo countdown.
+- Keyboard focus moves between the chat list and the conversation with Left, Escape and Up (#81).
+- The monochrome tray icon is a symbolic Z that follows the panel colours.
+- Compute several list labels and counts natively; typed row views replace untyped data.
+
+* Sat Dec 12 2026 Zalos Team <dev@zalos.local> - 1.5.3-1
+- Monochrome tray icon is now a plain Z mark, without the round background.
+- Section and linked-device icons are round and use the theme accent colour.
+- Opening a conversation with the mouse moves keyboard focus to the list, so arrow keys scroll it.
+
+
+* Fri Dec 11 2026 Zalos Team <dev@zalos.local> - 1.5.2-1
+- Add a monochrome tray icon option that follows the light or dark interface.
+- Pin GitHub Actions to commit SHAs, and update the security policy and repository settings.
+
+* Thu Dec 10 2026 Zalos Team <dev@zalos.local> - 1.5.1-1
+- Fix recalls so only the original sender in the same conversation can recall a message; fix unread counts with phone-only message IDs; roll back failed backup imports.
+- Keep group history requests, QR login and login-info errors from stalling; fix sound playback freezes and duplicate sounds.
+- Move sound playback, package detection, media copies, avatar encoding and sync metadata decoding off the interface thread; cap poll, broken-media and removed-message caches.
+- Fix call controls keyboard access and interface-scale layout; remove unused code; drop the QML design support plugin from the bundle.
+- Raise QML AOT coverage to 99.07 %.
+
+* Wed Dec 09 2026 Zalos Team <dev@zalos.local> - 1.5.0-1
+- Move the bundled runtime to Qt 6.12.1 LTS with FFmpeg 9.0.2, libva and fcitx5-qt 5.1.17; ship the LICENSE, third-party notices and LGPL texts.
+- Add customizable outgoing call ringback with custom audio files and auto-preview (#70), new-owner picker when leaving a group as owner, Telegram-style right-click Formatting submenu, dedicated top formatting bar for 1-row chat, right-click Save bank account on bank cards, and 6-provider map selection (Google Maps, Apple Maps, OpenStreetMap, HERE WeGo, Waze, Vietmap) in Chat settings and location menus.
+- Improve file message cards (separate Download/Open/Folder buttons, 2-line wide filenames with hover tooltip, expanded file-type badges), widen font picker by 1.5x, align semantic icons across views, and fix Navigation bar toggle alignment.
+- Optimize memory usage, startup/database overhead, scrolling smoothness, and QML AOT compilation (98.98%).
+- Fix MediaArchive startup SSL crash loop (#69) and 11 async shutdown crash risks.
+- Fix birthday update format, color emoji on reaction jump button, automatic/manual retry for newly uploaded mobile photos, silent-leave wrapping, read-only left groups with Delete conversation, Linked devices badge, bank card echo revert/holder display/width, two-view Bank accounts modal with flat logos and QR popup, loading/placeholder flashes across views, first-open draft restoration, and media viewer video retry.
+
+* Tue Dec 08 2026 Zalos Team <dev@zalos.local> - 1.4.5-1
+- Add 5% interface scale slider (80%-150%), dedicated Navigation bar tab with 4 label tag themes, and smart name/phone/@username search (related to #67).
+- Add Zalos window, chat-area, and screen-region screenshot studio with blur redaction, crop, and styled-frame preview.
+- Add friend request notifications/badges, 2-way synced Priority/Other inbox with Other unread badge, media viewer retry, visual message box previews, and redesigned Security settings with linked devices.
+- Fix dark/system theme button and selection contrast, Received tab layout, friend-accepted notices, photo URL/path leaks, and .ubuntu24.04 .deb release naming (fixes #68).
+
+* Mon Dec 07 2026 Zalos Team <dev@zalos.local> - 1.4.4-1
+- System theme gives every button type the desktop palette; danger buttons keep Zalos red.
+- Label and conversation filter menus open on hover, fit long labels at any zoom and stay in the window.
+- Group calls show as call cards; recalled messages, chat status and special notices follow the app language.
+- Friend requests show counts per tab and refresh without a Reload button; switching categories no longer closes the app.
+- Message and ringtone pickers have a preview button; poll voters view redesigned.
+- Clear and delete buttons use filled red; send buttons use filled blue.
+- Start sync beside its description; auto-save switches in backup order; storage sections reordered.
+- Default like reaction shows in colour again; emoji search hint and filter tabs fit at 125 % and 150 % zoom.
+
+* Sat Dec 05 2026 Zalos Team <dev@zalos.local> - 1.4.3-1
+- Show the message and ringtone sound lists in Settings › Notifications again.
+
+* Sat Dec 05 2026 Zalos Team <dev@zalos.local> - 1.4.2-1
+- Fix startup inside Firejail and with QML_DISABLE_DISK_CACHE set.
+- Keep scheduled messages on sign-out and the live database untouched during PC backup import.
+- Stay paused after Zalo is opened elsewhere; keep unread sync and group history loading.
+- Apply graphics changes on restart and fix --check-deps.
+- Fix the search shortcut on the lock screen, profile online status and other interface issues.
+- Confirm unfriend, report, Community upgrade and catalog deletes; check reminder dates.
+- Keep sound previews and chat history loading per chat; release memory from Mark as read.
+* Fri Dec 04 2026 Zalos Team <dev@zalos.local> - 1.4.1-1
+- Open zalo:// and zalo.me links in Zalos.
+- Fix the Add member button in group chats.
+- Fix a grey flash when opening a chat in the dark theme.
+- Preview the desktop's real colours on the System theme card.
+- Compile more of the interface ahead of time and drop the unused QtCore QML module.
+* Thu Dec 03 2026 Zalos Team <dev@zalos.local> - 1.4.0-1
+- Add a hover reaction bar on messages like Zalo PC.
+- Scrub recalled message content from local storage and backups, and discard stale in-flight media downloads.
+- Move source baseline to Qt 6.8 LTS and C++20, modularize session and settings code, and parallelize system tests.
+- Bundle Qt 6.11.3, FFmpeg 7.1.6 and a JPEG XL decoder built from libjxl 0.13.0.
+* Wed Dec 02 2026 Zalos Team <dev@zalos.local> - 1.3.6-1
+- Keep welcome buttons from overlapping at larger interface sizes.
+- Wrap long labels in Settings, Contacts and Conversation info instead of cutting them off.
+- Size drop-down lists to their longest option.
+- Add right-click actions (open, reply, forward, copy) to message search results.
+- Pause, resume, seek and stop voice messages from media keys and the desktop media widget (MPRIS).
+- Reply to the previous or next message with Ctrl+Up and Ctrl+Down.
+- Read the current Zalo Web API version at sign-in and use Zalo's current QR sign-in flow, including the second scan.
+- Retry downloads and synced phone history batches whose last write fails, instead of keeping them as complete.
+* Tue Dec 01 2026 Zalos Team <dev@zalos.local> - 1.3.5-1
+- Keep the most recent stickers in the local cache when it is full.
+- Match compact chat layout breakpoints to the chat list at scaled interface sizes.
 * Mon Nov 30 2026 Zalos Team <dev@zalos.local> - 1.3.4-1
 - Show new versions in a banner above the chat list with release notes, progress and restart.
 - Bundle Qt wayland-decoration-client plugins so GNOME Wayland keeps window buttons and resize borders (#26); add an optional Zalos window frame.

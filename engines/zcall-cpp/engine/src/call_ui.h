@@ -51,15 +51,20 @@ public:
     virtual ~UiListener() = default;
     virtual void uiHangup() = 0;
     virtual void uiMute(bool on) = 0;
+    virtual void uiRecord(bool) {}
     virtual void uiSpeaker(bool on) = 0;
     virtual void uiVideoFrame(const OutVideoFrame& f) = 0;
     virtual void uiCamera(bool on) = 0;
     virtual void uiDevice(const QString& kind, const QString& name) = 0;
     virtual void uiMicVolume(double pct) = 0;
     virtual void uiMicAutoGain(bool) {}
+    virtual void uiNoiseSuppression(bool) {}
     virtual void uiScreen(bool on) = 0;
     virtual void uiNeedKey(const QString& why, const QJsonValue& src) = 0;
     virtual void uiTile(uint32_t src, double width) = 0;
+    virtual void uiHold(bool on) = 0;
+    virtual void uiVideoUpgradeRequest() = 0;
+    virtual void uiVideoUpgradeResponse(bool accept) = 0;
 };
 
 class CallUi {
@@ -78,17 +83,21 @@ public:
     virtual bool rich() const { return false; }
     virtual void notice(const QString&, const QJsonObject& = {}) {}
     virtual void clearNotice() {}
+    virtual void setPlainMedia(bool) {}
     virtual void micVolume(int) {}
     virtual void micAutoGain(bool) {}
+    virtual void noiseSuppressionAvailable(bool) {}
     virtual void micLevel(int) {}
     virtual void peer(bool, bool, bool) {}
     virtual void setCameraEncode(const QJsonObject&) {}
     virtual void setScreenEncode(const QJsonObject&) {}
+    virtual void setNetwork(const QJsonObject&) {}
     virtual void requestKeyFrame() {}
     virtual void rename(const QString&) {}
     virtual void members(const QJsonArray&) {}
     virtual void speaking(uint32_t, bool) {}
     virtual void video(const UiVideo&) {}
+    virtual void extra(const QString&, const QJsonValue&) {}
 
 protected:
     UiListener* m_listener{nullptr};

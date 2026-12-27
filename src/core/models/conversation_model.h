@@ -2,6 +2,7 @@
 
 #include <QtQml/qqmlregistration.h>
 
+#include "base/dense_hash.h"
 #include <QAbstractListModel>
 #include <QString>
 #include <QSet>
@@ -17,22 +18,23 @@ struct ConversationItem {
     QString name;
     QString lastMessage;
     QString timestampStr;
-    int unreadCount{0};
-    bool isOnline{false};
-    bool isPinned{false};
     QString avatarUrl;
     QString category{"priority"};
     QString senderPrefix{""};
-    bool isMuted{false};
     QString tag{""};
     QString tagColor{""};
+    QString typingName{""};
+    QString foldedName;
+    qint64 lastTs{0};
+    int unreadCount{0};
     int labelId{0};
     int memberCount{0};
+    bool isOnline{false};
+    bool isPinned{false};
+    bool isMuted{false};
     bool isGroup{false};
-    qint64 lastTs{0};
     bool isTyping{false};
     bool hasUnreadMention{false};
-    QString foldedName;
 };
 
 class ConversationModel : public QAbstractListModel {
@@ -43,9 +45,9 @@ class ConversationModel : public QAbstractListModel {
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchFilter NOTIFY filterChanged FINAL)
     Q_PROPERTY(int labelFilter READ labelFilter WRITE setLabelFilter NOTIFY filterChanged FINAL)
     Q_PROPERTY(QString typeFilter READ typeFilter WRITE setTypeFilter NOTIFY filterChanged FINAL)
-    Q_PROPERTY(bool strangerOnly READ strangerOnly WRITE setStrangerOnly NOTIFY filterChanged FINAL)
     Q_PROPERTY(QString viewMode READ viewMode WRITE setViewMode NOTIFY filterChanged FINAL)
     Q_PROPERTY(int totalUnreadCount READ totalUnreadCount NOTIFY unreadCountChanged FINAL)
+    Q_PROPERTY(int archivedUnreadCount READ archivedUnreadCount NOTIFY unreadCountChanged FINAL)
 
 public:
     enum Roles {
@@ -67,11 +69,14 @@ public:
         IsGroupRole,
         LastTsRole,
         IsTypingRole,
+        TypingNameRole,
         DraftRole,
         MemberAvatarsRole,
         HasUnreadMentionRole,
         IsHiddenRole,
-        IsOfficialRole
+        IsOfficialRole,
+        IsArchivedRole,
+        PreviewTextRole
     };
 
     explicit ConversationModel(QObject* parent = nullptr);
@@ -95,21 +100,32 @@ public:
     void setHiddenPinReveal(bool reveal);
     bool hiddenPinReveal() const { return m_hiddenPinReveal; }
     void setArchivedThreads(const QSet<QString>& ids);
-    bool strangerOnly() const { return m_strangerOnly; }
-    Q_INVOKABLE void setStrangerOnly(bool on);
+    void setEnglish(bool english);
+    void setCurrentConversationId(const QString& id);
+    void setSplitPriorityInbox(bool enabled);
+    bool splitPriorityInbox() const { return m_splitPriorityInbox; }
+    void setHideStrangers(bool on);
     void setFriendContext(const QSet<QString>& friends, const QSet<QString>& officials, const QString& myUid, bool known);
-    Q_INVOKABLE bool isStranger(const QString& convId) const;
+    bool isStranger(const QString& convId) const;
+    QVariantMap menuState(const QString& convId) const;
     void applyLabels(const QHash<QString, QVariantMap>& labels);
     Q_INVOKABLE int totalUnreadCount() const;
-    Q_INVOKABLE bool hasAnyUnreadMention() const;
+    Q_INVOKABLE int archivedUnreadCount() const;
+    bool hasAnyUnreadMention() const;
+    bool allUnreadMuted() const;
 
     void addConversation(const ConversationItem& item);
     void upsertConversation(const ConversationItem& item);
     void setConversations(const QVector<ConversationItem>& items);
     const QVector<ConversationItem>& conversations() const { return m_allItems; }
+    bool isOfficialConversation(const ConversationItem& item) const;
+    bool isStrangerConversation(const ConversationItem& item) const;
     bool contains(const QString& convId) const;
     ConversationItem conversation(const QString& convId) const;
     QString adjacentId(const QString& convId, int delta) const;
+    Q_INVOKABLE int rowOfConversation(const QString& convId) const;
+    QString idAtRow(int row) const;
+    QStringList idsInRowRange(int firstRow, int lastRow) const;
     QStringList pinnedIds() const;
     QStringList visibleUnreadIds() const;
     bool updateProfile(const QString& convId, const QString& name, const QString& avatarUrl, int memberCount = -1);
@@ -119,12 +135,13 @@ public:
     void setMuted(const QString& convId, bool muted);
     void setTag(const QString& convId, const QString& tag, const QString& color);
     void setOnlineIds(const QSet<QString>& ids);
-    void setTyping(const QString& convId, bool typing);
+    void setOnline(const QString& convId, bool online);
+    void setTyping(const QString& convId, bool typing, const QString& typingName = {});
     void setDraft(const QString& convId, const QString& text);
-    QString draft(const QString& convId) const { return m_drafts.value(convId); }
+    QString draft(const QString& convId) const { return denseValue(m_drafts, convId); }
     void clearDrafts();
     void setMemberAvatars(const QString& convId, const QVariantList& members);
-    QVariantList memberAvatars(const QString& convId) const { return m_memberAvatars.value(convId); }
+    QVariantList memberAvatars(const QString& convId) const { return denseValue(m_memberAvatars, convId); }
     void updateLastMessage(const QString& convId, const QString& message, const QString& timeStr,
                            const QString& senderPrefix = QString(), bool updatePrefix = false);
     void clearUnread(const QString& convId);
@@ -132,46 +149,63 @@ public:
     void removeConversation(const QString& convId);
     void beginBatch();
     void endBatch();
+    void trimMemory();
+    qsizetype foldCacheCountForTesting() const { return qsizetype(m_foldCache.size()); }
     void clearAll();
+    qint64 lastTsOf(const QString& convId) const;
+    void replaceLastTs(const QString& convId, qint64 from, qint64 to);
 
 signals:
-    void unreadCountChanged(int totalUnread, bool hasMentions);
+    void unreadCountChanged(int totalUnread, bool hasMentions, bool allUnreadMuted);
     void filterChanged();
 
 private:
     void applyFilter();
-    void refilter();
-    void publishFiltered(QVector<ConversationItem> next);
+    void applyFilterFor(const QString& convId, const QVector<int>& changedRoles = {}, bool emitAllRoles = false);
+    bool passesFilter(const ConversationItem& item, const QStringList& terms) const;
+    void publishFiltered(QVector<int> next);
+    void resetFiltered(QVector<int>&& value);
     void reindex();
+    void reindexFilteredRows(int first, int last);
     int indexOf(const QString& convId) const;
+    int filteredRow(const QString& convId) const;
     QString folded(const QString& text) const;
     void emitUnreadChanged();
     int m_batchDepth{0};
     bool m_filterDirty{false};
+    StringSet m_pendingFilterIds;
     bool m_resetPending{false};
-    QHash<QString, int> m_index;
-    mutable QHash<QString, QString> m_foldCache;
+    StringMap<int> m_index;
+    StringMap<int> m_filteredRow;
+    mutable StringMap<QString> m_foldCache;
     bool m_unreadDirty{false};
 
     QVector<ConversationItem> m_allItems;
-    QHash<QString, QString> m_drafts;
-    QHash<QString, QVariantList> m_memberAvatars;
-    QVector<ConversationItem> m_filteredItems;
+    StringMap<QString> m_drafts;
+    StringMap<QVariantList> m_memberAvatars;
+    QVector<int> m_filteredIndices;
     QString m_activeCategory{"priority"};
     QString m_searchQuery;
+    QStringList m_searchTerms;
     int m_labelFilter{0};
     QString m_typeFilter{QStringLiteral("all")};
     QString m_viewMode{QStringLiteral("normal")};
-    QSet<QString> m_hiddenIds;
+    StringSet m_hiddenIds;
     bool m_hiddenPinReveal{false};
-    QSet<QString> m_archivedIds;
-    bool m_strangerOnly{false};
+    StringSet m_archivedIds;
+    QString previewTextFor(const ConversationItem& item) const;
+    QString m_currentConvId;
+    bool m_english{false};
+    bool m_splitPriorityInbox{true};
+    bool m_hideStrangers{false};
     bool m_friendsKnown{false};
-    QSet<QString> m_friendIds;
-    QSet<QString> m_officialIds;
+    StringSet m_friendIds;
+    StringSet m_officialIds;
     QString m_myUid;
     bool strangerId(const QString& convId, bool isGroup) const;
     bool isOfficialTitle(const ConversationItem& item, const QString& key) const;
+    bool isOfficialAccount(const ConversationItem& item) const;
+    static QString officialKey(const ConversationItem& item);
     bool isSystemOrOfficial(const ConversationItem& item) const;
     static void stampFolded(ConversationItem& item);
     void stampLabel(ConversationItem& item) const;

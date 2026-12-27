@@ -4,9 +4,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QThread>
 #include <QtGui/qtguiglobal.h>
 
+#include <atomic>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace Zalos::Core::Platform {
@@ -55,14 +61,14 @@ RenderProfile RenderProfile::decide(const Inputs& in) {
     } else if (!in.hasRenderNode) {
         p.backend = Backend::Software;
         p.reason = QStringLiteral("no GPU render node: software renderer instead of llvmpipe");
-    } else if ((in.gpuVendor == "0x1002" || in.gpuVendor == "0x8086") && in.mesaVulkanIcd && in.qtHasVulkan
-               && !in.vulkanFailedBefore) {
-        p.backend = Backend::Vulkan;
-        p.reason = QStringLiteral("GPU %1 with Mesa Vulkan driver").arg(in.gpuVendor);
+    } else if (in.backendChoice == QLatin1String("vulkan")) {
+        const bool usable = in.qtHasVulkan && !in.vulkanFailedBefore && !in.vulkanProbeFailed;
+        p.backend = usable ? Backend::Vulkan : Backend::Software;
+        p.reason = usable ? QStringLiteral("Vulkan chosen in settings")
+                          : QStringLiteral("Vulkan chosen in settings but unavailable: software");
     } else {
-        p.backend = Backend::Default;
-        p.reason = in.vulkanFailedBefore ? QStringLiteral("Vulkan failed in an earlier launch: OpenGL")
-                                         : QStringLiteral("GPU %1: Qt default").arg(in.gpuVendor);
+        p.backend = Backend::OpenGL;
+        p.reason = QStringLiteral("OpenGL chosen in settings (default)");
     }
     const bool smallMachine = (in.memTotalKb > 0 && in.memTotalKb < 4LL * 1024 * 1024)
                               || (in.cpuCores > 0 && in.cpuCores < 4);
@@ -79,25 +85,16 @@ RenderProfile::Inputs RenderProfile::probeSystem() {
         const QString path = QStringLiteral("/dev/dri/") + node;
         if (::access(path.toLocal8Bit().constData(), R_OK | W_OK) != 0) continue;
         in.hasRenderNode = true;
-        in.gpuVendor = readTrimmed(QStringLiteral("/sys/class/drm/%1/device/vendor").arg(node));
         break;
-    }
-    const QString icdPrefix = in.gpuVendor == "0x1002" ? QStringLiteral("radeon_icd")
-                            : in.gpuVendor == "0x8086" ? QStringLiteral("intel_icd") : QString();
-    if (!icdPrefix.isEmpty()) {
-        for (const QString& dir : {QStringLiteral("/usr/share/vulkan/icd.d"), QStringLiteral("/etc/vulkan/icd.d"),
-                                   QStringLiteral("/usr/local/share/vulkan/icd.d")}) {
-            if (!QDir(dir).entryList({icdPrefix + "*.json"}, QDir::Files).isEmpty()) {
-                in.mesaVulkanIcd = true;
-                break;
-            }
-        }
     }
 #if QT_CONFIG(vulkan)
     in.qtHasVulkan = true;
 #endif
     in.vulkanFailedBefore = RenderGuard::vulkanFailedBefore();
     in.hardwareAcceleration = RenderGuard::hardwareAccelerationEnabled();
+    in.backendChoice = RenderGuard::backendChoice();
+    const QByteArray qpa = qgetenv("QT_QPA_PLATFORM");
+    in.wayland = qpa.isEmpty() ? !qgetenv("WAYLAND_DISPLAY").isEmpty() : qpa.startsWith("wayland");
     if (!in.hardwareAcceleration) in.hardwareFailed = RenderGuard::lastFailure();
     const QString meminfo = readTrimmed(QStringLiteral("/proc/meminfo"));
     for (const QString& line : meminfo.split('\n')) {
@@ -122,6 +119,10 @@ void RenderProfile::apply() const {
         qputenv("VK_LOADER_DRIVERS_DISABLE", "*lvp_icd*,*dzn_icd*");
     }
     if (basicRenderLoop && !envSet("QSG_RENDER_LOOP")) qputenv("QSG_RENDER_LOOP", "basic");
+    if (backend != Backend::Software && !envSet("QSG_ATLAS_WIDTH") && !envSet("QSG_ATLAS_HEIGHT")) {
+        qputenv("QSG_ATLAS_WIDTH", QByteArray::number(kAtlasWidth));
+        qputenv("QSG_ATLAS_HEIGHT", QByteArray::number(kAtlasHeight));
+    }
 }
 
 namespace RenderGuard {
@@ -157,11 +158,112 @@ void consumePending(QSettings& s) {
     s.sync();
 }
 
+char g_crashMarker[1024] = {0};
+char g_crashBackend[16] = {0};
+size_t g_crashBackendLen = 0;
+std::atomic<long> g_renderTid{0};
+
+void onFatalSignal(int sig) {
+    const long tid = static_cast<long>(::syscall(SYS_gettid));
+    const long renderTid = g_renderTid.load(std::memory_order_relaxed);
+    if (renderTid != 0 && tid == renderTid && g_crashMarker[0] != '\0') {
+        const int fd = ::open(g_crashMarker, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            const ssize_t written = ::write(fd, g_crashBackend, g_crashBackendLen);
+            (void)written;
+            ::close(fd);
+        }
+    }
+    ::signal(sig, SIG_DFL);
+    ::raise(sig);
+}
+
+void consumeCrashMarker(QSettings& s) {
+    const QString marker = crashMarkerPath();
+    if (marker.isEmpty() || !QFile::exists(marker)) return;
+    QFile f(marker);
+    const QString name = f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()).trimmed() : QString();
+    f.close();
+    QFile::remove(marker);
+    writeFailure(s, RenderProfile::backendFromName(name));
+    s.setValue("render/vulkanNotice", QStringLiteral("crash"));
+    s.remove("render/vulkanProbeKey");
+    s.remove("render/vulkanProbeOk");
+    s.remove("render/backend");
+    s.sync();
+}
+
 bool vulkanFailedBefore() {
     QSettings s;
     ensureGuardVersion(s);
     consumePending(s);
+    consumeCrashMarker(s);
     return s.value("render/vulkanBroken", false).toBool();
+}
+
+QString backendChoice() {
+    return QSettings().value("render/backend").toString() == QLatin1String("vulkan") ? QStringLiteral("vulkan")
+                                                                                      : QStringLiteral("opengl");
+}
+
+void setBackendChoice(const QString& choice) {
+    QSettings s;
+    if (choice != QLatin1String("vulkan")) {
+        s.remove("render/backend");
+    } else {
+        s.setValue("render/backend", choice);
+        s.remove("render/vulkanBroken");
+        s.remove("render/vulkanNotice");
+    }
+    s.sync();
+}
+
+QString crashMarkerPath() {
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return dir.isEmpty() ? QString() : QDir(dir).filePath(QStringLiteral("render-crash"));
+}
+
+void armRenderCrashMarker(const QString& markerPath, RenderProfile::Backend backend) {
+    const QByteArray path = markerPath.toLocal8Bit();
+    const QByteArray name = RenderProfile::backendName(backend).toLatin1() + '\n';
+    if (backend == RenderProfile::Backend::Software || path.isEmpty()
+        || static_cast<size_t>(path.size()) >= sizeof(g_crashMarker)
+        || static_cast<size_t>(name.size()) > sizeof(g_crashBackend)) {
+        return;
+    }
+    std::memcpy(g_crashBackend, name.constData(), static_cast<size_t>(name.size()));
+    g_crashBackendLen = static_cast<size_t>(name.size());
+    QDir().mkpath(QFileInfo(markerPath).absolutePath());
+    std::memcpy(g_crashMarker, path.constData(), static_cast<size_t>(path.size()));
+    g_crashMarker[path.size()] = '\0';
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = onFatalSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_NODEFER | SA_RESETHAND;
+    for (int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGILL}) ::sigaction(sig, &sa, nullptr);
+}
+
+void setRenderThread() {
+    g_renderTid.store(static_cast<long>(::syscall(SYS_gettid)), std::memory_order_relaxed);
+}
+
+void recordVulkanUnavailable() {
+    QSettings s;
+    ensureGuardVersion(s);
+    writeFailure(s, RenderProfile::Backend::Vulkan);
+    s.setValue("render/vulkanNotice", QStringLiteral("unavailable"));
+    s.remove("render/backend");
+    s.sync();
+}
+
+QString takeVulkanNotice() {
+    QSettings s;
+    const QString notice = s.value("render/vulkanNotice").toString();
+    if (notice.isEmpty()) return {};
+    s.remove("render/vulkanNotice");
+    s.sync();
+    return notice;
 }
 
 void markAttempt(RenderProfile::Backend backend) {

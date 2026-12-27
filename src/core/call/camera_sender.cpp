@@ -1,6 +1,7 @@
 #include "camera_sender.h"
 #include "portal_screen_cast.h"
 #include "platform/multimedia_support.h"
+#include "platform/storage_manager.h"
 #include "core/fs/file_utils.h"
 #include "core/media/media_utils.h"
 
@@ -35,6 +36,17 @@
 namespace Zalos::Core::Call {
 
 namespace {
+
+QSize screenEncodeSize(const QSize& source, int maxSide, int maxShort) {
+    double scale = 1.0;
+    const int maxDim = qMax(source.width(), source.height());
+    const int minDim = qMin(source.width(), source.height());
+    if (maxSide > 0 && maxDim > maxSide) scale = qMin(scale, double(maxSide) / maxDim);
+    if (maxShort > 0 && minDim > maxShort) scale = qMin(scale, double(maxShort) / minDim);
+    return QSize(qMax(16, int(std::lround(source.width() * scale)) & ~1),
+                 qMax(16, int(std::lround(source.height() * scale)) & ~1));
+}
+
 QVideoFrame previewFrameFor(const QImage& img) {
     if (img.isNull()) return {};
     constexpr int kPreviewMaxSide = 640;
@@ -91,24 +103,62 @@ bool CameraSender::screenAvailable() {
     return QGuiApplication::primaryScreen() != nullptr || PortalScreenCast::available();
 }
 
-QImage CameraSender::stitchScreenCaptures(const QList<QPair<QRect, QImage>>& parts) {
+QImage CameraSender::stitchScreenCaptures(const ScreenParts& parts, int maxSide, int maxShort) {
     QRect bounds;
     for (const auto& part : parts) {
-        if (!part.first.isEmpty() && !part.second.isNull()) {
-            bounds = bounds.united(part.first);
-        }
+        if (!part.first.isEmpty() && !part.second.isNull()) bounds = bounds.united(part.first);
     }
     if (bounds.isEmpty()) return {};
 
-    QImage canvas(bounds.size(), QImage::Format_RGB32);
+    const QSize target = screenEncodeSize(bounds.size(), maxSide, maxShort);
+    QImage canvas(target, QImage::Format_RGB32);
     canvas.fill(Qt::black);
+    const qreal sx = qreal(target.width()) / bounds.width();
+    const qreal sy = qreal(target.height()) / bounds.height();
     QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     for (const auto& part : parts) {
         if (part.first.isEmpty() || part.second.isNull()) continue;
-        const QRect dst(part.first.topLeft() - bounds.topLeft(), part.first.size());
+        const QRectF dst((part.first.left() - bounds.left()) * sx, (part.first.top() - bounds.top()) * sy,
+                         part.first.width() * sx, part.first.height() * sy);
         painter.drawImage(dst, part.second);
     }
     return canvas;
+}
+
+QString CameraSender::previewOf(const ScreenParts& parts) {
+    return encodePreviewDataUrl(stitchScreenCaptures(parts, 640, 360));
+}
+
+bool CameraSender::frameDue(qint64 nowMs, qint64 dueMs, int fps) {
+    if (dueMs < 0) return true;
+    const qint64 interval = 1000 / qBound(1, fps, 60);
+    return nowMs >= dueMs - interval / 2;
+}
+
+qint64 CameraSender::nextFrameDue(qint64 nowMs, qint64 dueMs, int fps) {
+    const qint64 interval = 1000 / qBound(1, fps, 60);
+    if (dueMs < 0 || nowMs - dueMs >= interval) return nowMs + interval;
+    return dueMs + interval;
+}
+
+int CameraSender::pickCameraFormat(const QList<CameraFormatChoice>& formats, bool wantBig) {
+    const qint64 targetArea = wantBig ? (1280 * 720) : (640 * 360);
+    int best = -1;
+    qint64 bestScore = std::numeric_limits<qint64>::max();
+    for (int i = 0; i < formats.size(); ++i) {
+        const CameraFormatChoice& f = formats.at(i);
+        const int w = f.size.width();
+        const int h = f.size.height();
+        if (w <= 0 || h <= 0 || w > 1280 || h > 720) continue;
+        const bool slow = f.maxFps > 0.0f && f.maxFps < float(kMinCameraFps);
+        const qint64 score = (slow ? 100000000LL : 0LL) + qint64(f.pixelRank) * 500000 + std::abs(qint64(w) * h - targetArea);
+        if (score < bestScore) {
+            bestScore = score;
+            best = i;
+        }
+    }
+    return best;
 }
 
 QString CameraSender::encodePreviewDataUrl(const QImage& image) {
@@ -147,6 +197,8 @@ void CameraSender::stopEncodeThread() {
     m_encodeBusy.store(false);
     m_previewBusy.store(false);
     m_grabDecoding = false;
+    m_composing = false;
+    ++m_captureRun;
 }
 
 bool CameraSender::start(QString* error) {
@@ -188,9 +240,6 @@ bool CameraSender::start(QString* error) {
         QMutexLocker lock(&m_stateMutex);
         wantBig = m_camSize.width() > 640;
     }
-    const int targetArea = wantBig ? (1280 * 720) : (640 * 360);
-    QCameraFormat bestFormat;
-    int bestScore = std::numeric_limits<int>::max();
     const auto formatRank = [](QVideoFrameFormat::PixelFormat pf) -> int {
         switch (pf) {
         case QVideoFrameFormat::Format_YUV420P: return 0;
@@ -200,18 +249,13 @@ bool CameraSender::start(QString* error) {
         default: return 10;
         }
     };
-    for (const QCameraFormat& fmt : device.videoFormats()) {
-        const QSize res = fmt.resolution();
-        const int w = res.width();
-        const int h = res.height();
-        if (w <= 0 || h <= 0 || w > 1280 || h > 720) continue;
-        const int areaDiff = std::abs(w * h - targetArea);
-        const int score = formatRank(fmt.pixelFormat()) * 500000 + areaDiff;
-        if (score < bestScore) {
-            bestScore = score;
-            bestFormat = fmt;
-        }
-    }
+    const QList<QCameraFormat> formats = device.videoFormats();
+    QList<CameraFormatChoice> choices;
+    choices.reserve(formats.size());
+    for (const QCameraFormat& fmt : formats)
+        choices.append(CameraFormatChoice{fmt.resolution(), formatRank(fmt.pixelFormat()), fmt.maxFrameRate()});
+    const int picked = pickCameraFormat(choices, wantBig);
+    const QCameraFormat bestFormat = picked >= 0 ? formats.at(picked) : QCameraFormat();
     m_camera = new QCamera(device, this);
     if (!bestFormat.isNull()) m_camera->setCameraFormat(bestFormat);
     m_capture = new QMediaCaptureSession(this);
@@ -232,8 +276,9 @@ bool CameraSender::start(QString* error) {
             QMutexLocker lock(&m_stateMutex);
             fps = m_fps;
         }
-        if (m_lastFrameMs >= 0 && now - m_lastFrameMs < 1000 / fps - 2) return;
+        if (!frameDue(now, m_nextDueMs, fps)) return;
         if (m_encodeBusy.exchange(true)) return;
+        m_nextDueMs = nextFrameDue(now, m_nextDueMs, fps);
         m_lastFrameMs = now;
         if (!m_encodeWorker) {
             m_encodeBusy.store(false);
@@ -279,6 +324,7 @@ bool CameraSender::start(QString* error) {
         m_reopen = true;
     }
     m_lastFrameMs = -1;
+    m_nextDueMs = -1;
     m_camera->start();
     return true;
 }
@@ -310,9 +356,7 @@ void CameraSender::startWaylandGrab() {
         args << QStringLiteral("-t") << QStringLiteral("ppm") << QStringLiteral("-");
     } else {
         if (m_grabTempFile.isEmpty()) {
-            const QString rt = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-            const QString base = rt.isEmpty() ? QDir::tempPath() : rt;
-            m_grabTempFile = base + QStringLiteral("/zalos_screen_%1.png").arg(qint64(QCoreApplication::applicationPid()));
+            m_grabTempFile = Platform::StorageManager::privateTempDir() + QStringLiteral("/zalos_screen_%1.png").arg(qint64(QCoreApplication::applicationPid()));
         }
         outFile = m_grabTempFile;
         QFile::remove(outFile);
@@ -323,8 +367,12 @@ void CameraSender::startWaylandGrab() {
         }
     }
 
+    if (!m_grabEnvReady) {
+        m_grabEnv = Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment());
+        m_grabEnvReady = true;
+    }
     auto* proc = new QProcess(this);
-    proc->setProcessEnvironment(Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment()));
+    proc->setProcessEnvironment(m_grabEnv);
     m_grabProcess = proc;
     const QPointer<CameraSender> self(this);
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -344,9 +392,10 @@ void CameraSender::startWaylandGrab() {
             return;
         }
         m_grabDecoding = true;
-        QMetaObject::invokeMethod(m_encodeWorker, [this, ppm, stdoutBytes, outFile, tool]() {
+        QMetaObject::invokeMethod(m_encodeWorker, [this, ppm, stdoutBytes, outFile, tool, run = m_captureRun]() {
             const QImage captured = decodeGrabOutput(ppm, stdoutBytes, outFile);
-            QMetaObject::invokeMethod(this, [this, captured, tool]() {
+            QMetaObject::invokeMethod(this, [this, captured, tool, run]() {
+                if (run != m_captureRun) return;
                 m_grabDecoding = false;
                 if (captured.isNull()) {
                     qWarning().noquote() << "screen capture" << tool << "produced no image";
@@ -371,43 +420,42 @@ void CameraSender::startWaylandGrab() {
     proc->start(tool, args);
 }
 
-QImage CameraSender::grabDesktopOrWindow() {
-    QScreen* scr = QGuiApplication::primaryScreen();
-    const bool isWayland = QGuiApplication::platformName().contains(QLatin1String("wayland"));
-    if (scr && !isWayland) {
-        if (m_screenTarget == QLatin1String("all")) {
-            QList<QPair<QRect, QImage>> parts;
-            for (QScreen* s : QGuiApplication::screens()) {
-                if (!s) continue;
-                const QPixmap pix = s->grabWindow(0);
-                if (!pix.isNull()) parts.append(qMakePair(s->geometry(), pix.toImage()));
-            }
-            const QImage stitched = stitchScreenCaptures(parts);
-            if (!stitched.isNull()) return stitched;
-        } else if (m_screenTarget.startsWith(QLatin1String("screen:"))) {
-            bool okIdx = false;
-            const int idx = m_screenTarget.mid(7).toInt(&okIdx);
-            const QList<QScreen*> screens = QGuiApplication::screens();
-            QScreen* target = (okIdx && idx >= 0 && idx < screens.size()) ? screens.at(idx) : scr;
-            if (target) {
-                const QPixmap pix = target->grabWindow(0);
-                if (!pix.isNull()) {
-                    const QImage img = pix.toImage();
-                    if (!img.isNull()) return img;
-                }
-            }
-        }
-        const QPixmap pix = scr->grabWindow(0);
-        if (!pix.isNull()) {
-            const QImage img = pix.toImage();
-            if (!img.isNull()) return img;
-        }
+CameraSender::ScreenParts CameraSender::grabScreens() const {
+    const auto shotOf = [](QScreen* screen) {
+        const QPixmap pix = screen ? screen->grabWindow(0) : QPixmap();
+        return pix.isNull() ? ScreenParts() : ScreenParts{qMakePair(screen->geometry(), pix.toImage())};
+    };
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    ScreenParts parts;
+    if (m_screenTarget == QLatin1String("all")) {
+        for (QScreen* screen : screens) parts += shotOf(screen);
+    } else if (m_screenTarget.startsWith(QLatin1String("screen:"))) {
+        bool known = false;
+        const int index = m_screenTarget.mid(7).toInt(&known);
+        if (known && index >= 0 && index < screens.size()) parts = shotOf(screens.at(index));
     }
-    if (isWayland || m_lastCapturedDesktop.isNull()) {
-        startWaylandGrab();
-        if (!m_lastCapturedDesktop.isNull()) return m_lastCapturedDesktop;
+    return parts.isEmpty() ? shotOf(QGuiApplication::primaryScreen()) : parts;
+}
+
+void CameraSender::composeOffThread(const ScreenParts& parts) {
+    int maxSide = 0;
+    int maxShort = 0;
+    {
+        QMutexLocker lock(&m_stateMutex);
+        maxSide = m_screenMaxSide;
+        maxShort = m_screenMaxShort;
     }
-    return {};
+    m_composing = true;
+    QMetaObject::invokeMethod(m_encodeWorker, [this, parts, maxSide, maxShort, run = m_captureRun]() {
+        const QImage composed = stitchScreenCaptures(parts, maxSide, maxShort);
+        const size_t signature = sampledImageSignature(composed);
+        QMetaObject::invokeMethod(this, [this, composed, signature, run]() {
+            if (run != m_captureRun) return;
+            m_composing = false;
+            if (composed.isNull()) shareToolCapture();
+            else shareCapture(composed, signature);
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
 }
 
 bool CameraSender::screenCaptureExhausted() const {
@@ -431,7 +479,7 @@ void CameraSender::showPreview(const QImage& image) {
     }, Qt::QueuedConnection);
 }
 
-void CameraSender::dispatchScreenImage(const QImage& img) {
+void CameraSender::dispatchScreenImage(const QImage& img, bool paced) {
     if (img.isNull()) return;
     showPreview(img);
     if (!m_encodingEnabled.load()) return;
@@ -441,8 +489,9 @@ void CameraSender::dispatchScreenImage(const QImage& img) {
         QMutexLocker lock(&m_stateMutex);
         fps = m_screenFps;
     }
-    if (m_lastFrameMs >= 0 && now - m_lastFrameMs < 1000 / qBound(1, fps, 30) - 2) return;
+    if (!paced && !frameDue(now, m_nextScreenDueMs, qBound(1, fps, 30))) return;
     if (m_encodeBusy.exchange(true)) return;
+    m_nextScreenDueMs = nextFrameDue(now, m_nextScreenDueMs, qBound(1, fps, 30));
     m_lastFrameMs = now;
     if (!m_encodeWorker) {
         m_encodeBusy.store(false);
@@ -454,28 +503,41 @@ void CameraSender::dispatchScreenImage(const QImage& img) {
     }, Qt::QueuedConnection);
 }
 
+size_t CameraSender::sampledImageSignature(const QImage& img) {
+    size_t seed = qHash(img.width()) ^ (qHash(img.height()) << 1) ^ (qHash(int(img.format())) << 2);
+    const qsizetype rowBytes = img.bytesPerLine();
+    for (int y = 0; y < img.height(); y += 8) seed = qHashBits(img.constScanLine(y), size_t(rowBytes), seed);
+    return seed;
+}
+
 void CameraSender::captureScreenFrame() {
-    const bool encodeBlocked = !m_encodingEnabled.load() || m_encodeBusy.load();
-    if (encodeBlocked && (m_previewBusy.load() || !m_preview)) return;
-    QImage img = grabDesktopOrWindow();
-    if (img.isNull() && screenCaptureExhausted()) {
+    if (m_encodeBusy.load() || m_composing) return;
+    if (!m_encodingEnabled.load() && (m_previewBusy.load() || !m_preview)) return;
+    const bool wayland = QGuiApplication::platformName().contains(QLatin1String("wayland"));
+    const ScreenParts parts = wayland || !m_encodeWorker ? ScreenParts() : grabScreens();
+    if (parts.isEmpty()) shareToolCapture();
+    else composeOffThread(parts);
+}
+
+void CameraSender::shareToolCapture() {
+    startWaylandGrab();
+    if (m_lastCapturedDesktop.isNull() && screenCaptureExhausted()) {
         stop();
         emit failed(QStringLiteral("screen_capture_unavailable"));
         return;
     }
-    if (!img.isNull()) {
-        m_lastScreenImage = img;
-    } else {
-        img = m_lastScreenImage;
-    }
-    if (img.isNull()) return;
+    const QImage image = m_lastCapturedDesktop.isNull() ? m_lastScreenImage : m_lastCapturedDesktop;
+    if (!image.isNull()) shareCapture(image, sampledImageSignature(image));
+}
+
+void CameraSender::shareCapture(const QImage& image, size_t signature) {
+    m_lastScreenImage = image;
     constexpr qint64 kUnchangedRefreshMs = 600;
-    if (img.cacheKey() == m_lastDispatchedKey && m_lastFrameMs >= 0
-        && m_clock.elapsed() - m_lastFrameMs < kUnchangedRefreshMs) {
-        return;
-    }
-    m_lastDispatchedKey = img.cacheKey();
-    dispatchScreenImage(img);
+    const bool recent = m_lastFrameMs >= 0 && m_clock.elapsed() - m_lastFrameMs < kUnchangedRefreshMs;
+    if (recent && (image.cacheKey() == m_lastDispatchedKey || signature == m_lastScreenSignature)) return;
+    m_lastDispatchedKey = image.cacheKey();
+    m_lastScreenSignature = signature;
+    dispatchScreenImage(image);
 }
 
 bool CameraSender::startScreen(QString* error) {
@@ -505,6 +567,7 @@ bool CameraSender::startScreen(QString* error) {
     m_lastScreenImage = QImage();
     m_forceKey.store(true);
     m_lastFrameMs = -1;
+    m_nextScreenDueMs = -1;
 
     m_screenTimer = new QTimer(this);
     m_screenTimer->setTimerType(Qt::PreciseTimer);
@@ -529,6 +592,11 @@ bool CameraSender::startPortalScreen(QString* error) {
     }
 
     auto* cast = new PortalScreenCast(this);
+    {
+        QMutexLocker lock(&m_stateMutex);
+        cast->setMaxFrameSize(m_screenMaxSide, m_screenMaxShort);
+        cast->setMaxFrameRate(m_screenFps);
+    }
     m_portalCast = cast;
     m_portalPending = true;
     m_portalStreaming = false;
@@ -548,12 +616,13 @@ bool CameraSender::startPortalScreen(QString* error) {
         }
         m_forceKey.store(true);
         m_lastFrameMs = -1;
+        m_nextScreenDueMs = -1;
         emit portalScreenStarted();
     });
 
     connect(cast, &PortalScreenCast::frameReady, this, [this, self, cast](const QImage& img) {
         if (!self || m_portalCast != cast || !m_portalStreaming) return;
-        dispatchScreenImage(img);
+        dispatchScreenImage(img, true);
     });
 
     connect(cast, &PortalScreenCast::cancelled, this, [this, self, cast]() {
@@ -674,9 +743,10 @@ void CameraSender::stop() {
     stopLocalCapture();
 }
 
-void CameraSender::setProfile(QSize size, int fps, int bitrate) {
+void CameraSender::setProfile(QSize size, int fps, int bitrate, int keyMs) {
     size = QSize(size.width() & ~1, size.height() & ~1);
     if (size.width() < 16 || size.height() < 16 || size.width() > kMaxCameraSide || size.height() > kMaxCameraSide) return;
+    m_keyIntervalMs.store(keyMs > 0 ? qBound(500, keyMs, kKeyIntervalMs) : kKeyIntervalMs);
     fps = qBound(1, fps, 30);
     bitrate = qBound(30000, bitrate, 4000000);
     QMutexLocker lock(&m_stateMutex);
@@ -708,6 +778,10 @@ void CameraSender::setScreenProfile(int maxSide, int maxShort, int fps, int bitr
     m_screenMaxShort = maxShort;
     m_screenFps = fps;
     m_screenBitrate = bitrate;
+    if (m_portalCast) {
+        m_portalCast->setMaxFrameSize(maxSide, maxShort);
+        m_portalCast->setMaxFrameRate(fps);
+    }
     if (m_screenContent) {
         if (sameBounds) m_retune = true;
         else m_reopen = true;
@@ -750,7 +824,8 @@ void CameraSender::processFrame(const QVideoFrame& frame) {
         QMutexLocker lock(&m_stateMutex);
         fps = m_camFps;
     }
-    if (m_lastFrameMs >= 0 && now - m_lastFrameMs < 1000 / fps - 2) return;
+    if (!frameDue(now, m_nextDueMs, fps)) return;
+    m_nextDueMs = nextFrameDue(now, m_nextDueMs, fps);
     m_lastFrameMs = now;
     encodeFrame(frame, now);
 }
@@ -766,7 +841,8 @@ void CameraSender::processScreenImage(const QImage& image) {
         fps = m_screenFps;
         m_screenContent = true;
     }
-    if (m_lastFrameMs >= 0 && now - m_lastFrameMs < 1000 / qBound(1, fps, 30) - 2) return;
+    if (!frameDue(now, m_nextScreenDueMs, qBound(1, fps, 30))) return;
+    m_nextScreenDueMs = nextFrameDue(now, m_nextScreenDueMs, qBound(1, fps, 30));
     m_lastFrameMs = now;
     encodeImage(image, now);
 }
@@ -782,7 +858,7 @@ void CameraSender::encodeI420Buffer(const QByteArray& i420, QSize targetSize, in
         }
         m_forceKey.store(true);
     }
-    const int keyInterval = screenContent ? kScreenKeyIntervalMs : kKeyIntervalMs;
+    const int keyInterval = screenContent ? kScreenKeyIntervalMs : m_keyIntervalMs.load();
     if (m_lastKeyMs < 0 || now - m_lastKeyMs >= keyInterval) m_forceKey.store(true);
     bool key = false;
     const QByteArray au = m_encoder.encodeI420(i420, now, m_forceKey.load(), &key);
@@ -834,13 +910,7 @@ void CameraSender::encodeImage(const QImage& image, qint64 now) {
         maxShort = m_screenMaxShort;
         fps = m_screenFps;
         bitrate = m_screenBitrate;
-        double scale = 1.0;
-        const int maxDim = qMax(image.width(), image.height());
-        const int minDim = qMin(image.width(), image.height());
-        if (maxSide > 0 && maxDim > maxSide) scale = qMin(scale, double(maxSide) / maxDim);
-        if (maxShort > 0 && minDim > maxShort) scale = qMin(scale, double(maxShort) / minDim);
-        targetSize = QSize(qMax(16, int(std::lround(image.width() * scale)) & ~1),
-                           qMax(16, int(std::lround(image.height() * scale)) & ~1));
+        targetSize = screenEncodeSize(image.size(), maxSide, maxShort);
         needReopen = m_reopen || targetSize != m_screenEncodedSize || !m_screenContent;
         needRetune = m_retune;
         m_screenContent = true;

@@ -2,18 +2,25 @@
 
 #include <QtQml/qqmlregistration.h>
 
+#include <QCache>
+#include <QFile>
 #include <QHash>
 #include <QMutex>
 #include <QObject>
 #include <QSet>
-#include <QSqlDatabase>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
 #include <QVector>
 
+#include "db/sqlite_db.h"
 #include "models/message_model.h"
+
+#include <atomic>
+#include <functional>
+#include <memory>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -33,7 +40,6 @@ class MediaArchive : public QObject {
     Q_PROPERTY(qint64 totalBytes READ totalBytes NOTIFY statsChanged FINAL)
     Q_PROPERTY(int totalFiles READ totalFiles NOTIFY statsChanged FINAL)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY statsChanged FINAL)
-    Q_PROPERTY(QVariantMap kindStats READ kindStats NOTIFY statsChanged FINAL)
 
 public:
     struct MediaEntry {
@@ -70,14 +76,13 @@ public:
     qint64 totalBytes() const { return m_totalBytes; }
     int totalFiles() const { return m_totalFiles; }
     int pendingCount() const { return m_pendingCount; }
-    QVariantMap kindStats() const { return m_kindStats; }
 
     static QString accountHashOf(const QString& uid);
     static QString urlHashOf(const QString& url);
     static bool isAllowedCdnUrl(const QUrl& url, bool allowLoopback = false);
+    static bool closePartFile(QFile& out, bool writesOk);
 
     QString accountHash() const { return m_accountHash; }
-    QString currentUid() const { return m_uid; }
     QString accountDirectory() const { return m_accountDir; }
     QString indexDatabasePath() const;
 
@@ -87,27 +92,57 @@ public:
 
     void enqueueMessage(const QString& convId, const Models::MessageItem& item);
     void rekeyMessage(const QString& convId, const QString& cliMsgId, const QString& newMsgId);
-    void removeForMessage(const QString& msgId, const QString& cliMsgId = QString());
+    static QStringList rekeyStatements();
+    static QString pickStatement(const QStringList& quotedKinds, int excludedCount);
+    void removeForMessage(const QString& convId, const QString& msgId, const QString& cliMsgId = QString());
+    bool reassignMessage(const QString& fromMsgId, const QString& toMsgId);
     void removeForConversation(const QString& convId);
+    void removeForConversations(const QStringList& convIds);
+
+    struct ConversationUsage {
+        QString convId;
+        qint64 bytes{0};
+        int files{0};
+    };
+    QVector<ConversationUsage> conversationUsage() const;
 
     Q_INVOKABLE void clearArchive();
     Q_INVOKABLE void refreshStatsAsync();
     void refreshStatsNow();
+    void scheduleStatsRefresh();
+    struct Stats {
+        qint64 bytes{0};
+        int files{0};
+        int pending{0};
+        QVariantMap kinds;
+    };
+    static Stats statsAt(const QString& indexPath);
+    quint64 beginStatsRead() { return ++m_statsSeq; }
+    void applyStatsRead(quint64 seq, const Stats& stats);
 
     QString localPathForUrl(const QString& url) const;
-    Q_INVOKABLE QString resolveLocalUrl(const QString& url) const;
 
     bool snapshotIndexTo(const QString& destPath);
     QVector<MediaEntry> listEntries(const QSet<QString>& kinds) const;
-    int mergeImportedMedia(const QString& extractedDir, const QString& importedIndexPath);
+    int mergeImportedMedia(const QString& extractedDir, const QString& importedIndexPath,
+                           const std::atomic<bool>* cancel = nullptr, const std::function<void(qreal)>& progress = {});
+    static std::unique_ptr<MediaArchive> openWorker(const QString& accountDir);
+    void reloadAfterImport();
 
-    static void registerEntry(QHash<QString, QString>& map, const QString& url, const QString& path);
+    static QByteArray lookupKey(const QString& url);
+    void beginBatch();
+    void endBatch();
+    void shrinkMemory();
 
-#ifdef ZALOS_TESTING
     void setBaseDirectoryForTesting(const QString& dir) { m_baseDirOverride = dir; }
     void setAllowLoopbackForTesting(bool allow) { m_allowLoopbackForTesting = allow; }
     void setCacheDirectoryForTesting(const QString& dir) { m_cacheDirOverride = dir; }
-#endif
+    int lookupCacheCountForTesting() const {
+        QMutexLocker locker(&m_lookupMutex);
+        return int(m_lookupCache.count());
+    }
+    int lookupDbReadsForTesting() const { return m_lookupDbReads.load(); }
+    static constexpr int kLookupCacheEntries = 4000;
 
 signals:
     void settingsChanged();
@@ -115,6 +150,9 @@ signals:
     void mediaArchived(const QString& url, const QString& localPath);
 
 private:
+    struct WorkerTag {};
+    MediaArchive(WorkerTag, const QString& accountDir);
+
     struct PendingTask {
         QString urlHash;
         QString url;
@@ -133,13 +171,19 @@ private:
     bool isKindEnabled(const QString& kind) const;
     bool openIndexDatabase();
     void closeIndexDatabase();
-    void loadLookupMap();
+    void resetLookupCache();
+    void rememberLookup(const QString& url, const QString& rel);
+    void forgetLookups(const QStringList& urls);
+    QString readLookupRow(const QByteArray& key, const QString& dbPath) const;
     void queueUrl(const QString& convId, const QString& msgId, const QString& cliMsgId, const QString& kind,
-                  const QString& url, const QString& fileName, qint64 expectedBytes, qint64 msgTs);
-    bool rescueFromCache(const QString& urlHash, const QString& url, const QString& msgId, const QString& cliMsgId,
-                         const QString& convId, const QString& kind, const QString& fileName, qint64 msgTs);
+                  const QString& url, const QString& fileName, qint64 expectedBytes, qint64 msgTs, bool allowRescue = true);
+    void startRescue(const QString& urlHash, const QString& src, const QString& url, const QString& msgId,
+                     const QString& cliMsgId, const QString& convId, const QString& kind, const QString& fileName,
+                     qint64 expectedBytes, qint64 msgTs);
     QString cacheSourceForUrl(const QString& url, const QString& kind) const;
     QString targetPathFor(const QString& kind, const QString& urlHash, const QString& url, const QString& fileName) const;
+    QString containedPath(const QString& rel) const;
+    static bool isKnownKind(const QString& kind);
     bool insertMediaItem(const QString& urlHash, const QString& url, const QString& msgId, const QString& cliMsgId,
                          const QString& convId, const QString& kind, const QString& localPath, const QString& fileName,
                          qint64 sizeBytes, qint64 msgTs);
@@ -148,6 +192,9 @@ private:
     void startTask(const PendingTask& task, const QUrl& requestUrl, int redirectsLeft);
     void markQueueState(const QString& urlHash, const QString& state, int attempts, qint64 nextRetryMs);
     void removeQueueEntry(const QString& urlHash);
+    bool isRemoved(const QString& msgId, const QString& cliMsgId) const;
+    void rememberRemoved(const QString& id);
+    bool claimQueueOwner(PendingTask* task) const;
     void removeFilesForWhere(const QString& whereClause, const QVariantList& binds);
 
     QString m_uid;
@@ -166,15 +213,39 @@ private:
     qint64 m_totalBytes{0};
     int m_totalFiles{0};
     int m_pendingCount{0};
-    QVariantMap m_kindStats;
+    quint64 m_statsSeq{0};
 
-    QSqlDatabase m_db;
+    Db::Database m_db;
+    static constexpr int kRekeyStatementCount = 4;
+    std::unique_ptr<Db::Query> m_rekeyQueries[kRekeyStatementCount];
+    std::unique_ptr<Db::Query> m_pathByHashQuery;
+    std::unique_ptr<Db::Query> m_deleteByHashQuery;
+    std::unique_ptr<Db::Query> m_upsertQueueQuery;
+    void resetCachedQueries();
     mutable QMutex m_lookupMutex;
-    QHash<QString, QString> m_urlToPath;
+    struct LookupEntry {
+        QString rel;
+        quint64 missEpoch{0};
+    };
+    mutable QCache<QByteArray, LookupEntry> m_lookupCache{kLookupCacheEntries};
+    quint64 m_lookupGen{0};
+    quint64 m_lookupMissEpoch{0};
+    QString m_lookupRoot;
+    QString m_lookupDbPath;
+    mutable std::atomic<int> m_lookupDbReads{0};
+    int m_batchDepth{0};
+    QSet<QString> m_rescuing;
+    static constexpr int kMaxRemovedIds = 4096;
+    QSet<QString> m_removedIds;
+    QStringList m_removedOrder;
+    QSet<QString> m_rescueFailed;
+    bool m_batchOpen{false};
 
     QNetworkAccessManager* m_nam{nullptr};
     QTimer* m_pumpTimer{nullptr};
+    QTimer* m_statsTimer{nullptr};
     QSet<QString> m_inFlight;
+    QSet<QString> m_sslFailedHosts;
     QSet<QNetworkReply*> m_activeReplies;
 };
 

@@ -6,8 +6,8 @@ Security updates are provided for the following versions:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0.0 | :x:                |
+| 1.5.x   | :white_check_mark: |
+| < 1.5.0 | :x:                |
 
 ---
 
@@ -15,10 +15,8 @@ Security updates are provided for the following versions:
 
 If you discover a security vulnerability in Zalos, **please do not open a public GitHub issue.**
 
-Report it privately instead:
-
-1. Use **GitHub Private Vulnerability Reporting** on the repository's *Security* tab, or
-2. Email the maintainers privately.
+Report it privately through **GitHub Private Vulnerability Reporting** on the repository's *Security* tab:
+https://github.com/cpfriend1721994/zalos/security/advisories/new
 
 Please include:
 
@@ -35,4 +33,4 @@ available.
 
 Zalos handles personal messages and local data. Issues that are in scope include memory-safety problems,
 mishandling of local credentials or message data, and anything that could expose a user's data to another party.
-Your conversations and keys are processed locally on your machine.
+Zalos has no servers of its own. Your session and local message database stay on your machine. The app connects to Zalo's servers, to GitHub to check for updates, and to OpenStreetMap for location previews.

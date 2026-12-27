@@ -1,6 +1,7 @@
 #include "pin_board.h"
 
-#include "url_policy.h"
+#include "base/json_view.h"
+#include "base/url_policy.h"
 #include "zalo_session.h"
 
 #include <QJsonDocument>
@@ -11,17 +12,7 @@ namespace Zalos::Core::Network {
 
 namespace {
 
-QString idString(const QJsonValue& v) {
-    if (v.isString()) return v.toString();
-    if (v.isDouble()) return QString::number(qint64(v.toDouble()));
-    return {};
-}
-
-QJsonObject asObject(const QJsonValue& v) {
-    if (v.isObject()) return v.toObject();
-    if (v.isString()) return QJsonDocument::fromJson(v.toString().toUtf8()).object();
-    return {};
-}
+constexpr int kStaleBoardVersion = 183;
 
 const QSet<QString>& pinActs() {
     static const QSet<QString> acts{"pin_topic", "unpin_topic", "update_pin_topic", "reorder_pin_topic"};
@@ -30,19 +21,19 @@ const QSet<QString>& pinActs() {
 
 }
 
-PinBoard::PinBoard(Hooks hooks, QObject* parent) : QObject(parent), m_hooks(std::move(hooks)) {}
+PinBoard::PinBoard(Hooks hooks, QObject* parent) : SessionService(hooks, parent), m_hooks(std::move(hooks)) {}
 
 QVariantMap PinBoard::normalizeTopic(const QJsonValue& raw) {
-    QJsonObject o = asObject(raw);
+    QJsonObject o = jsonObjectOf(raw);
     const int boardType = o.value("boardType").toVariant().toInt();
-    if (o.contains("data") && !o.contains("params")) o = asObject(o.value("data"));
+    if (o.contains("data") && !o.contains("params")) o = jsonObjectOf(o.value("data"));
     const qint64 pollId = o.value("poll_id").toVariant().toLongLong();
-    QString id = idString(o.contains("id") ? o.value("id") : o.value("topicId"));
+    QString id = jsonIdText(o.contains("id") ? o.value("id") : o.value("topicId"));
     if (id.isEmpty() && pollId > 0) id = QStringLiteral("poll-%1").arg(pollId);
     if (id.isEmpty()) return {};
     int type = (o.contains("type") ? o.value("type") : o.value("topicType")).toVariant().toInt();
     if (type == 0 && (boardType == 3 || pollId > 0)) type = 3;
-    const QJsonObject p = asObject(o.value("params"));
+    const QJsonObject p = jsonObjectOf(o.value("params"));
     QString title = p.value("title").toString();
     if (title.isEmpty()) title = p.value("linkCaption").toString();
     if (title.isEmpty()) title = o.value("question").toString();
@@ -50,13 +41,17 @@ QVariantMap PinBoard::normalizeTopic(const QJsonValue& raw) {
             {"pollId", pollId > 0 ? pollId : p.value("pollId").toVariant().toLongLong()},
             {"type", type},
             {"title", title},
-            {"senderUid", idString(p.value("senderUid"))},
+            {"senderUid", jsonIdText(p.value("senderUid"))},
             {"senderName", p.value("senderName").toString()},
-            {"msgId", idString(p.value("global_msg_id"))},
-            {"cliMsgId", idString(p.value("client_msg_id"))},
+            {"msgId", jsonIdText(p.value("global_msg_id"))},
+            {"cliMsgId", jsonIdText(p.value("client_msg_id"))},
             {"msgType", p.value("msg_type").toVariant().toInt()},
             {"thumb", UrlPolicy::sanitizeRemoteReference(p.value("thumb").toString())},
             {"href", UrlPolicy::sanitizeRemoteReference(p.value("href").toString())}};
+}
+
+QString PinBoard::detailText(const QString& topicId) const {
+    return detail(topicId).value(QStringLiteral("text")).toString();
 }
 
 QVariantMap PinBoard::detail(const QString& topicId) const {
@@ -111,7 +106,7 @@ QStringList PinBoard::mediaCandidates(const QVariantMap& topic, const QJsonObjec
     const bool picture = type == 32 || type == 37 || type == 49;
     const QJsonValue content = rawMessage.value("content");
     const QJsonObject c = content.isObject() ? content.toObject() : QJsonObject();
-    const QJsonObject extra = asObject(c.value("params"));
+    const QJsonObject extra = jsonObjectOf(c.value("params"));
     const auto addLarge = [&]() {
         if (!picture) return;
         for (const char* key : {"hdUrl", "href", "normalUrl", "oriUrl"}) add(c.value(QLatin1String(key)).toString());
@@ -154,11 +149,11 @@ QVariantList PinBoard::parseList(const QJsonObject& data, bool isGroup, qint64* 
 }
 
 QJsonObject PinBoard::topicForMessage(const QJsonObject& msg, const QString& myUid, const QString& senderName) {
-    QString sender = idString(msg.value("uidFrom"));
+    QString sender = jsonIdText(msg.value("uidFrom"));
     if (sender.isEmpty() || sender == "0") sender = myUid;
     const QString type = msg.value("msgType").toString();
-    QJsonObject params{{"client_msg_id", idString(msg.value("cliMsgId"))},
-                       {"global_msg_id", idString(msg.value("msgId"))},
+    QJsonObject params{{"client_msg_id", jsonIdText(msg.value("cliMsgId"))},
+                       {"global_msg_id", jsonIdText(msg.value("msgId"))},
                        {"senderUid", sender},
                        {"senderName", senderName},
                        {"msg_type", ZaloSession::clientMessageType(type)}};
@@ -185,6 +180,7 @@ void PinBoard::setCurrent(const QString& convId) {
 }
 
 void PinBoard::reset() {
+    dropPendingReplies();
     ++m_generation;
     m_boards.clear();
     m_current.clear();
@@ -195,14 +191,66 @@ void PinBoard::reload() {
     if (!m_current.isEmpty()) load(m_current);
 }
 
-void PinBoard::load(const QString& convId) {
+void PinBoard::createNote(const QString& title) {
     ZaloSession* s = session();
-    if (!s || convId.isEmpty()) return;
+    const QString conv = m_current;
+    if (!s || conv.isEmpty() || title.trimmed().isEmpty()) return;
+    if (!isGroup(conv)) {
+        notice(t("Ghi chú chỉ dùng trong nhóm", "Notes are only available in groups"));
+        return;
+    }
+    s->createNote(conv, title.trimmed(), true, whileCurrent([this, conv](bool ok, const QJsonValue&, const QString& error, int code) {
+        if (!ok) { failNotice("Không thể tạo ghi chú: ", "Couldn't create note: ", error, code); return; }
+        notice(t("Đã tạo ghi chú", "Note created"));
+        if (conv == m_current) reload();
+    }));
+}
+
+void PinBoard::editNote(const QString& topicId, const QString& title) {
+    ZaloSession* s = session();
+    const QString conv = m_current;
+    if (!s || conv.isEmpty() || topicId.isEmpty() || title.trimmed().isEmpty() || !isGroup(conv)) return;
+    s->editNote(conv, topicId, title.trimmed(), whileCurrent([this, conv](bool ok, const QJsonValue&, const QString& error, int code) {
+        if (!ok) { failNotice("Không thể sửa ghi chú: ", "Couldn't edit note: ", error, code); return; }
+        notice(t("Đã cập nhật ghi chú", "Note updated"));
+        if (conv == m_current) reload();
+    }));
+}
+
+void PinBoard::load(const QString& convId, const std::function<void(bool)>& after) {
+    ZaloSession* s = session();
+    if (!s || convId.isEmpty()) {
+        if (after) after(false);
+        return;
+    }
     const bool group = isGroup(convId);
     QPointer<PinBoard> self(this);
     const quint64 gen = m_generation;
-    auto done = [self, convId, group, gen](bool ok, const QJsonValue& data, const QString&, int) {
-        if (self && ok && gen == self->m_generation) self->applyList(convId, data.toObject(), group);
+    auto done = [self, convId, group, gen, after](bool ok, const QJsonValue& data, const QString&, int) {
+        if (!self || gen != self->m_generation) return;
+        const QJsonObject obj = data.toObject();
+        if (ok && (!group || !parseList(obj, true, nullptr, nullptr).isEmpty())) {
+            self->applyList(convId, obj, group);
+            if (after) after(true);
+            return;
+        }
+        if (!group) {
+            if (after) after(false);
+            return;
+        }
+        ZaloSession* fallbackSession = self->session();
+        if (!fallbackSession) {
+            if (ok) self->applyList(convId, obj, true);
+            if (after) after(ok);
+            return;
+        }
+        fallbackSession->fetchGroupBoardList(
+            convId, [self, convId, gen, ok, obj, after](bool boardOk, const QJsonValue& boardData, const QString&, int) {
+                if (!self || gen != self->m_generation) return;
+                if (boardOk) self->applyList(convId, boardData.toObject(), true);
+                else if (ok) self->applyList(convId, obj, true);
+                if (after) after(boardOk || ok);
+            });
     };
     if (group) s->fetchGroupPins(convId, 0, done);
     else s->fetchFriendPins(convId, 0, done);
@@ -256,45 +304,91 @@ void PinBoard::pinMessage(const QString& msgId) {
         notice(t("Tin nhắn này đã được ghim", "This message is already pinned"));
         return;
     }
-    QString senderUid = idString(raw.value("uidFrom"));
+    QString senderUid = jsonIdText(raw.value("uidFrom"));
     const QString me = m_hooks.myUid ? m_hooks.myUid() : QString();
     QString senderName = raw.value("dName").toString();
     if (senderUid.isEmpty() || senderUid == "0" || senderUid == me) senderName = m_hooks.myName ? m_hooks.myName() : QString();
     else if (senderName.isEmpty() && m_hooks.displayName) senderName = m_hooks.displayName(senderUid);
-    const QJsonObject topic = topicForMessage(raw, me, senderName);
+    pinAttempt(convId, topicForMessage(raw, me, senderName), false);
+}
+
+void PinBoard::pinAttempt(const QString& convId, const QJsonObject& topic, bool retried) {
+    ZaloSession* s = session();
+    if (!s) return;
     QPointer<PinBoard> self(this);
-    auto done = [self, convId](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self) return;
-        if (!ok) {
+    const quint64 gen = m_generation;
+    auto done = [self, convId, gen, topic, retried](bool ok, const QJsonValue&, const QString& e, int code) {
+        if (!self || gen != self->m_generation) return;
+        if (ok) {
+            self->notice(self->t("Đã ghim tin nhắn", "Message pinned"));
+            self->load(convId);
+            return;
+        }
+        if (retried || self->isGroup(convId) || code != kStaleBoardVersion) {
             self->notice(self->t("Không ghim được tin nhắn: ", "Could not pin the message: ") + self->err(e, code));
             return;
         }
-        self->notice(self->t("Đã ghim tin nhắn", "Message pinned"));
-        self->load(convId);
+        self->load(convId, [self, convId, gen, topic, e, code](bool loaded) {
+            if (!self || gen != self->m_generation) return;
+            if (loaded) self->pinAttempt(convId, topic, true);
+            else self->notice(self->t("Không ghim được tin nhắn: ", "Could not pin the message: ") + self->err(e, code));
+        });
     };
     if (isGroup(convId)) s->createGroupPin(convId, topic, done);
     else s->createFriendPin(convId, topic, m_boards.value(convId).version, done);
 }
 
 void PinBoard::unpin(const QString& topicId) {
-    ZaloSession* s = session();
     const QString convId = m_current;
-    if (!s || convId.isEmpty() || topicId.isEmpty()) return;
+    if (convId.isEmpty() || topicId.isEmpty()) return;
+    unpinAttempt(convId, topicId, false);
+}
+
+void PinBoard::unpinAttempt(const QString& convId, const QString& topicId, bool retried) {
+    ZaloSession* s = session();
+    if (!s) return;
     QPointer<PinBoard> self(this);
-    auto done = [self, convId](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self) return;
-        if (!ok) {
+    const quint64 gen = m_generation;
+    auto done = [self, convId, gen, topicId, retried](bool ok, const QJsonValue&, const QString& e, int code) {
+        if (!self || gen != self->m_generation) return;
+        if (ok) {
+            self->notice(self->t("Đã bỏ ghim", "Unpinned"));
+            self->load(convId);
+            return;
+        }
+        if (retried) {
             self->notice(self->t("Không bỏ ghim được: ", "Could not unpin: ") + self->err(e, code));
             self->load(convId);
             return;
         }
-        self->notice(self->t("Đã bỏ ghim", "Unpinned"));
-        self->load(convId);
+        self->load(convId, [self, convId, gen, topicId, e, code](bool loaded) {
+            if (!self || gen != self->m_generation) return;
+            if (!loaded) {
+                self->notice(self->t("Không bỏ ghim được: ", "Could not unpin: ") + self->err(e, code));
+                return;
+            }
+            if (!self->hasTopic(convId, topicId)) {
+                self->notice(self->t("Đã bỏ ghim", "Unpinned"));
+                return;
+            }
+            if (code == kStaleBoardVersion) {
+                self->unpinAttempt(convId, topicId, true);
+                return;
+            }
+            self->notice(self->t("Không bỏ ghim được: ", "Could not unpin: ") + self->err(e, code));
+        });
     };
     const QJsonArray refs = topicRefs({topicId}, convId);
     const qint64 version = m_boards.value(convId).version;
     if (isGroup(convId)) s->unpinGroupPins(convId, refs, version, done);
     else s->unpinFriendPins(convId, refs, version, done);
+}
+
+bool PinBoard::hasTopic(const QString& convId, const QString& topicId) const {
+    for (const QVariant& v : m_boards.value(convId).topics) {
+        if (v.toMap().value("id").toString() == topicId) return true;
+    }
+    return false;
 }
 
 void PinBoard::unpinMessage(const QString& msgId) {
@@ -316,8 +410,9 @@ void PinBoard::moveToTop(const QString& topicId) {
         if (id != topicId) order << id;
     }
     QPointer<PinBoard> self(this);
-    auto done = [self, convId](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self) return;
+    const quint64 gen = m_generation;
+    auto done = [self, convId, gen](bool ok, const QJsonValue&, const QString& e, int code) {
+        if (!self || gen != self->m_generation) return;
         if (!ok) self->notice(self->t("Không sắp xếp được tin ghim: ", "Could not reorder pins: ") + self->err(e, code));
         self->load(convId);
     };
@@ -329,10 +424,10 @@ void PinBoard::moveToTop(const QString& topicId) {
 
 bool PinBoard::handleControl(const QString& act, const QJsonValue& data) {
     if (!pinActs().contains(act)) return false;
-    const QJsonObject d = asObject(data);
+    const QJsonObject d = jsonObjectOf(data);
     QString convId;
     for (const char* key : {"groupId", "grid", "conversationId", "userId", "toid", "uidTo", "fromUid"}) {
-        convId = idString(d.value(QLatin1String(key)));
+        convId = jsonIdText(d.value(QLatin1String(key)));
         if (!convId.isEmpty()) break;
     }
     if (convId.startsWith('g') && convId.size() > 1 && convId.at(1).isDigit()) convId = convId.mid(1);

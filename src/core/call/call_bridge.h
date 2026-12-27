@@ -3,25 +3,31 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <QByteArray>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
-#include <QProcessEnvironment>
-#include <QRect>
 #include <QString>
 #include <QTemporaryFile>
 #include <QVariantMap>
+#include <QVector>
 #include <QVideoSink>
 #include <QPointer>
-#include "camera_sender.h"
+#include <QStringList>
+#include "call_capture.h"
+#include "call_devices.h"
+#include "call_texts.h"
+#include "call_views.h"
+#include "call_wire.h"
+#include "group_call_tiles.h"
 
 #include <atomic>
 #include <functional>
 #include <memory>
 
-class QMediaDevices;
 class QProcess;
 class QTcpServer;
 class QTcpSocket;
@@ -45,11 +51,10 @@ class CallBridge : public QObject {
     Q_PROPERTY(QString phase READ phase NOTIFY stateChanged FINAL)
     Q_PROPERTY(QString peerName READ peerName NOTIFY stateChanged FINAL)
     Q_PROPERTY(QString peerAvatar READ peerAvatar NOTIFY stateChanged FINAL)
+    Q_PROPERTY(QVariantList peerMemberAvatars READ peerMemberAvatars NOTIFY stateChanged FINAL)
+    Q_PROPERTY(int peerMemberCount READ peerMemberCount NOTIFY stateChanged FINAL)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged FINAL)
-    Q_PROPERTY(QString statusCode READ statusCode NOTIFY stateChanged FINAL)
-    Q_PROPERTY(QVariantMap statusParams READ statusParams NOTIFY stateChanged FINAL)
-    Q_PROPERTY(QString noticeCode READ noticeCode NOTIFY stateChanged FINAL)
-    Q_PROPERTY(QVariantMap noticeParams READ noticeParams NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool plainMedia READ plainMedia NOTIFY stateChanged FINAL)
     Q_PROPERTY(qint64 since READ since NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool muted READ muted NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool speakerOff READ speakerOff NOTIFY stateChanged FINAL)
@@ -57,28 +62,20 @@ class CallBridge : public QObject {
     Q_PROPERTY(bool canAnswer READ canAnswer NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool isVideo READ isVideo NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool isGroup READ isGroup NOTIFY stateChanged FINAL)
-    Q_PROPERTY(QVariantList groupMembers READ groupMembers NOTIFY stateChanged FINAL)
-    Q_PROPERTY(bool cameraOn READ cameraOn NOTIFY cameraStateChanged FINAL)
-    Q_PROPERTY(bool cameraAvailable READ cameraAvailable NOTIFY cameraStateChanged FINAL)
-    Q_PROPERTY(bool screenShareOn READ screenShareOn NOTIFY cameraStateChanged FINAL)
-    Q_PROPERTY(bool screenSharePending READ screenSharePending NOTIFY cameraStateChanged FINAL)
-    Q_PROPERTY(bool screenShareAvailable READ screenShareAvailable NOTIFY cameraStateChanged FINAL)
-    Q_PROPERTY(QVariantList screenSources READ screenSources NOTIFY screenSourcesChanged FINAL)
-    Q_PROPERTY(bool screenPickerOpen READ screenPickerOpen NOTIFY screenPickerChanged FINAL)
-    Q_PROPERTY(QString cameraError READ cameraError NOTIFY cameraStateChanged FINAL)
+    Q_PROPERTY(QQmlListProperty<Zalos::Core::Call::CallMemberView> groupMembers READ groupMembers NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool peerCamOff READ peerCamOff NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool peerSharing READ peerSharing NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool weakNetwork READ weakNetwork NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool held READ held NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool peerHeld READ peerHeld NOTIFY stateChanged FINAL)
+    Q_PROPERTY(bool upgradeRequest READ upgradeRequest NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool videoSupported READ videoSupported CONSTANT FINAL)
     Q_PROPERTY(bool peerVideoActive READ peerVideoActive NOTIFY peerVideoChanged FINAL)
-    Q_PROPERTY(int micVolume READ micVolume NOTIFY micStateChanged FINAL)
-    Q_PROPERTY(bool micAutoGain READ micAutoGain NOTIFY micStateChanged FINAL)
-    Q_PROPERTY(int micLevel READ micLevel NOTIFY micStateChanged FINAL)
-    Q_PROPERTY(QString selectedMicId READ selectedMicId NOTIFY devicesChanged FINAL)
-    Q_PROPERTY(QString selectedSpeakerId READ selectedSpeakerId NOTIFY devicesChanged FINAL)
-    Q_PROPERTY(QString selectedCameraId READ selectedCameraId NOTIFY devicesChanged FINAL)
-    Q_PROPERTY(QVariantList audioInputDeviceList READ audioInputDevices NOTIFY devicesChanged FINAL)
-    Q_PROPERTY(QVariantList audioOutputDeviceList READ audioOutputDevices NOTIFY devicesChanged FINAL)
-    Q_PROPERTY(QVariantList cameraDeviceList READ cameraDevices NOTIFY devicesChanged FINAL)
+    Q_PROPERTY(bool recording READ recording NOTIFY stateChanged FINAL)
+    Q_PROPERTY(QQmlListProperty<Zalos::Core::Call::CallVideoSourceView> groupVideoSources READ groupVideoSources NOTIFY groupVideoChanged FINAL)
+    Q_PROPERTY(Zalos::Core::Call::GroupCallTileModel* groupTiles READ groupTiles CONSTANT FINAL)
+    Q_PROPERTY(Zalos::Core::Call::CallDevices* devices READ devices CONSTANT FINAL)
+    Q_PROPERTY(Zalos::Core::Call::CallCapture* capture READ capture CONSTANT FINAL)
 
 public:
     explicit CallBridge(Network::ZaloSession* session, QObject* parent = nullptr);
@@ -87,114 +84,108 @@ public:
     bool isAvailable() const { return m_unavailableReason.isEmpty(); }
     QString unavailableReason() const { return m_unavailableReason; }
     QString phase() const { return m_ui.value("phase").toString(); }
-    QString peerName() const { return m_ui.value("name").toString(); }
-    QString peerAvatar() const { return m_ui.value("avatar").toString(); }
+    QString peerName() const {
+        return m_groupName.isEmpty() ? m_ui.value("name").toString() : m_groupName;
+    }
+    QString peerAvatar() const {
+        if (isGroup()) return QString();
+        const QString avatar = m_ui.value("avatar").toString();
+        if (!avatar.isEmpty() || !m_resolver) return avatar;
+        const QString peer = !m_activePeer.isEmpty() ? m_activePeer : m_lastCallPeer;
+        return peer.isEmpty() ? avatar : m_resolver(peer).second;
+    }
+    QString peerUid() const { return !m_activePeer.isEmpty() ? m_activePeer : m_lastCallPeer; }
+    QVariantList peerMemberAvatars() const;
+    int peerMemberCount() const;
     QString statusText() const { return m_ui.value("text").toString(); }
-    QString statusCode() const { return m_ui.value("statusCode").toString(); }
-    QVariantMap statusParams() const { return m_ui.value("statusParams").toObject().toVariantMap(); }
-    QString noticeCode() const { return m_ui.value("noticeCode").toString(); }
-    QVariantMap noticeParams() const { return m_ui.value("noticeParams").toObject().toVariantMap(); }
+    CallNotice statusNotice() const { return noticeOf("statusCode", "statusParams"); }
+    CallNotice activeNotice() const { return noticeOf("noticeCode", "noticeParams"); }
+    bool plainMedia() const { return m_ui.value("plainMedia").toBool(); }
     qint64 since() const { return m_ui.value("since").toVariant().toLongLong(); }
     bool muted() const { return m_ui.value("muted").toBool(); }
     bool speakerOff() const { return m_ui.value("speakerOff").toBool(); }
     bool peerMuted() const { return m_ui.value("peerMuted").toBool(); }
     bool canAnswer() const { return phase() == "incoming" && !m_ui.value("noAnswer").toBool(); }
     bool isVideo() const { return m_ui.value("video").toBool() || m_isVideoMode; }
-    bool isGroup() const { return m_ui.value("group").toBool() || m_isGroupMode; }
-    QVariantList groupMembers() const { return m_ui.value("members").toArray().toVariantList(); }
-    bool cameraOn() const { return m_cameraOn; }
-    bool cameraAvailable() const;
-    bool screenShareOn() const { return m_screenShareOn; }
-    bool screenSharePending() const { return m_screenSharePending; }
-    bool screenShareAvailable() const;
-    QVariantList screenSources() const { return m_screenSources; }
-    bool screenPickerOpen() const { return m_screenPickerOpen; }
-    QString cameraError() const { return m_cameraError; }
-    Q_INVOKABLE void setLocalVideoSink(QVideoSink* sink);
-    CameraSender* cameraSenderForTesting() { return cameraSender(); }
+    bool isGroup() const { return m_ui.value("group").toBool() || m_isGroupMode || !m_groupName.isEmpty(); }
+    QQmlListProperty<CallMemberView> groupMembers() { return viewList(this, &m_memberViews); }
     bool peerCamOff() const { return m_ui.value("peerCamOff").toBool(); }
     bool peerSharing() const { return m_ui.value("peerSharing").toBool(); }
+    bool weakNetwork() const { return m_ui.value("network").toObject().value("weak").toBool(); }
+    bool held() const { return m_ui.value("held").toBool(); }
+    bool peerHeld() const { return m_ui.value("peerHeld").toBool(); }
+    bool upgradeRequest() const { return m_ui.value("upgradeRequest").toBool(); }
     static bool videoSupported();
     bool peerVideoActive() const { return m_peerVideoActive; }
-    int micVolume() const { return m_micVolume; }
-    bool micAutoGain() const { return m_micAutoGain; }
-    int micLevel() const { return m_micLevel; }
-    QString selectedMicId() const { return m_selectedMicId; }
-    QString selectedSpeakerId() const { return m_selectedSpeakerId; }
-    QString selectedCameraId() const { return m_selectedCameraId; }
 
-    Q_INVOKABLE QVariantList audioInputDevices() const;
-    Q_INVOKABLE QVariantList audioOutputDevices() const;
-    Q_INVOKABLE QVariantList cameraDevices() const;
-    Q_INVOKABLE void refreshDevicesAsync();
-    Q_INVOKABLE void selectAudioDevice(const QString& kind, const QString& id);
-    Q_INVOKABLE void selectCameraDevice(const QString& id);
-    Q_INVOKABLE void setMicVolume(int pct);
-    Q_INVOKABLE void setMicAutoGain(bool on);
 
     Q_INVOKABLE void setPeerVideoSink(QVideoSink* sink);
+    Q_INVOKABLE void setMemberVideoSink(int src, QVideoSink* sink);
+    Q_INVOKABLE void reportTileWidth(int src, int width);
+    QQmlListProperty<CallVideoSourceView> groupVideoSources() { return viewList(this, &m_groupVideoViews); }
+    GroupCallTileModel* groupTiles() const { return m_groupTileModel; }
+    CallDevices* devices() const { return m_devices; }
+    CallCapture* capture() const { return m_capture; }
 
     void setLocalUser(const QString& uid, const QString& name, const QString& avatar);
     void setProfileResolver(std::function<QPair<QString, QString>(const QString& uid)> resolver);
+    void setGroupInfoResolver(std::function<QVariantMap(const QString& convId)> resolver);
+    void setQuickReplyPort(std::function<QVariantList()> quickMessages,
+                           std::function<bool(const QString& convId, const QString& text)> sendText);
 
     Q_INVOKABLE void startVoiceCall(const QString& peerId, const QString& peerName, const QString& peerAvatar);
     Q_INVOKABLE void startVideoCall(const QString& peerId, const QString& peerName, const QString& peerAvatar);
-    Q_INVOKABLE void startGroupCall(const QString& groupId, const QString& groupName, const QString& groupAvatar,
-                                   const QVariantList& members, bool isVideo = false);
-    Q_INVOKABLE void setCamera(bool on);
-    Q_INVOKABLE void setScreenShare(bool on);
-    Q_INVOKABLE void requestScreenShare();
-    Q_INVOKABLE void startScreenShareTarget(const QString& targetId);
-    Q_INVOKABLE void closeScreenPicker();
+    void startGroupCall(const QString& groupId, const QString& groupName, const QString& groupAvatar,
+                        const QVariantList& members, bool isVideo = false,
+                        const QVariantList& groupMemberAvatars = {}, int groupMemberCount = 0);
+    Q_INVOKABLE void joinGroupCall(const QString& callId, const QString& groupId, const QString& hostId,
+                                   const QString& name, const QString& avatar, bool isVideo = false);
+    Q_INVOKABLE void setHold(bool on);
+    Q_INVOKABLE void requestVideoUpgrade();
+    Q_INVOKABLE void respondVideoUpgrade(bool accept);
 
-    struct ScreenSourceDesc {
-        QString name;
-        QRect geometry;
-        bool isPrimary{false};
-        QString preview;
-    };
-    static QVariantList buildScreenSourcesFromDescriptors(const QList<ScreenSourceDesc>& screens, const QString& allPreview);
     Q_INVOKABLE void accept(bool camStartOff = false);
     Q_INVOKABLE void reject();
+    Q_INVOKABLE QVariantList quickReplyChoices() const;
+    Q_INVOKABLE void rejectWithQuickReply(qint64 quickMessageId);
     Q_INVOKABLE void hangup();
     Q_INVOKABLE void setMuted(bool muted);
+    bool recording() const { return m_ui.value(QStringLiteral("recording")).toBool(); }
+    Q_INVOKABLE void setRecording(bool on);
+    Q_INVOKABLE bool openRecordingsFolder() const;
     Q_INVOKABLE void setSpeakerOff(bool off);
 
-#ifdef ZALOS_TESTING
     void injectUiLineForTesting(const QByteArray& line) { onUiLine(line); }
+    void injectEngineFrameForTesting(const QJsonObject& frame) { onEngineFrame(frame); }
     void injectUiBytesForTesting(const QByteArray& bytes) { m_uiBuffer += bytes; drainUiBuffer(); }
     void callSendSignalForTesting(int command, const QJsonObject& data) { onSendSignal(command, data); }
     int pendingEngineFrameCountForTesting() const { return m_pending.size(); }
-    void openScreenPickerForTesting(const QVariantList& sources);
-#endif
+    void recordUiActionsForTesting() { m_recordUiActions = true; }
+    QList<QJsonObject> sentUiActionsForTesting() const { return m_sentUiActions; }
 
     void handleVoipControl(const QJsonObject& content);
     void shutdown();
+    void sendGroupEndFallback(const QJsonObject& params);
+    int connectedSeconds() const;
+    void rememberPendingGroupEnd();
+    void clearPendingGroupEnd();
+    void recoverPendingGroupEnd();
     void refreshAvailability();
 
-    static QString findEngine();
-    static QString audioEngineFor(const QString& callEnginePath);
-    static bool writeKeyFile(QTemporaryFile* file, const QByteArray& key);
-    static bool tokenMatches(const QByteArray& got, const QByteArray& expected);
-    static QStringList engineArguments(quint16 recvPort, quint16 sendPort, quint16 uiPort, const QString& keyFile);
-    static QProcessEnvironment engineEnvironment(QProcessEnvironment base, const QString& token, const QString& uiToken);
 
-    static QByteArray encodeFrame(const QJsonObject& frame, const QByteArray& key);
-    static QList<QJsonObject> decodeFrames(QByteArray& buffer, const QByteArray& key, QHash<QString, QStringList>* chunks);
 
 signals:
     void availabilityChanged();
     void stateChanged();
-    void cameraStateChanged();
-    void micStateChanged();
-    void devicesChanged();
     void incomingCall(const QString& peerName);
-    void callFinished(const QString& peerId, bool outgoing, int durationSec, bool isVideo);
+    void groupCallStarted(const QString& groupId, bool isVideo);
+    void groupCallIncoming(const QString& conversationId, const QString& callId, const QString& callerId);
+    void callFinished(const QString& peerId, bool outgoing, int durationSec, bool isVideo, bool isGroup);
     void videoFrameReceived(bool isKey, const QString& codec, const QByteArray& data, int src);
     void peerVideoChanged();
+    void groupVideoChanged();
     void peerVideoResetRequested();
-    void screenSourcesChanged();
-    void screenPickerChanged();
+    void quickReplyFailed();
 
 private:
     bool ensureEngine();
@@ -202,6 +193,10 @@ private:
     void flushPending();
     void onEngineFrame(const QJsonObject& frame);
     void onSendSignal(int command, const QJsonObject& data);
+    void noteSentSignal(int command, const QJsonObject& data);
+    void noteCallBegins(const QString& peer, const QJsonValue& callId, bool outgoing);
+    void sendSignalRequest(int command, const QString& path, const QJsonObject& params, const QJsonValue& callId,
+                           quint64 gen, bool mayEnableGroup);
     void sendUi(const QJsonObject& action);
     void onUiLine(const QByteArray& line);
     void onUiMessage(const QJsonObject& msg);
@@ -213,6 +208,9 @@ private:
 
     Network::ZaloSession* m_session{nullptr};
     std::function<QPair<QString, QString>(const QString&)> m_resolver;
+    std::function<QVariantMap(const QString&)> m_groupInfoResolver;
+    std::function<QVariantList()> m_quickMessagesSource;
+    std::function<bool(const QString&, const QString&)> m_quickReplySender;
     QString m_unavailableReason;
     QString m_enginePath;
     QString m_keyFilePath;
@@ -236,39 +234,51 @@ private:
     bool m_lastVideoKey{false};
     QString m_lastVideoCodec;
     int m_lastVideoSrc{0};
+    QHash<int, QPointer<QVideoSink>> m_memberSinks;
+    QHash<int, int> m_tileWidths;
+    bool m_recordUiActions{false};
+    QList<QJsonObject> m_sentUiActions;
+    void sendTileWidths();
+    QMap<int, qint64> m_groupVideoSeen;
+    QTimer* m_groupVideoPrune{nullptr};
+    static constexpr qint64 kGroupVideoStaleMs = 3000;
+    void noteGroupVideo(int src);
+    void clearGroupVideo();
     bool m_isVideoMode{false};
     bool m_isGroupMode{false};
-    bool m_cameraOn{false};
-    bool m_prevCameraOn{false};
-    bool m_screenShareOn{false};
-    bool m_screenSharePending{false};
-    bool m_screenPickerOpen{false};
-    QVariantList m_screenSources;
+    QString m_groupName;
+    QString m_groupConvId;
+    QString m_groupAvatar;
+    QString m_lastCallPeer;
+    bool m_lastCallVideo{false};
+    QVariantList m_groupMemberAvatars;
+    int m_groupMemberCount{0};
+    QList<CallMemberView*> m_memberViews;
+    QList<CallVideoSourceView*> m_groupVideoViews;
+    GroupCallTileModel* m_groupTileModel{nullptr};
+    CallDevices* m_devices{nullptr};
+    CallCapture* m_capture{nullptr};
+    CallCapture::Link captureLink();
     bool m_cameraOffAnnounced{false};
-    QString m_cameraError;
-    CameraSender* m_cameraSender{nullptr};
-    QPointer<QVideoSink> m_localSink;
-    CameraSender* cameraSender();
-    void applyCamera(bool on);
-    void applyScreenShare(bool on);
-    void applyScreenShareTarget(const QString& targetId);
     void retireEngine(QProcess* p);
     void runQueuedStart();
     bool deferUntilEngineRetired(std::function<void()> start);
-    void flushMicVolume();
+    void syncStateViews();
+    void syncGroupVideoViews();
+    void syncGroupTiles();
+    QVector<GroupCallTileItem> buildGroupTiles() const;
+    CallNotice noticeOf(const char* codeKey, const char* paramsKey) const;
     QThread* m_videoThread{nullptr};
     PeerVideoDecoder* m_videoDecoder{nullptr};
     QPointer<QVideoSink> m_peerSink;
     QTimer* m_peerVideoIdle{nullptr};
     QTimer* m_idleShutdownTimer{nullptr};
     QTimer* m_hangupWatchdog{nullptr};
-    QTimer* m_micVolumeTimer{nullptr};
-    int m_micVolumeRequested{-1};
     QList<QProcess*> m_retiringEngines;
     std::function<void()> m_queuedStart;
     bool m_peerVideoActive{false};
     qint64 m_lastKeyRequestMs{0};
-    QHash<QString, QStringList> m_chunks;
+    CallWire::FrameChunks m_chunks;
     bool m_engineReady{false};
     QList<QJsonObject> m_pending;
     quint64 m_engineGen{0};
@@ -281,19 +291,9 @@ private:
     bool m_activeOutgoing{false};
     bool m_activeConnected{false};
     bool m_endSignalSent{false};
+    qint64 m_connectedAtMs{0};
+    QJsonObject m_groupEndParams;
     bool m_bubbleEmitted{false};
-    int m_micVolume{100};
-    bool m_micAutoGain{true};
-    int m_micLevel{60};
-    QString m_selectedMicId;
-    QString m_selectedSpeakerId;
-    QString m_selectedCameraId;
-    mutable QVariantList m_cachedAudioInputs;
-    mutable QVariantList m_cachedAudioOutputs;
-    mutable QVariantList m_cachedCameras;
-    mutable std::atomic<bool> m_devicesScanning{false};
-    mutable bool m_devicesCached{false};
-    QMediaDevices* m_mediaDevices{nullptr};
 };
 
 }

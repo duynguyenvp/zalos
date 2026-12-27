@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -11,11 +12,13 @@
 
 #include <functional>
 
+#include "session_service.h"
+
 namespace Zalos::Core::Network {
 
 class ZaloSession;
 
-class GroupAdmin : public QObject {
+class GroupAdmin : public SessionService {
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QString groupId READ groupId NOTIFY manageChanged FINAL)
@@ -24,27 +27,27 @@ class GroupAdmin : public QObject {
     Q_PROPERTY(bool isOwner READ isOwner NOTIFY manageChanged FINAL)
     Q_PROPERTY(QVariantMap link READ link NOTIFY linkChanged FINAL)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged FINAL)
+    Q_PROPERTY(bool isCommunity READ isCommunity NOTIFY groupMetaChanged FINAL)
+    Q_PROPERTY(int maxMember READ maxMember NOTIFY groupMetaChanged FINAL)
     Q_PROPERTY(QVariantList pending READ pending NOTIFY pendingChanged FINAL)
     Q_PROPERTY(bool pendingLoaded READ pendingLoaded NOTIFY pendingChanged FINAL)
+    Q_PROPERTY(QString manageFocus READ manageFocus NOTIFY manageChanged FINAL)
     Q_PROPERTY(QVariantList blocked READ blocked NOTIFY blockedChanged FINAL)
     Q_PROPERTY(bool blockedLoaded READ blockedLoaded NOTIFY blockedChanged FINAL)
     Q_PROPERTY(bool joinOpen READ joinOpen NOTIFY joinChanged FINAL)
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY joinChanged FINAL)
 
 public:
-    struct Hooks {
-        std::function<ZaloSession*()> session;
+    struct Hooks : ServiceHooks {
         std::function<QString(const QString&)> myRole;
         std::function<bool(const QString&)> isMember;
-        std::function<void(const QString&)> notice;
-        std::function<QString(const QString&, int)> friendlyError;
-        std::function<QString(const QString&, const QString&)> tr;
+        std::function<QString(const QString&)> groupName;
         std::function<void(const QString&)> groupChanged;
         std::function<void(const QString&, const QString&, const QString&)> openGroup;
     };
 
     static const QStringList& settingKeys();
-    Q_INVOKABLE static bool isGroupLink(const QString& url);
+    static bool isGroupLink(const QString& url);
     static QString normalizeGroupLink(const QString& url);
 
     explicit GroupAdmin(Hooks hooks, QObject* parent = nullptr);
@@ -55,18 +58,34 @@ public:
     bool isOwner() const;
     QVariantMap link() const { return m_link; }
     QVariantMap settings() const;
+    Q_PROPERTY(int settingsRevision READ settingsRevision NOTIFY settingsChanged FINAL)
+    int settingsRevision() const { return m_settingsRevision; }
+    QVariantMap settingsFor(const QString& groupId) const;
+    bool canEditInfo(const QString& groupId) const;
+    Q_INVOKABLE bool canAddMembers(const QString& groupId) const;
+    bool isCommunityFor(const QString& groupId) const;
+    int maxMemberFor(const QString& groupId) const;
+    bool isCommunity() const;
+    int maxMember() const;
+    Q_INVOKABLE void copyLinkFor(const QString& groupId);
     QVariantList pending() const { return m_pending; }
     bool pendingLoaded() const { return m_pendingLoaded; }
+    QString manageFocus() const { return m_manageFocus; }
+    int pendingCountFor(const QString& groupId) const;
+    void rememberPendingApprove(const QString& groupId, const QJsonValue& pendingApprove);
+    void refreshPendingCount(const QString& groupId);
+    static int pendingApproveCount(const QJsonValue& pendingApprove);
     QVariantList blocked() const { return m_blocked; }
     bool blockedLoaded() const { return m_blockedLoaded; }
     bool joinOpen() const { return m_joinOpen; }
     QVariantMap preview() const { return m_preview; }
 
     void rememberSettings(const QString& groupId, const QJsonObject& setting);
+    void rememberGroupMeta(const QString& groupId, int type, int subType, int maxMember);
     QJsonObject settingsOf(const QString& groupId) const { return m_settings.value(groupId); }
     void reset();
 
-    Q_INVOKABLE void openManage(const QString& groupId);
+    Q_INVOKABLE void openManage(const QString& groupId, const QString& focus = QString());
     Q_INVOKABLE void closeManage();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void retryLink();
@@ -85,6 +104,20 @@ public:
 
     Q_INVOKABLE void inviteToGroups(const QString& userId, const QStringList& groupIds);
 
+    Q_INVOKABLE void createGroup(const QString& name, const QStringList& members);
+    Q_INVOKABLE void changeGroupName(const QString& groupId, const QString& newName);
+    Q_INVOKABLE void changeGroupDescription(const QString& groupId, const QString& desc);
+    Q_INVOKABLE void changeGroupAvatar(const QString& groupId, const QString& fileUrlOrPath);
+    Q_INVOKABLE void addMembersToGroup(const QString& groupId, const QStringList& memberIds);
+    Q_INVOKABLE void removeMemberFromGroup(const QString& groupId, const QString& memberId);
+    Q_INVOKABLE void leaveGroup(const QString& groupId, bool silent = false, bool deleteChat = false);
+    Q_INVOKABLE void leaveGroupWithOwner(const QString& groupId, const QString& newOwnerId, bool silent = false,
+                                         bool deleteChat = false);
+    Q_INVOKABLE void setGroupDeputy(const QString& groupId, const QString& memberId, bool add);
+    Q_INVOKABLE void transferGroupOwner(const QString& groupId, const QString& memberId);
+    Q_INVOKABLE void upgradeGroupToCommunity(const QString& groupId);
+    Q_INVOKABLE void disperseGroup(const QString& groupId);
+
     void applyLinkDetailForTesting(const QJsonObject& data) { applyLink(data); }
     void applyPendingForTesting(const QJsonObject& data) { applyPending(data); }
     void applyBlockedForTesting(const QJsonObject& data) { applyBlocked(data); }
@@ -97,17 +130,27 @@ signals:
     void manageChanged();
     void linkChanged();
     void settingsChanged();
+    void groupMetaChanged();
     void pendingChanged();
+    void pendingCountChanged(const QString& groupId);
     void blockedChanged();
     void joinChanged();
+    void groupCreateFinished(bool ok, const QString& message);
+    void groupMembersAddFinished(bool ok, const QString& message);
+    void groupCreated(const QString& groupId, const QString& name);
+    void groupRenamed(const QString& groupId, const QString& name);
+    void groupDescribed(const QString& groupId, const QString& desc);
+    void groupInfoStale(const QString& groupId);
+    void groupOwnerChanged(const QString& groupId, const QString& ownerId);
+    void groupDeputyChanged(const QString& groupId, const QString& memberId, bool add);
+    void groupDispersed(const QString& groupId);
+    void groupLeft(const QString& groupId, bool deleteChat);
 
 private:
-    QString t(const QString& vi, const QString& en) const { return m_hooks.tr ? m_hooks.tr(vi, en) : vi; }
-    QString err(const QString& e, int code) const { return m_hooks.friendlyError ? m_hooks.friendlyError(e, code) : e; }
-    void notice(const QString& text) const { if (m_hooks.notice) m_hooks.notice(text); }
-    ZaloSession* session() const { return m_hooks.session ? m_hooks.session() : nullptr; }
 
     void loadLink();
+    bool isAdminOf(const QString& groupId) const;
+    void setPendingCount(const QString& groupId, int count);
     void loadPending();
     void loadBlocked();
     void applyLinkError();
@@ -115,13 +158,32 @@ private:
     void applyPending(const QJsonObject& data);
     void applyBlocked(const QJsonObject& data);
     void applyPreview(const QString& link, const QJsonObject& data);
+    void finishCreate(bool ok, const QString& message);
+    void finishAdd(bool ok, const QString& message);
+    void failCreate(const QString& error, int code);
+    void failAdd(const QString& error, int code);
     static QStringList invitedGroups(const QJsonObject& data, QStringList* failed);
+
+    struct GroupMeta {
+        int type{0};
+        int subType{0};
+        int maxMember{0};
+        bool operator==(const GroupMeta&) const = default;
+    };
 
     Hooks m_hooks;
     QHash<QString, QJsonObject> m_settings;
+    QHash<QString, QJsonObject> m_confirmedSettings;
+    QHash<QString, quint64> m_settingGen;
+    QHash<QString, GroupMeta> m_groupMeta;
+    QHash<QString, int> m_pendingCounts;
+    QHash<QString, bool> m_pendingCountFetches;
+    quint64 m_pendingEpoch{0};
+    int m_settingsRevision{0};
 
     QString m_groupId;
     bool m_manageOpen{false};
+    QString m_manageFocus;
     QVariantMap m_link;
     QVariantList m_pending;
     bool m_pendingLoaded{false};
@@ -131,6 +193,9 @@ private:
 
     bool m_joinOpen{false};
     QVariantMap m_preview;
+
+    bool m_createPending{false};
+    bool m_addPending{false};
 };
 
 }

@@ -34,13 +34,17 @@ echo "==> Installing icon to ${ICON_DIR}/zalos.svg..."
 if [ -f "${ROOT_DIR}/assets/icons/zalos.svg" ]; then
     cp -f "${ROOT_DIR}/assets/icons/zalos.svg" "${ICON_DIR}/zalos.svg"
 fi
+if [ -f "${ROOT_DIR}/assets/icons/zalos-symbolic.svg" ]; then
+    cp -f "${ROOT_DIR}/assets/icons/zalos-symbolic.svg" "${ICON_DIR}/zalos-symbolic.svg"
+fi
 
 echo "==> Creating desktop entry at ${APP_DIR}/zalos.desktop..."
+EXEC_FIELD=$(printf '%s' "${BIN_DIR}/zalos" | sed -e 's/[\\"`$]/\\&/g' -e 's/%/%%/g')
 cat << EOF > "${APP_DIR}/zalos.desktop"
 [Desktop Entry]
 Name=Zalos
 Comment=Native Qt6 (C++/QML) messaging client for Zalo on Linux
-Exec=${BIN_DIR}/zalos %u
+Exec="${EXEC_FIELD}" %u
 Icon=zalos
 Terminal=false
 Type=Application

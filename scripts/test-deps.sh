@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+. /workspace/packaging/common/shell-lib.sh
+
 TARGET="${TARGET:?set TARGET=deb|rpm|appimage}"
 . /etc/os-release
-echo "=========================================================="
+zalos_banner
 echo "🧪 Dependency check: ${TARGET} on ${PRETTY_NAME}"
-echo "=========================================================="
+zalos_banner
 
 DEBIAN_BASELINE="xvfb xauth libgl1 libegl1 libopengl0 libfontconfig1 libfreetype6 libdbus-1-3 libglib2.0-0 \
 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libxrandr2 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
@@ -19,7 +21,7 @@ libwayland-egl1 libSM6 libICE6 libpng16-16 libbrotlidec1 libzstd1 krb5 libudev1 
 ZALOS=""
 case "${TARGET}" in
 deb)
-    DEB_FILE=$(ls -v /workspace/dist/zalos_*~ubuntu24.04_amd64.deb 2>/dev/null | tail -n 1)
+    DEB_FILE=$(ls -v /workspace/dist/zalos_*.ubuntu24.04_amd64.deb 2>/dev/null | tail -n 1)
     [ -n "${DEB_FILE}" ] || { echo "❌ No .deb in dist/ (podman compose run --rm package-deb)"; exit 1; }
     cp "${DEB_FILE}" /tmp/zalos.deb
     export DEBIAN_FRONTEND=noninteractive
@@ -78,7 +80,7 @@ echo "${REPORT}" | grep -v -E 'XDG_RUNTIME|propertyCache'
 [ ${RC} -eq 0 ] || { echo "❌ a required dependency is missing (exit ${RC})"; exit 1; }
 echo "${REPORT}" | grep -E '^audio\.opus +libopus 1\.6\.1$' >/dev/null || { echo "❌ bundled libopus 1.6.1 missing from the call engine"; exit 1; }
 if [ "${TARGET}" = "appimage" ] || [ "${TARGET}" = "deb" ] || [ "${TARGET}" = "rpm" ]; then
-    echo "${REPORT}" | grep -Eq '^qt +6\.8\.3.*\(bundled\)' || { echo "❌ expected bundled Qt 6.8.3"; exit 1; }
+    echo "${REPORT}" | grep -Eq '^qt +6\.12\.1.*\(bundled\)' || { echo "❌ expected bundled Qt 6.12.1"; exit 1; }
 fi
 
 echo "==> zalos --test-gui"

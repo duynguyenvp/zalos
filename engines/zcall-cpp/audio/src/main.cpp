@@ -4,6 +4,7 @@
 #include "diag.h"
 #include "dsp.h"
 #include "dump.h"
+#include "recorder.h"
 #include "log.h"
 #include "opus_api.h"
 
@@ -15,6 +16,7 @@
 #include "sink.h"
 #include "wire.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -34,6 +36,7 @@ using namespace zcall::audio;
 namespace {
 
 constexpr int kVolumeKey = 1;
+constexpr int kNoiseKey = 2;
 constexpr std::chrono::milliseconds kMicRetry{200};
 constexpr int kMicRecoverEvery = 5;
 constexpr double kMixJoinSec = 1.0;
@@ -47,7 +50,7 @@ bool envNot(const char* name, const char* value) { return !envIs(name, value); }
 
 void encoderLoop(const Options& args, std::atomic<bool>* muted,
                  std::atomic<bool>* stopFlag, Mic* mic, std::shared_ptr<ClipGuard> guard,
-                 std::function<bool()> farActive) {
+                 std::function<bool()> farActive, std::atomic<int>* lossPct) {
     int err = 0;
     ::OpusEncoder* enc = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &err);
     if (err != OPUS_OK || !enc) {
@@ -65,7 +68,8 @@ void encoderLoop(const Options& args, std::atomic<bool>* muted,
     opus_encoder_ctl(enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
     const int fec = args.noFec ? 0 : 1;
     opus_encoder_ctl(enc, OPUS_SET_INBAND_FEC(fec));
-    opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(args.noFec ? 0 : args.loss));
+    int appliedLoss = args.noFec ? 0 : args.loss;
+    opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(appliedLoss));
     logLine(fmt("encode %d bps complexity %d fec %d high-pass %s", args.bitrate, args.complexity, fec,
                 pyBool(!args.noHighPass).c_str()));
 
@@ -100,6 +104,12 @@ void encoderLoop(const Options& args, std::atomic<bool>* muted,
             continue;
         }
         misses = 0;
+        const int wantLoss = args.noFec ? 0 : std::clamp(lossPct->load(), 0, 100);
+        if (wantLoss != appliedLoss) {
+            opus_encoder_ctl(enc, OPUS_SET_PACKET_LOSS_PERC(wantLoss));
+            logLine(fmt("opus expected loss %d %%", wantLoss));
+            appliedLoss = wantLoss;
+        }
         const bool isMuted = muted->load();
         if (guard && !isMuted) guard->feed(raw.data(), raw.size());
         const int16_t* processed = raw.data();
@@ -186,6 +196,10 @@ int main(int argc, char** argv) {
     };
     SerialWorker worker;
     bool processed = startProcessing();
+    auto reportProcessing = [&] {
+        logLine(std::string("noise suppression: ") + (processed && !args.noNs ? "available" : "unavailable"));
+    };
+    reportProcessing();
     if (pulse) worker.post(pipewireRealtime);
     const MaybeName speakerName = processed ? MaybeName(proc->sink()) : chosenSpeaker;
 
@@ -210,6 +224,7 @@ int main(int argc, char** argv) {
     playout.start();
     std::atomic<bool> muted{false};
     std::atomic<bool> stopEnc{false};
+    std::atomic<int> opusLoss{args.loss};
     std::unique_ptr<Mic> mic;
     std::thread encThread;
     if (!args.noMic) {
@@ -219,8 +234,15 @@ int main(int argc, char** argv) {
         }
         encThread = std::thread(encoderLoop, std::cref(args), &muted, &stopEnc, mic.get(),
                                 mic ? mic->guard : nullptr,
-                                std::function<bool()>([&playout] { return playout.farActive(); }));
+                                std::function<bool()>([&playout] { return playout.farActive(); }), &opusLoss);
     }
+    auto restartProcessing = [&] {
+        processed = startProcessing();
+        reportProcessing();
+        switchSpeaker(*sink, processed ? MaybeName(proc->sink()) : chosenSpeaker);
+        if (processed && dynamic_cast<PulseOut*>(sink.get())) primePlayback(*sink);
+        if (mic) mic->switchTo(processed ? MaybeName(proc->source()) : chosenMic);
+    };
     std::unique_ptr<Diag> diag;
     if (pulse && envNot("ZCALL_AUDIO_DIAG", "0")) {
         diag = std::make_unique<Diag>(playout, mic.get(), proc ? proc->tag() : std::string("zcall_ec_"));
@@ -259,9 +281,24 @@ int main(int argc, char** argv) {
                 if (mic && mic->guard) mic->guard->setAutoGain(msg.on);
                 else logLine("mic mode: manual");
                 break;
+            case InMessage::Kind::Loss:
+                opusLoss.store(msg.value);
+                break;
+            case InMessage::Kind::NoiseSuppression: {
+                const bool want = msg.on && !args.noNs;
+                worker.post([&, want] {
+                    if (!proc || !proc->setNoiseSuppression(want)) return;
+                    logLine(want ? "noise suppression on" : "noise suppression off");
+                    if (processed) restartProcessing();
+                }, kNoiseKey);
+                break;
+            }
             case InMessage::Kind::Mute:
                 muted.store(msg.on);
                 logLine(msg.on ? "mute" : "unmute");
+                break;
+            case InMessage::Kind::Record:
+                Recorder::instance().setEnabled(msg.on);
                 break;
             case InMessage::Kind::Device: {
                 if (!pulse || (msg.which != 'i' && msg.which != 'o')) break;
@@ -279,10 +316,7 @@ int main(int argc, char** argv) {
                         chosenSpeaker = present(name, "sinks");
                     }
                     if (processed) {
-                        processed = startProcessing();
-                        switchSpeaker(*sink, processed ? MaybeName(proc->sink()) : chosenSpeaker);
-                        if (processed && dynamic_cast<PulseOut*>(sink.get())) primePlayback(*sink);
-                        if (mic) mic->switchTo(processed ? MaybeName(proc->source()) : chosenMic);
+                        restartProcessing();
                     } else if (which == 'i' && mic) {
                         mic->switchTo(chosenMic);
                     } else if (which == 'o') {

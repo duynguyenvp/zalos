@@ -1,5 +1,6 @@
 #include "storage_manager.h"
 #include "fs/file_utils.h"
+#include "base/byte_format.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -7,6 +8,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QPointer>
+#include "base/app_settings.h"
 #include <QSettings>
 #include <QStandardPaths>
 #include <QThreadPool>
@@ -14,6 +16,8 @@
 #include <QVariantMap>
 
 #include <algorithm>
+
+#include <unistd.h>
 
 namespace Zalos::Core::Platform {
 
@@ -54,20 +58,41 @@ QVariantList collectUsage() {
 }
 
 StorageManager::StorageManager(QObject* parent) : QObject(parent) {
-    QSettings settings;
-    m_avatarLimitMb = qBound(50, settings.value("storage/avatarLimitMb", 300).toInt(), 10240);
-    m_maxAgeDays = qBound(1, settings.value("storage/maxAgeDays", 31).toInt(), 3650);
+    m_avatarLimitMb = qBound(50, Zalos::Core::AppSettings::readInt("storage/avatarLimitMb", 300), 10240);
+    m_maxAgeDays = qBound(1, Zalos::Core::AppSettings::readInt("storage/maxAgeDays", 31), 3650);
     QTimer::singleShot(30000, this, [this]() { pruneAsync(); });
     m_daily.setInterval(int(kDayMs));
     connect(&m_daily, &QTimer::timeout, this, [this]() { pruneAsync(); });
     m_daily.start();
 }
 
+QVariantList StorageManager::cacheItemRows() const {
+    QVariantList rows;
+    rows.reserve(m_cacheItems.size());
+    for (const QVariant& value : m_cacheItems) {
+        const QVariantMap item = value.toMap();
+        rows.append(QVariantMap{
+            {QStringLiteral("itemKey"), item.value(QStringLiteral("key")).toString()},
+            {QStringLiteral("itemBytes"), item.value(QStringLiteral("bytes")).toDouble()},
+            {QStringLiteral("itemFiles"), item.value(QStringLiteral("files")).toInt()},
+            {QStringLiteral("itemShare"), m_cacheTotalBytes > 0
+                ? item.value(QStringLiteral("bytes")).toDouble() / double(m_cacheTotalBytes) : 0.0}
+        });
+    }
+    return rows;
+}
+
+int StorageManager::cacheUsedKinds() const {
+    return int(std::count_if(m_cacheItems.cbegin(), m_cacheItems.cend(), [](const QVariant& value) {
+        return value.toMap().value(QStringLiteral("bytes")).toLongLong() > 0;
+    }));
+}
+
 void StorageManager::setAvatarLimitMb(int mb) {
     mb = qBound(50, mb, 10240);
     if (mb == m_avatarLimitMb) return;
     m_avatarLimitMb = mb;
-    QSettings().setValue("storage/avatarLimitMb", mb);
+    Zalos::Core::AppSettings::writeInt("storage/avatarLimitMb", mb);
     emit settingsChanged();
     pruneAsync();
 }
@@ -76,7 +101,7 @@ void StorageManager::setMaxAgeDays(int days) {
     days = qBound(1, days, 3650);
     if (days == m_maxAgeDays) return;
     m_maxAgeDays = days;
-    QSettings().setValue("storage/maxAgeDays", days);
+    Zalos::Core::AppSettings::writeInt("storage/maxAgeDays", days);
     emit settingsChanged();
     pruneAsync();
 }
@@ -89,7 +114,7 @@ QString StorageManager::directory(const QString& key) {
     if (key == "sounds") return cache + "/sounds";
     if (key == "qmlcache") return cache + "/qmlcache";
     if (key == "downloads") {
-        const QString chosen = QSettings().value(QStringLiteral("settings/downloadDir")).toString();
+        const QString chosen = Zalos::Core::AppSettings::readString(QStringLiteral("settings/downloadDir"));
         if (!chosen.isEmpty() && QFileInfo(chosen).isDir()) return chosen;
         return QDir(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation)).filePath("Zalos");
     }
@@ -108,24 +133,16 @@ void StorageManager::refreshUsageAsync() {
         if (app && self) {
             QMetaObject::invokeMethod(app, [self, stats]() {
                 if (!self) return;
-                qint64 dlBytes = 0;
-                int dlFiles = 0;
                 qint64 cBytes = 0;
                 int cFiles = 0;
                 QVariantList cItems;
                 for (const QVariant& entry : stats) {
                     const QVariantMap item = entry.toMap();
-                    if (item.value(QStringLiteral("key")).toString() == QLatin1String("downloads")) {
-                        dlBytes = item.value(QStringLiteral("bytes")).toLongLong();
-                        dlFiles = item.value(QStringLiteral("files")).toInt();
-                    } else if (item.value(QStringLiteral("clearable")).toBool()) {
-                        cBytes += item.value(QStringLiteral("bytes")).toLongLong();
-                        cFiles += item.value(QStringLiteral("files")).toInt();
-                        cItems.append(item);
-                    }
+                    if (!item.value(QStringLiteral("clearable")).toBool()) continue;
+                    cBytes += item.value(QStringLiteral("bytes")).toLongLong();
+                    cFiles += item.value(QStringLiteral("files")).toInt();
+                    cItems.append(item);
                 }
-                self->m_downloadsBytes = dlBytes;
-                self->m_downloadsFiles = dlFiles;
                 self->m_cacheTotalBytes = cBytes;
                 self->m_cacheTotalFiles = cFiles;
                 self->m_cacheItems = std::move(cItems);
@@ -137,10 +154,8 @@ void StorageManager::refreshUsageAsync() {
 }
 
 QString StorageManager::formatBytes(qint64 bytes) const {
-    if (bytes >= 1073741824LL) return QString::number(double(bytes) / 1073741824.0, 'f', 1) + QStringLiteral(" GB");
-    if (bytes >= 1048576LL) return QString::number(double(bytes) / 1048576.0, 'f', 1) + QStringLiteral(" MB");
-    if (bytes >= 1024LL) return QString::number(qRound(double(bytes) / 1024.0)) + QStringLiteral(" KB");
-    return QString::number(qMax(qint64(0), bytes)) + QStringLiteral(" B");
+    if (bytes < 1024LL) return QString::number(qMax(qint64(0), bytes)) + QStringLiteral(" B");
+    return Zalos::Core::formatByteCount(double(bytes));
 }
 
 void StorageManager::clear(const QString& key) {
@@ -252,24 +267,41 @@ void StorageManager::pruneAsync() {
     });
 }
 
+QString StorageManager::privateTempDir() {
+    QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (base.isEmpty()) base = QDir::homePath() + QStringLiteral("/.local/share/Zalos/Zalos");
+    const QString dir = QDir(base).filePath(QStringLiteral("tmp"));
+    QDir().mkpath(dir);
+    QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    return dir;
+}
+
 void StorageManager::cleanTemporaryFiles() {
-    const QString tempDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    if (tempDir.isEmpty()) return;
-    QDir dir(tempDir);
-    const QStringList filters = {"zalos_paste_*", "zalos_annotated_*", "zalos_print_*", "zalos_shot_*"};
-    const QFileInfoList list = dir.entryInfoList(filters, QDir::Files | QDir::NoSymLinks);
+    const uint selfUid = uint(::getuid());
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     constexpr qint64 kMaxAgeMs = 15 * 60 * 1000;
-    for (const QFileInfo& fi : list) {
-        if (now - fi.lastModified().toMSecsSinceEpoch() > kMaxAgeMs) {
-            QFile::remove(fi.absoluteFilePath());
+    constexpr qint64 kStagingMaxAgeMs = 24 * 60 * 60 * 1000;
+    auto stale = [&](const QFileInfo& fi) {
+        return fi.ownerId() == selfUid && now - fi.lastModified().toMSecsSinceEpoch() > kMaxAgeMs;
+    };
+    for (const QString& tempDir : {privateTempDir(), QStandardPaths::writableLocation(QStandardPaths::TempLocation)}) {
+        if (tempDir.isEmpty()) continue;
+        QDir dir(tempDir);
+        const QStringList filters = {"zalos_paste_*", "zalos_annotated_*", "zalos_print_*", "zalos_shot_*"};
+        for (const QFileInfo& fi : dir.entryInfoList(filters, QDir::Files | QDir::NoSymLinks)) {
+            if (stale(fi)) QFile::remove(fi.absoluteFilePath());
         }
-    }
-    const QFileInfoList dirs = dir.entryInfoList({QStringLiteral("zalos_fwd_*")},
-                                                 QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-    for (const QFileInfo& fi : dirs) {
-        if (now - fi.lastModified().toMSecsSinceEpoch() > kMaxAgeMs) {
-            QDir(fi.absoluteFilePath()).removeRecursively();
+        const QFileInfoList dirs = dir.entryInfoList({QStringLiteral("zalos_fwd_*")},
+                                                     QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& fi : dirs) {
+            if (stale(fi)) QDir(fi.absoluteFilePath()).removeRecursively();
+        }
+        const QFileInfoList staging = dir.entryInfoList({QStringLiteral("zbak-*"), QStringLiteral("zlzip-*")},
+                                                        QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& fi : staging) {
+            if (fi.ownerId() == selfUid && now - fi.lastModified().toMSecsSinceEpoch() > kStagingMaxAgeMs) {
+                QDir(fi.absoluteFilePath()).removeRecursively();
+            }
         }
     }
 }

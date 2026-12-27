@@ -2,6 +2,8 @@ build/
 build-appimage/
 build-ubuntu/
 build-deb/
+build-glib/
+build-musl/
 dist/
 dist-*/
 _site/
@@ -38,3 +40,6 @@ GEMINI.md
 
 # Call engine (C++) scratch build trees
 build-call*/
+build-asan/
+build-tsan/
+build-cov/

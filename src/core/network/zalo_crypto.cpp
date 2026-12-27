@@ -87,9 +87,51 @@ QByteArray aesCbcDecrypt(const QByteArray& key, const QByteArray& cipherText, bo
     if (EVP_DecryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &len1,
                           reinterpret_cast<const unsigned char*>(cipherText.constData()), cipherText.size()) != 1 ||
         EVP_DecryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data()) + len1, &len2) != 1) {
+        OPENSSL_cleanse(out.data(), size_t(out.size()));
         return {};
     }
     out.resize(len1 + len2);
+    setOk(ok, true);
+    return out;
+}
+
+QByteArray aesGcmEncrypt(const QByteArray& key, const QByteArray& iv, const QByteArray& aad,
+                         const QByteArray& plain, bool* ok) {
+    setOk(ok, false);
+    const EVP_CIPHER* cipher = gcmCipherForKey(key.size());
+    if (!cipher || iv.isEmpty()) return {};
+
+    CipherCtx ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    if (!ctx || EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, iv.size(), nullptr) != 1 ||
+        EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr,
+                           reinterpret_cast<const unsigned char*>(key.constData()),
+                           reinterpret_cast<const unsigned char*>(iv.constData())) != 1) {
+        return {};
+    }
+
+    int len = 0;
+    if (!aad.isEmpty() &&
+        EVP_EncryptUpdate(ctx.get(), nullptr, &len, reinterpret_cast<const unsigned char*>(aad.constData()), aad.size()) != 1) {
+        return {};
+    }
+
+    QByteArray out(plain.size() + 16, Qt::Uninitialized);
+    int len1 = 0;
+    if (EVP_EncryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &len1,
+                          reinterpret_cast<const unsigned char*>(plain.constData()), plain.size()) != 1) {
+        return {};
+    }
+    int len2 = 0;
+    if (EVP_EncryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data()) + len1, &len2) != 1) {
+        return {};
+    }
+    QByteArray tag(16, Qt::Uninitialized);
+    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, 16, tag.data()) != 1) {
+        return {};
+    }
+    out.resize(len1 + len2);
+    out.append(tag);
     setOk(ok, true);
     return out;
 }

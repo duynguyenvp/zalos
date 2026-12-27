@@ -39,8 +39,9 @@ ElectronCallUi::~ElectronCallUi() = default;
 
 void ElectronCallUi::setState(const QJsonObject& s) {
     m_state = s;
+    if (m_plainMedia) m_state.insert(QStringLiteral("plainMedia"), true);
     m_hasState = true;
-    QJsonObject msg = s;
+    QJsonObject msg = m_state;
     msg.insert(QStringLiteral("type"), QStringLiteral("state"));
     send(msg);
     if (m_fallback) {
@@ -122,6 +123,7 @@ void ElectronCallUi::status(const QString& code, double since, const QJsonObject
 void ElectronCallUi::close(const QString& code, const QJsonObject& params) {
     clearIncomingCallbacks();
     m_hasState = false;
+    m_plainMedia = false;
     m_state = QJsonObject();
     const QString closeCode = code.isEmpty() ? QStringLiteral("ended") : code;
     send(QJsonObject{{"type", "close"}, {"statusCode", closeCode}, {"statusParams", params}, {"text", statusText(closeCode, params)}});
@@ -138,6 +140,16 @@ void ElectronCallUi::notice(const QString& code, const QJsonObject& params) {
     msg.insert("type", "state");
     send(msg);
     if (m_fallback) m_fallback->status(code, m_state.value("since").toDouble(), params);
+}
+
+void ElectronCallUi::setPlainMedia(bool on) {
+    m_plainMedia = on;
+    if (!m_hasState) return;
+    if (on) m_state.insert("plainMedia", true);
+    else m_state.remove("plainMedia");
+    QJsonObject msg = m_state;
+    msg.insert("type", "state");
+    send(msg);
 }
 
 void ElectronCallUi::clearNotice() {
@@ -166,6 +178,14 @@ void ElectronCallUi::micAutoGain(bool on) {
     send(msg);
 }
 
+void ElectronCallUi::noiseSuppressionAvailable(bool available) {
+    if (!m_hasState) return;
+    m_state.insert("noiseSuppressionAvailable", available);
+    QJsonObject msg = m_state;
+    msg.insert("type", "state");
+    send(msg);
+}
+
 void ElectronCallUi::micLevel(int level) { send(QJsonObject{{"type", "micLevel"}, {"level", level}}); }
 
 void ElectronCallUi::peer(bool camOff, bool muted, bool sharing) {
@@ -184,10 +204,24 @@ void ElectronCallUi::setCameraEncode(const QJsonObject& p) {
     setState(s);
 }
 
+void ElectronCallUi::setNetwork(const QJsonObject& n) {
+    if (!m_hasState) return;
+    QJsonObject s = m_state;
+    s.insert("network", n);
+    setState(s);
+}
+
 void ElectronCallUi::setScreenEncode(const QJsonObject& p) {
     if (!m_hasState) return;
     QJsonObject s = m_state;
     s.insert("screenEncode", p);
+    setState(s);
+}
+
+void ElectronCallUi::extra(const QString& key, const QJsonValue& value) {
+    if (!m_hasState) return;
+    QJsonObject s = m_state;
+    s.insert(key, value);
     setState(s);
 }
 
@@ -300,9 +334,20 @@ void ElectronCallUi::onAction(const QJsonObject& m) {
         const bool on = m.value("on").toBool();
         m_state.insert("micAutoGain", on);
         m_listener->uiMicAutoGain(on);
+    } else if (action == QLatin1String("noiseSuppression")) {
+        m_listener->uiNoiseSuppression(m.value("on").toBool());
     } else if (action == QLatin1String("mute")) {
         m_state.insert("muted", m.value("on").toBool());
         m_listener->uiMute(m.value("on").toBool());
+    } else if (action == QLatin1String("hold")) {
+        m_listener->uiHold(m.value("on").toBool());
+    } else if (action == QLatin1String("upgradeRequest")) {
+        m_listener->uiVideoUpgradeRequest();
+    } else if (action == QLatin1String("upgradeResponse")) {
+        m_listener->uiVideoUpgradeResponse(m.value("accept").toBool());
+    } else if (action == QLatin1String("record")) {
+        m_state.insert("recording", m.value("on").toBool());
+        m_listener->uiRecord(m.value("on").toBool());
     } else if (action == QLatin1String("speaker")) {
         m_state.insert("speakerOff", m.value("on").toBool());
         m_listener->uiSpeaker(m.value("on").toBool());

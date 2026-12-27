@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 
+#include "call_signalling.h"
 #include "call_ui.h"
 #include "media.h"
 #include "wire/video.h"
@@ -42,6 +43,7 @@ struct Member {
     QString state;
     bool muted{false};
     bool camOff{false};
+    double ringSince{0};
 };
 
 struct MemberInfo {
@@ -95,6 +97,14 @@ struct Call {
     bool peerCamOff{false};
     bool peerMuted{false};
     bool peerSharing{false};
+    bool held{false};
+    bool peerHeld{false};
+    bool videoUpgraded{false};
+    bool upgradeAsked{false};
+    bool upgradePending{false};
+    bool holdPending{false};
+    bool holdTarget{false};
+    bool rejoin{false};
 
     double hostCall{0};
     QString groupIdStr;
@@ -136,7 +146,6 @@ public:
     ~EngineCore() override;
 
     void setClock(const EngineClock& clock);
-    void setRandom(std::function<double()> random) { m_random = std::move(random); }
 
     void start();
     void onZaloFrame(const QJsonObject& f);
@@ -147,12 +156,13 @@ public:
 
     void mediaTimeout() override;
     void mediaFailed(const QString& why) override;
-    void mediaPeerEnd(const QString& why) override;
+    void mediaPeerEnd(const QString& why, double callId) override;
     void mediaEarlyAudio(const QString& phase) override;
     void mediaAudioFault(const QString& kind) override;
     void mediaAudioRecovered(const QString& kind) override;
     void mediaMicVolume(int pct) override;
     void mediaMicAutoGain(bool on) override;
+    void mediaNoiseSuppressionAvailable(bool available) override;
     void mediaMicLevel(int level) override;
     void mediaRoster(const QVector<uint32_t>& uids) override;
     void mediaMemberLeft(uint32_t uid) override;
@@ -161,18 +171,24 @@ public:
     void mediaVideo(const VideoPacket& pkt) override;
     void mediaKeyframe(const QString& why) override;
     void mediaSendProfile(const SendProfile& p) override;
+    void mediaNetwork(const NetworkState& n) override;
 
     void uiHangup() override;
     void uiMute(bool on) override;
+    void uiRecord(bool on) override;
     void uiSpeaker(bool on) override;
     void uiVideoFrame(const OutVideoFrame& f) override;
     void uiCamera(bool on) override;
     void uiDevice(const QString& kind, const QString& name) override;
     void uiMicVolume(double pct) override;
     void uiMicAutoGain(bool on) override;
+    void uiNoiseSuppression(bool on) override;
     void uiScreen(bool on) override;
     void uiNeedKey(const QString& why, const QJsonValue& src) override;
     void uiTile(uint32_t src, double width) override;
+    void uiHold(bool on) override;
+    void uiVideoUpgradeRequest() override;
+    void uiVideoUpgradeResponse(bool accept) override;
 
 private:
     using CallPtr = std::shared_ptr<Call>;
@@ -212,6 +228,10 @@ private:
     void audioRecovered(const QString& kind);
     void peerEnded(const QString& why);
     void onRecvSignal(const QString& command, const QJsonObject& data);
+    void onPeerSignal(signalling::PeerAct kind, const CallPtr& c);
+    void onHoldReply(bool wanted, const QJsonObject& data);
+    void onVideoUpgradeReply(const QJsonObject& data);
+    void sendVideoUpgrade(const Call& c, int status);
     QJsonObject extendData(const Call& c, const QJsonObject& server, const std::optional<QByteArray>& publicAddr,
                            const QJsonObject& extra = {}) const;
     void send416(const CallPtr& c, const QJsonObject& server, const std::optional<QByteArray>& publicAddr);
@@ -220,6 +240,8 @@ private:
     void groupOutgoing(const QJsonObject& data);
     void groupRequestAnswered(const QJsonObject& data);
     void groupIncoming(const QJsonObject& d);
+    void groupRejoin(const QJsonObject& d);
+    void groupJoinResponse(const QJsonObject& data);
     void groupAnswer(bool camStartOff);
     void groupReject(const QString& why);
     void groupSendAnswer(const Call& c, int status);
@@ -234,12 +256,13 @@ private:
     void groupMemberIn(double uid);
     void groupRoster(const QVector<uint32_t>& uids);
     void groupMemberLeft(double uid, const QString& why);
+    void groupPresence(const QJsonArray& partners);
     void groupCheckEmpty(const QString& why);
     void groupStatus();
     void groupEnded(const QString& why);
     void groupHangup(const QString& why);
     void groupCancel(const QString& why);
-    void groupFinish(int status, const QString& closeCode = QString(), bool emitSignals = true);
+    void groupFinish(int status, const QString& closeCode = QString(), bool emitSignals = true, bool emitBubble = true);
     void finish(int status, const QString& closeCode = QString(), bool emitSignals = true);
     void clearCallTimers(Call& c);
 

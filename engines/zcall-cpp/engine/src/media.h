@@ -71,12 +71,13 @@ public:
     virtual ~MediaListener() = default;
     virtual void mediaTimeout() = 0;
     virtual void mediaFailed(const QString& why) = 0;
-    virtual void mediaPeerEnd(const QString& why) = 0;
+    virtual void mediaPeerEnd(const QString& why, double callId) = 0;
     virtual void mediaEarlyAudio(const QString& phase) = 0;
     virtual void mediaAudioFault(const QString& kind) = 0;
     virtual void mediaAudioRecovered(const QString& kind) = 0;
     virtual void mediaMicVolume(int pct) = 0;
     virtual void mediaMicAutoGain(bool) {}
+    virtual void mediaNoiseSuppressionAvailable(bool) {}
     virtual void mediaMicLevel(int level) = 0;
     virtual void mediaRoster(const QVector<uint32_t>& uids) = 0;
     virtual void mediaMemberLeft(uint32_t uid) = 0;
@@ -85,6 +86,7 @@ public:
     virtual void mediaVideo(const VideoPacket& pkt) = 0;
     virtual void mediaKeyframe(const QString& why) = 0;
     virtual void mediaSendProfile(const SendProfile& p) = 0;
+    virtual void mediaNetwork(const NetworkState&) {}
 };
 
 class MediaBackend {
@@ -97,16 +99,17 @@ public:
     virtual void start(const QString& role, const QString& rtpSerIp) = 0;
     virtual void stop() = 0;
     virtual void setMute(bool) {}
+    virtual void setRecording(bool) {}
     virtual std::optional<MediaStats> stats() const { return std::nullopt; }
     virtual bool sendUdp() const { return false; }
     virtual double lastRxAt() const { return 0; }
     virtual void setClock(const EngineClock&) {}
     virtual bool hasLocalCandidates() const { return false; }
     virtual QJsonArray localCandidates(const std::optional<QByteArray>&) const { return {}; }
-    virtual bool hasDeviceControl() const { return false; }
     virtual void setDevice(const QString&, const QString&) {}
     virtual void setMicVolume(double) {}
     virtual void setMicAutoGain(bool) {}
+    virtual void setNoiseSuppression(bool) {}
     virtual void setSpeaker(bool) {}
     virtual bool hasVideo() const { return false; }
     virtual void sendVideoFrame(const OutVideoFrame&) {}

@@ -38,9 +38,14 @@ void baseHeader(QByteArray& h, const RtpHeaderArgs& a) {
     wr16be(h, 12, 0xbede);
 }
 
+double asDouble(double v) {
+    const volatile double stored = v;
+    return stored;
+}
+
 int writeCaptureNtp(QByteArray& h, int o, double captureMs) {
     h[o++] = char((kCaptureNtpExtId << 4) | 6);
-    const double ntp = captureMs / 1000.0 + kNtpUnixOffset;
+    const double ntp = asDouble(asDouble(captureMs / 1000.0) + kNtpUnixOffset);
     const double sec = std::floor(ntp);
     const uint32_t frac = uint32_t(uint64_t(std::floor((ntp - sec) * 4294967296.0)) & 0xffffffffULL);
     const uint64_t s = uint64_t(sec);
@@ -74,7 +79,7 @@ QByteArray buildGroupVideoRtpHeader(const RtpHeaderArgs& a, const SfuExt& sfu) {
     wr16be(h, 14, uint32_t(padded / 4));
     int o = 16;
     h[o++] = char((kAbsSendTimeExtId << 4) | 2);
-    const uint64_t abs = uint64_t(std::floor(a.sendMs * 262.144)) % 0x1000000ULL;
+    const uint64_t abs = uint64_t(std::floor(asDouble(a.sendMs * 262.144))) % 0x1000000ULL;
     h[o++] = char((abs >> 16) & 0xff);
     h[o++] = char((abs >> 8) & 0xff);
     h[o++] = char(abs & 0xff);
@@ -98,18 +103,6 @@ QByteArray buildGroupAudioRtpHeader(const RtpHeaderArgs& a) {
     h[17] = char(std::min(127, std::max(0, a.level)));
     writeCaptureNtp(h, 18, a.captureMs);
     return h;
-}
-
-std::optional<AudioRtpFields> readAudioRtpHeader(const QByteArray& rtp) {
-    if (rtp.size() < 20 || u8at(rtp, 0) != 0x90 || rd16be(rtp, 12) != 0xbede) return std::nullopt;
-    AudioRtpFields f;
-    f.marker = (u8at(rtp, 1) & 0x80) != 0;
-    f.pt = u8at(rtp, 1) & 0x7f;
-    f.seq = rd16be(rtp, 2);
-    f.ts = rd32be(rtp, 4);
-    f.ssrc = rd32be(rtp, 8);
-    if ((u8at(rtp, 16) >> 4) == kTwccExtId) f.twSeq = rd16be(rtp, 17);
-    return f;
 }
 
 std::optional<int> rtpAudioLevel(const QByteArray& rtp) {

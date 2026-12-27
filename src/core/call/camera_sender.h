@@ -10,10 +10,12 @@
 #include <QObject>
 #include <QPair>
 #include <QPointer>
+#include <QProcessEnvironment>
 #include <QRect>
 #include <QSize>
 #include <QString>
 #include <QVideoFrame>
+#include <QVideoSink>
 #include <atomic>
 
 class QCamera;
@@ -21,19 +23,25 @@ class QMediaCaptureSession;
 class QProcess;
 class QThread;
 class QTimer;
-class QVideoSink;
 
 namespace Zalos::Core::Call {
 
 class PortalScreenCast;
 
+struct CameraFormatChoice {
+    QSize size;
+    int pixelRank{10};
+    float maxFps{0.0f};
+};
+
 class CameraSender : public QObject {
     Q_OBJECT
 
 public:
-    static constexpr int kKeyIntervalMs = 10000;
+    static constexpr int kKeyIntervalMs = 3000;
     static constexpr int kScreenKeyIntervalMs = 2000;
     static constexpr int kMaxCameraSide = 1920;
+    static constexpr int kMinCameraFps = 20;
 
     explicit CameraSender(QObject* parent = nullptr);
     ~CameraSender() override;
@@ -47,15 +55,17 @@ public:
     bool startPortalScreen(QString* error = nullptr);
     void stop();
     bool running() const { return m_camera != nullptr; }
-    bool screenRunning() const { return m_screenTimer != nullptr || m_portalStreaming; }
-    bool portalPending() const { return m_portalPending; }
     void setScreenTarget(const QString& target) { m_screenTarget = target; }
-    QString screenTarget() const { return m_screenTarget; }
 
-    static QImage stitchScreenCaptures(const QList<QPair<QRect, QImage>>& parts);
+    using ScreenParts = QList<QPair<QRect, QImage>>;
+    static QImage stitchScreenCaptures(const ScreenParts& parts, int maxSide = 0, int maxShort = 0);
+    static QString previewOf(const ScreenParts& parts);
+    static int pickCameraFormat(const QList<CameraFormatChoice>& formats, bool wantBig);
+    static bool frameDue(qint64 nowMs, qint64 dueMs, int fps);
+    static qint64 nextFrameDue(qint64 nowMs, qint64 dueMs, int fps);
     static QString encodePreviewDataUrl(const QImage& image);
 
-    void setProfile(QSize size, int fps, int bitrate);
+    void setProfile(QSize size, int fps, int bitrate, int keyMs = 0);
     void setScreenProfile(int maxSide, int maxShort, int fps, int bitrate);
     QSize size() const;
     int fps() const;
@@ -63,7 +73,6 @@ public:
     void requestKeyFrame() { m_forceKey = true; }
     void setPreviewSink(QVideoSink* sink) { m_preview = sink; }
     void setPreferredCameraId(const QString& id);
-    QString preferredCameraId() const { return m_preferredCameraId; }
     void setEncodingEnabled(bool enabled);
     bool encodingEnabled() const { return m_encodingEnabled.load(); }
 
@@ -79,16 +88,20 @@ signals:
     void portalScreenStopped();
 
 private:
+    static size_t sampledImageSignature(const QImage& img);
     void ensureEncodeThread();
     void stopEncodeThread();
     void stopLocalCapture();
     void stopPortalCast();
-    QImage grabDesktopOrWindow();
+    ScreenParts grabScreens() const;
+    void composeOffThread(const ScreenParts& parts);
+    void shareToolCapture();
+    void shareCapture(const QImage& image, size_t signature);
     void startWaylandGrab();
     bool screenCaptureExhausted() const;
     void captureScreenFrame();
     void showPreview(const QImage& image);
-    void dispatchScreenImage(const QImage& image);
+    void dispatchScreenImage(const QImage& image, bool paced = false);
     void encodeFrame(const QVideoFrame& frame, qint64 now);
     void encodeImage(const QImage& image, qint64 now);
     void encodeI420Buffer(const QByteArray& i420, QSize targetSize, int fps, int bitrate,
@@ -103,11 +116,15 @@ private:
     QTimer* m_screenTimer{nullptr};
     QProcess* m_grabProcess{nullptr};
     QString m_grabTempFile;
+    QProcessEnvironment m_grabEnv;
+    bool m_grabEnvReady{false};
     QStringList m_grabTools;
     int m_grabToolIndex{0};
     int m_grabFailures{0};
     bool m_grabToolsInitialized{false};
     bool m_grabDecoding{false};
+    bool m_composing{false};
+    quint64 m_captureRun{0};
     std::atomic<bool> m_previewBusy{false};
     QImage m_lastCapturedDesktop;
     QImage m_lastScreenImage;
@@ -133,10 +150,14 @@ private:
     bool m_retune{false};
     bool m_screenContent{false};
     std::atomic<bool> m_forceKey{true};
+    std::atomic<int> m_keyIntervalMs{kKeyIntervalMs};
     std::atomic<bool> m_encodingEnabled{true};
     QElapsedTimer m_clock;
     qint64 m_lastFrameMs{-1};
+    qint64 m_nextDueMs{-1};
+    qint64 m_nextScreenDueMs{-1};
     qint64 m_lastDispatchedKey{0};
+    size_t m_lastScreenSignature{0};
     qint64 m_lastKeyMs{-1};
     QString m_screenTarget;
     PortalScreenCast* m_portalCast{nullptr};

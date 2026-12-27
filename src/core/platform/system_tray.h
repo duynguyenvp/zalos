@@ -6,6 +6,7 @@ class QQmlEngine;
 class QJSEngine;
 
 #include <QAction>
+#include <QColor>
 #include <QDBusAbstractAdaptor>
 #include <QDBusArgument>
 #include <QDBusObjectPath>
@@ -108,11 +109,11 @@ public:
     quint32 windowId() const { return 0; }
     bool itemIsMenu() const { return false; }
     QDBusObjectPath menu() const { return QDBusObjectPath(QStringLiteral("/MenuBar")); }
-    QString iconName() const { return {}; }
+    QString iconName() const;
     Zalos::Core::Platform::SniPixmapList iconPixmap() const;
-    QString iconThemePath() const { return {}; }
+    QString iconThemePath() const;
     QString overlayIconName() const { return {}; }
-    Zalos::Core::Platform::SniPixmapList overlayIconPixmap() const { return {}; }
+    Zalos::Core::Platform::SniPixmapList overlayIconPixmap() const;
     QString attentionIconName() const { return {}; }
     Zalos::Core::Platform::SniPixmapList attentionIconPixmap() const { return {}; }
     QString attentionMovieName() const { return {}; }
@@ -128,6 +129,7 @@ public Q_SLOTS:
 Q_SIGNALS:
     void NewTitle();
     void NewIcon();
+    void NewOverlayIcon();
     void NewToolTip();
     void NewStatus(const QString& status);
 
@@ -188,13 +190,18 @@ public:
     bool cachedAvailable() const { return m_hostAvailable; }
     void seedAvailabilitySync();
 
-    void setUnreadCount(int count, bool hasMentions = false);
-    void setHasMentions(bool hasMentions);
+    void setUnreadCount(int count, bool hasMentions = false, bool mutedOnly = false);
     void setOffline(bool offline);
     bool offline() const { return m_offline; }
     static QStringList launcherDesktopFiles();
     static QImage dimmedImage(const QImage& source);
+    static QImage symbolicIconImage(const QColor& tint);
+    static QString installSymbolicIcon(const QString& baseDir);
+    static bool installUserSymbolicIcon();
+    static constexpr const char* kSymbolicIconName = "zalos-symbolic";
+    void setIconAppearance(bool monochrome, bool panelDark);
     void setAntiPeeking(bool on);
+    void setHideStrangers(bool on);
     void setNotificationsEnabled(bool on);
     void setLocked(bool locked);
     void setLanguage(const QString& lang);
@@ -206,6 +213,10 @@ public:
     QString toolTip() const { return m_toolTip; }
     bool isVisible() const { return m_registered || m_hostAvailable; }
     QImage badgeImage() const { return m_badgeImage; }
+    QImage overlayImage() const { return m_overlayImage; }
+    QString sniIconName() const;
+    QString sniIconThemePath() const { return m_monochromeIcon ? m_symbolicThemeDir : QString(); }
+    SniPixmapList sniOverlayPixmaps() const;
     SniPixmapList sniPixmaps() const;
     SniToolTip sniToolTip() const;
     uint menuRevision() const { return m_menuRevision; }
@@ -218,12 +229,10 @@ public:
 
     QAction* callStatusAction() const { return m_callStatusAction; }
     QAction* callAcceptAction() const { return m_callAcceptAction; }
-    QAction* callAcceptNoCamAction() const { return m_callAcceptNoCamAction; }
     QAction* callRejectAction() const { return m_callRejectAction; }
     QAction* callMuteAction() const { return m_callMuteAction; }
     QAction* callSpeakerAction() const { return m_callSpeakerAction; }
     QAction* callCameraAction() const { return m_callCameraAction; }
-    QAction* callScreenShareAction() const { return m_callScreenShareAction; }
     QAction* callHangupAction() const { return m_callHangupAction; }
 
 signals:
@@ -232,6 +241,7 @@ signals:
     void quitRequested();
     void markAllReadRequested();
     void antiPeekingToggled(bool on);
+    void hideStrangersToggled(bool on);
     void notificationsToggled(bool on);
     void openSettingsRequested();
     void showCallWindowRequested();
@@ -243,9 +253,6 @@ signals:
     void toggleCallCameraRequested();
     void toggleCallScreenShareRequested();
 
-public slots:
-    void showMessage(const QString& title, const QString& message);
-
 private slots:
     void registerWithWatcher();
 
@@ -254,7 +261,7 @@ private:
     void setupDbus();
     void refreshAvailabilityAsync();
     void setAvailable(bool available);
-    QImage createBadgeImage(int count, bool hasMentions);
+    QImage createBadgeImage(int count, bool hasMentions, bool mutedOnly, bool overlayOnly = false);
     QVariantMap actionProperties(const QAction* action, const QStringList& filter) const;
     void notifyMenuChanged();
     bool syncMarkAllReadAction();
@@ -271,13 +278,17 @@ private:
     bool m_registered{false};
     bool m_hostAvailable{false};
     quint64 m_probeGen{0};
+    QStringList m_launcherDesktopFiles;
     QImage m_badgeImage;
+    QImage m_overlayImage;
+    QString m_symbolicThemeDir;
     QString m_toolTip;
     uint m_menuRevision{1};
     QList<QAction*> m_menuActions;
 
     int m_unreadCount{0};
     bool m_hasMentions{false};
+    bool m_mutedOnly{false};
     bool m_antiPeeking{false};
     bool m_offline{false};
     bool m_lastBadgeOffline{false};
@@ -302,6 +313,7 @@ private:
     QAction* m_callHangupAction{nullptr};
     QAction* m_callSeparator{nullptr};
     QAction* m_antiPeekAction{nullptr};
+    QAction* m_hideStrangersAction{nullptr};
     QAction* m_openAction{nullptr};
     QAction* m_markAllReadAction{nullptr};
     QAction* m_settingsAction{nullptr};
@@ -309,10 +321,13 @@ private:
     QAction* m_separator2{nullptr};
     QAction* m_quitAction{nullptr};
     bool m_windowVisible{true};
-    QString m_language{QStringLiteral("vi")};
+    QString m_language{QStringLiteral("en")};
     QImage m_baseImage;
+    bool m_monochromeIcon{false};
+    bool m_panelDark{false};
     int m_lastBadgeCount{-1};
     bool m_lastBadgeMentions{false};
+    bool m_lastBadgeMutedOnly{false};
     bool m_lastBadgeAntiPeeking{false};
     QString m_lastBadgeCallPhase;
 };

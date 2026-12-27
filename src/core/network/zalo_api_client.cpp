@@ -1,8 +1,12 @@
 #include "browser_session_reader.h"
 #include "zalo_api_client.h"
+#include "safe_network_access_manager.h"
+#include "session_vault.h"
+#include "base/user_agent.h"
 #include "zalo_crypto.h"
 
 #include <QCoreApplication>
+#include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -25,16 +29,19 @@ constexpr auto kGenAttr = QNetworkRequest::Attribute(QNetworkRequest::User + 2);
 constexpr int kTransferTimeoutMs = 45000;
 constexpr int kLongPollTimeoutMs = 180000;
 
-const QString kRefererPc = QStringLiteral("https://id.zalo.me/account?continue=https%3A%2F%2Fzalo.me%2Fpc");
 const QString kRefererChat = QStringLiteral("https://id.zalo.me/account?continue=https%3A%2F%2Fchat.zalo.me%2F");
 
-void applyIdHeaders(QNetworkRequest& req, const QString& referer, bool navigate = false) {
-    req.setHeader(QNetworkRequest::UserAgentHeader, ZaloSession::kDefaultUserAgent);
+QString qrImageDataUrl(const QString& image) {
+    return image.startsWith(QLatin1String("data:")) ? image : QStringLiteral("data:image/png;base64,") + image;
+}
+
+void applyIdHeaders(QNetworkRequest& req, const QString& referer, int chromeMajor, bool navigate = false) {
+    req.setHeader(QNetworkRequest::UserAgentHeader, UserAgent::chromeLinux(chromeMajor));
     req.setRawHeader("Accept", navigate ? "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" : "*/*");
     req.setRawHeader("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7");
-    req.setRawHeader("sec-ch-ua", "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"");
+    req.setRawHeader("sec-ch-ua", UserAgent::secChUa(chromeMajor));
     req.setRawHeader("sec-ch-ua-mobile", "?0");
-    req.setRawHeader("sec-ch-ua-platform", "\"Windows\"");
+    req.setRawHeader("sec-ch-ua-platform", "\"Linux\"");
     req.setRawHeader("sec-fetch-dest", navigate ? "document" : "empty");
     req.setRawHeader("sec-fetch-mode", navigate ? "navigate" : "cors");
     req.setRawHeader("sec-fetch-site", "same-origin");
@@ -44,8 +51,9 @@ void applyIdHeaders(QNetworkRequest& req, const QString& referer, bool navigate 
 }
 
 ZaloApiClient::ZaloApiClient(QObject* parent)
-    : QObject(parent) {
-    m_netManager = new QNetworkAccessManager(this);
+    : QObject(parent)
+    , m_qrChromeMajor(UserAgent::estimatedChromeMajor(QDate::currentDate())) {
+    m_netManager = new SafeNetworkAccessManager(this);
     m_netManager->setTransferTimeout(kTransferTimeoutMs);
     m_jar = new SessionCookieJar(this);
     m_netManager->setCookieJar(m_jar);
@@ -65,22 +73,13 @@ QString ZaloApiClient::credentialsPath() {
     return dir + "/session.json";
 }
 
-void ZaloApiClient::pingConnectivity() {
-    m_networkStatus = "CHECKING";
-    emit networkStatusChanged(m_networkStatus);
-
-    QNetworkRequest request(QUrl("https://chat.zalo.me"));
-    request.setHeader(QNetworkRequest::UserAgentHeader, ZaloSession::kDefaultUserAgent);
-    request.setAttribute(kTagAttr, "ping");
-    m_netManager->head(request);
-}
-
 void ZaloApiClient::generateQrToken() {
     cancelQrLogin();
     ++m_qrGeneration;
+    m_qrChromeMajor = UserAgent::estimatedChromeMajor(QDate::currentDate());
 
-    QNetworkRequest request(QUrl("https://id.zalo.me/account?continue=https%3A%2F%2Fchat.zalo.me%2F"));
-    applyIdHeaders(request, "https://chat.zalo.me/", true);
+    QNetworkRequest request(QUrl(m_idBase + "/account?continue=https%3A%2F%2Fchat.zalo.me%2F"));
+    applyIdHeaders(request, "https://chat.zalo.me/", m_qrChromeMajor, true);
     request.setRawHeader("sec-fetch-site", "same-site");
     request.setAttribute(kTagAttr, "qr_step1_load_page");
     request.setAttribute(kGenAttr, m_qrGeneration);
@@ -111,7 +110,7 @@ void ZaloApiClient::postIdForm(const QString& url, const QList<QPair<QString, QS
     }
     QNetworkRequest req{QUrl(url)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-    applyIdHeaders(req, referer);
+    applyIdHeaders(req, referer, m_qrChromeMajor);
     req.setAttribute(kTagAttr, tag);
     req.setAttribute(kGenAttr, m_qrGeneration);
     if (tag == QLatin1String("qr_step5_waiting_scan") || tag == QLatin1String("qr_step6_waiting_confirm"))
@@ -121,22 +120,25 @@ void ZaloApiClient::postIdForm(const QString& url, const QList<QPair<QString, QS
 
 void ZaloApiClient::pollWaitingScan() {
     if (!m_isPollingScan || m_qrCode.isEmpty()) return;
-    postIdForm("https://id.zalo.me/account/authen/qr/waiting-scan",
+    postIdForm(m_idBase + "/account/authen/qr/waiting-scan",
                {{"code", m_qrCode}, {"continue", "https://chat.zalo.me/"}, {"v", m_qrVersion}},
                "qr_step5_waiting_scan", kRefererChat);
 }
 
 void ZaloApiClient::pollWaitingConfirm() {
     if (!m_isPollingConfirm || m_qrCode.isEmpty()) return;
-    postIdForm("https://id.zalo.me/account/authen/qr/waiting-confirm",
+    postIdForm(m_idBase + "/account/authen/qr/waiting-confirm",
                {{"code", m_qrCode}, {"gToken", ""}, {"gAction", "CONFIRM_QR"},
                 {"continue", "https://chat.zalo.me/"}, {"v", m_qrVersion}},
                "qr_step6_waiting_confirm", kRefererChat);
 }
 
 void ZaloApiClient::checkSession() {
-    QNetworkRequest req(QUrl("https://id.zalo.me/account/checksession?continue=https%3A%2F%2Fchat.zalo.me%2Findex.html"));
-    applyIdHeaders(req, kRefererChat, true);
+    const QString url = m_checkSessionUrl.isEmpty()
+        ? m_idBase + QStringLiteral("/account/checksession?continue=https%3A%2F%2Fchat.zalo.me%2Findex.html")
+        : m_checkSessionUrl;
+    QNetworkRequest req{QUrl(url)};
+    applyIdHeaders(req, kRefererChat, m_qrChromeMajor, true);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setAttribute(kTagAttr, "qr_step7_check_session");
     req.setAttribute(kGenAttr, m_qrGeneration);
@@ -148,15 +150,47 @@ void ZaloApiClient::startSessionLogin(const QString& imei, const QString& userAg
     m_session->login(imei, userAgent, language);
 }
 
+QString ZaloApiClient::sessionProtection() const {
+    return SessionVault::protectionOf(credentialsPath()) == SessionVault::Protection::Protected
+        ? QStringLiteral("protected")
+        : QStringLiteral("plainWithNotice");
+}
+
 bool ZaloApiClient::restoreSavedSession(const QString& language) {
-    QString imei;
-    QString userAgent;
-    if (!ZaloSession::loadCredentials(credentialsPath(), m_jar, &imei, &userAgent)) return false;
-    startSessionLogin(imei, userAgent, language);
+    const QString path = credentialsPath();
+    if (!QFile::exists(path)) return false;
+    const quint64 gen = ++m_restoreGen;
+    QPointer<ZaloApiClient> self(this);
+    QThreadPool::globalInstance()->start([self, gen, path, language]() {
+        ZaloSession::SavedCredentials saved;
+        const bool ok = ZaloSession::readCredentials(path, &saved);
+        QObject* target = QCoreApplication::instance();
+        if (!target || !self) return;
+        QMetaObject::invokeMethod(
+            target,
+            [self, gen, ok, saved, language]() {
+                if (!self || gen != self->m_restoreGen) return;
+                if (!ok) {
+                    emit self->savedSessionUnavailable();
+                    return;
+                }
+                ZaloSession::importCookies(self->m_jar, saved.cookies);
+                emit self->sessionProtectionChanged();
+                self->startSessionLogin(saved.imei, saved.userAgent, language);
+            },
+            Qt::QueuedConnection);
+    });
     return true;
 }
 
+bool ZaloApiClient::persistSession() {
+    const bool saved = m_session->saveCredentials(credentialsPath());
+    emit sessionProtectionChanged();
+    return saved;
+}
+
 void ZaloApiClient::forgetSession() {
+    ++m_restoreGen;
     cancelQrLogin();
     m_session->reset();
     m_jar->replaceCookies({});
@@ -186,9 +220,8 @@ void ZaloApiClient::syncFromBrowserSession() {
                 }
                 self->m_jar->replaceCookies({});
                 ZaloSession::importCookies(self->m_jar, res.cookies);
-                emit self->credentialsObtained();
                 self->startSessionLogin(
-                    res.imei, res.userAgent.isEmpty() ? ZaloSession::kDefaultUserAgent : res.userAgent,
+                    res.imei, res.userAgent.isEmpty() ? ZaloSession::defaultUserAgent() : res.userAgent,
                     self->m_language);
             },
             Qt::QueuedConnection);
@@ -201,19 +234,12 @@ void ZaloApiClient::onReplyFinished(QNetworkReply* reply) {
     if (m_activeQrReply == reply) m_activeQrReply.clear();
     reply->deleteLater();
 
-    if (tag == "ping") {
-        m_networkStatus = reply->error() == QNetworkReply::NoError ? "CONNECTED" : "DISCONNECTED";
-        emit networkStatusChanged(m_networkStatus);
-        return;
-    }
-
     if (reply->request().attribute(kGenAttr).toInt() != m_qrGeneration) return;
 
     if (tag == "qr_step7_check_session") {
         if (reply->error() == QNetworkReply::NoError || reply->error() == QNetworkReply::UnknownContentError) {
-            emit credentialsObtained();
-            startSessionLogin(ZaloCrypto::generateImei(ZaloSession::kDefaultUserAgent), ZaloSession::kDefaultUserAgent,
-                              m_language);
+            const QString userAgent = UserAgent::chromeLinux(m_qrChromeMajor);
+            startSessionLogin(ZaloCrypto::generateImei(userAgent), userAgent, m_language);
         } else {
             emit qrFailed(reply->errorString());
         }
@@ -250,21 +276,16 @@ void ZaloApiClient::onReplyFinished(QNetworkReply* reply) {
             return;
         }
         m_qrVersion = match.captured(1);
-        postIdForm("https://id.zalo.me/account/logininfo",
-                   {{"continue", "https://zalo.me/pc"}, {"v", m_qrVersion}}, "qr_step2_login_info", kRefererPc);
+        m_checkSessionUrl.clear();
+        postIdForm(m_idBase + "/account/logininfo",
+                   {{"continue", "https://chat.zalo.me/"}, {"v", m_qrVersion}}, "qr_step2_login_info", kRefererChat);
         return;
     }
 
     if (tag == "qr_step2_login_info") {
-        postIdForm("https://id.zalo.me/account/verify-client",
-                   {{"type", "device"}, {"continue", "https://zalo.me/pc"}, {"v", m_qrVersion}},
-                   "qr_step3_verify_client", kRefererPc);
-        return;
-    }
-
-    if (tag == "qr_step3_verify_client") {
-        postIdForm("https://id.zalo.me/account/authen/qr/generate",
-                   {{"continue", "https://zalo.me/pc"}, {"v", m_qrVersion}}, "qr_step4_generate", kRefererPc);
+        postIdForm(m_idBase + "/account/authen/qr/generate",
+                   {{"cliGenQR", "0"}, {"continue", "https://chat.zalo.me/"}, {"v", m_qrVersion}},
+                   "qr_step4_generate", kRefererChat);
         return;
     }
 
@@ -277,11 +298,14 @@ void ZaloApiClient::onReplyFinished(QNetworkReply* reply) {
             return;
         }
         const QJsonObject dataObj = rootObj.value("data").toObject();
-        m_qrCode = dataObj.value("code").toString();
-        m_qrImageUrl = dataObj.value("image").toString();
-        if (!m_qrImageUrl.startsWith("data:")) {
-            m_qrImageUrl = "data:image/png;base64," + m_qrImageUrl;
+        const QString qrCode = dataObj.value("code").toString();
+        const QString qrImage = dataObj.value("image").toString();
+        if (qrCode.isEmpty() || qrImage.isEmpty()) {
+            emit qrFailed(QStringLiteral("qr_data_missing"));
+            return;
         }
+        m_qrCode = qrCode;
+        m_qrImageUrl = qrImageDataUrl(qrImage);
         emit qrTokenGenerated(m_qrImageUrl, dataObj.value("token").toString());
 
         m_isPollingScan = true;
@@ -296,9 +320,26 @@ void ZaloApiClient::onReplyFinished(QNetworkReply* reply) {
             pollWaitingScan();
             return;
         }
+        const QJsonObject scanData = rootObj.value("data").toObject();
+        const int scanStatus = scanData.value("status").toInt(-1);
+        if (errorCode == 0 && scanStatus == 4) {
+            const QString code = scanData.value("code").toString();
+            const QString token = scanData.value("token").toString();
+            const QString image = scanData.value("image").toString();
+            if (code.isEmpty() || token.isEmpty() || image.isEmpty()) {
+                m_isPollingScan = false;
+                emit qrExpired();
+                return;
+            }
+            m_qrCode = code;
+            m_qrImageUrl = qrImageDataUrl(image);
+            emit qrTokenGenerated(m_qrImageUrl, token);
+            pollWaitingScan();
+            return;
+        }
         m_isPollingScan = false;
-        if (errorCode == 0) {
-            const QJsonObject dataObj = rootObj.value("data").toObject();
+        if (errorCode == 0 && scanStatus != 5) {
+            const QJsonObject dataObj = scanData;
             emit qrScanned(dataObj.value("display_name").toString(), dataObj.value("avatar").toString());
             m_isPollingConfirm = true;
             pollWaitingConfirm();
@@ -317,6 +358,7 @@ void ZaloApiClient::onReplyFinished(QNetworkReply* reply) {
         }
         m_isPollingConfirm = false;
         if (errorCode == 0) {
+            m_checkSessionUrl = rootObj.value("data").toObject().value("url").toString();
             emit qrConfirmed();
             checkSession();
         } else if (errorCode == -13) {

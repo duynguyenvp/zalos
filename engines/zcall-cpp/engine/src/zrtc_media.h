@@ -12,6 +12,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSet>
 #include <QTimer>
 #include <QUdpSocket>
@@ -98,6 +99,8 @@ private:
     std::deque<uint32_t> m_order;
 };
 
+QProcessEnvironment audioProcessEnvironment(QProcessEnvironment base, std::optional<bool> noiseSuppression);
+
 class ZrtcMedia : public QObject, public MediaBackend {
     Q_OBJECT
 
@@ -110,6 +113,7 @@ public:
     void start(const QString& role, const QString& rtpSerIp) override;
     void stop() override;
     void setMute(bool on) override;
+    void setRecording(bool on) override;
     std::optional<MediaStats> stats() const override;
     bool sendUdp() const override { return m_sendUdpEnabled; }
     double lastRxAt() const override { return m_lastRxAt; }
@@ -118,9 +122,12 @@ public:
     void setDevice(const QString& kind, const QString& name) override;
     void setMicVolume(double pct) override;
     void setMicAutoGain(bool on) override;
+    void setNoiseSuppression(bool on) override;
     void setSpeaker(bool off) override;
     void sendVideoFrame(const OutVideoFrame& f) override;
     void setGroupCamera(bool on) override;
+    void startShare(uint32_t uid) override;
+    void stopShare() override;
     void setMemberRenderWidth(uint32_t uid, double width) override;
     void requestPeerKeyFrame(const QString& why, const QJsonValue& src) override;
     const GroupVideoPlan* videoPlan() const override { return m_plan ? &*m_plan : nullptr; }
@@ -178,6 +185,14 @@ private:
     void sendTo(const QByteArray& pkt, const Server& s);
     void onDatagram();
     void onUdp(const QByteArray& msg, const QHostAddress& addr, quint16 port);
+    Server peerOf(const QHostAddress& addr, quint16 port);
+    void onShareDatagram();
+    void sendShare(const QByteArray& pkt);
+    void sendShareFrame(const OutVideoFrame& f);
+    void drainShare();
+    void shareDrainStep();
+    void sendShareVidQualConfig();
+    void onShareRtcp(const QByteArray& buf);
     QTimer* timer(int ms, bool repeat, std::function<void()> fn);
     void stopTimer(QPointer<QTimer>& slot);
     void clearTimers();
@@ -194,6 +209,8 @@ private:
     void sendTwcc();
     void sendRtcpReports();
     void peerRtcp(bool video, const QByteArray& buf);
+    void noteAudioLoss(const QByteArray& buf);
+    void resendVideo(const QVector<uint16_t>& seqs);
     std::optional<double> downlinkLoss();
 
     void sendPing();
@@ -220,6 +237,8 @@ private:
     void p2pStart();
     void p2pBindTick();
     void drainVideo();
+    QByteArray protectOutRtp(const QByteArray& hdr, const QByteArray& chunk, uint16_t seq, uint32_t ssrc, uint32_t roc);
+    void sendVideoNow(const QByteArray& relay, const QByteArray& rtp);
     void drainStep();
     void mediaFailed(const QString& why);
     void sendVidQual();
@@ -238,6 +257,7 @@ private:
     bool m_muted{false};
     bool m_speakerOff{false};
     bool m_micAutoGain{true};
+    std::optional<bool> m_noiseSuppression;
     bool m_plainMedia{false};
     NegotiatedParams m_params;
     std::optional<GroupVideoPlan> m_plan;
@@ -250,10 +270,35 @@ private:
     bool m_noSeqVideo{false};
     std::unique_ptr<RtcpFeedback> m_rtcp;
     std::unique_ptr<NackTracker> m_nack;
+    RtxBuffer m_vRtx{512, 1000, 64, 40};
+    LossEstimate m_audioLoss;
     std::unique_ptr<SendRate> m_sendRate;
 
     QUdpSocket* m_socket{nullptr};
     QList<QPointer<QTimer>> m_timers;
+
+    struct SharePeer {
+        uint32_t uid{0};
+        uint32_t token{0};
+        int tries{0};
+        uint16_t seq{0};
+        uint16_t twSeq{1};
+        uint16_t layerSeq{0};
+        uint32_t ctlSeq{0};
+        bool keySent{false};
+        uint32_t tsBase{0};
+        double start{0};
+        int width{0};
+        int height{0};
+        int frames{0};
+        bool draining{false};
+        QByteArray init;
+        std::deque<QByteArray> queue;
+    };
+    std::unique_ptr<SharePeer> m_share;
+    QUdpSocket* m_shareSocket{nullptr};
+    QPointer<QTimer> m_shareInitTimer;
+    QPointer<QTimer> m_shareTickTimer;
 
     QVector<Reply> m_replies;
     QVector<Server> m_refused;
@@ -290,7 +335,7 @@ private:
     EngineClock m_clock{systemClock()};
     QHash<uint32_t, double> m_pliAt;
     double m_lastPliAt{0};
-    QVector<Queued> m_vOut;
+    std::deque<Queued> m_vOut;
     bool m_vDraining{false};
 
     QPointer<QTimer> m_ringPingTimer;
@@ -309,6 +354,9 @@ private:
     double m_lastIpCheckAt{0};
     double m_startedAt{0};
     std::optional<Server> m_p2pPath;
+    QHostAddress m_peerAddr;
+    quint16 m_peerPort{0};
+    Server m_peer;
     bool m_p2pSeen{false};
     uint32_t m_p2pSeq{0};
     double m_p2pBindStart{0};

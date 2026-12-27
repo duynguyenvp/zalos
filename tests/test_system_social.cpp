@@ -1,0 +1,3752 @@
+#include "test_system_support.h"
+#include "test_settle.h"
+#include "media/media_utils.h"
+#include "paint/avatar_item.h"
+#include "views/conversation_info_view.h"
+#include "views/media_views.h"
+#include "views/notification_center_views.h"
+#include "models/poll_view.h"
+
+namespace {
+
+QJsonObject pinFixtureTopic() {
+    return QJsonObject{{"id", 501}, {"type", 2},
+                       {"params", QJsonObject{{"global_msg_id", "9001"}, {"client_msg_id", "1700"}, {"senderUid", "u-a"},
+                                              {"senderName", "Fixture A"}, {"title", "Fixture pinned text"}, {"msg_type", 1}}}};
+}
+
+QJsonObject pinFixtureBoard(const QJsonArray& topics, int version) {
+    return QJsonObject{{"data", topics}, {"version", version}};
+}
+
+PinBoard::Hooks pinFixtureHooks(ZaloSession* session, QStringList* notices) {
+    PinBoard::Hooks hooks;
+    hooks.session = [session]() { return session; };
+    hooks.notice = [notices](const QString& text) { notices->append(text); };
+    hooks.isGroup = [](const QString&) { return false; };
+    hooks.rawMessage = [](const QString& msgId) {
+        if (msgId != QStringLiteral("9002")) return QJsonObject();
+        return QJsonObject{{"msgId", "9002"}, {"cliMsgId", "1702"}, {"uidFrom", "u-a"}, {"dName", "Fixture A"},
+                           {"msgType", "webchat"}, {"content", "Fixture new pin"}};
+    };
+    hooks.myUid = []() { return QStringLiteral("u-me"); };
+    hooks.myName = []() { return QStringLiteral("Fixture Me"); };
+    hooks.displayName = [](const QString&) { return QStringLiteral("Fixture A"); };
+    return hooks;
+}
+
+}
+
+class TestSystemSocial : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { systemTestSetup(); }
+    void init() { systemTestPerTest(); }
+    void cleanupTestCase() { systemTestTeardown(); }
+
+    void testMuteWindowUsesServerClockAndDropsExpiredReplays() {
+        using Zalos::Core::Network::Detail::muteWindowFor;
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+
+        const auto skewed = muteWindowFor(3600, 1, 0, now - 1000, now - 1000, now);
+        QVERIFY(skewed.muted);
+        QCOMPARE(skewed.untilMs, (now + 3600) * 1000);
+
+        QVERIFY(!muteWindowFor(60, 1, 0, now - 7200, now, now).muted);
+
+        const auto zeroStart = muteWindowFor(3600, 1, 0, now, 0, now);
+        QVERIFY(zeroStart.muted);
+        QCOMPARE(zeroStart.untilMs, (now + 3600) * 1000);
+
+        QVERIFY(!muteWindowFor(0, 1, now, now, now, now).muted);
+        QVERIFY(muteWindowFor(-1, 1, 0, 0, 0, now).muted);
+        QCOMPARE(muteWindowFor(-1, 1, 0, 0, 0, now).untilMs, qint64(0));
+
+        const auto ahead = muteWindowFor(3600, 1, 0, now + 500, now + 500, now);
+        QCOMPARE(ahead.untilMs, (now + 3600) * 1000);
+
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting("u-me");
+        const quint64 epoch0 = client.muteSyncEpochForTesting();
+
+        client.handleSyncControlForTesting("mute", "set",
+            QJsonObject{{"toId", "u-expired"}, {"duration", 60}, {"muteMode", 1},
+                        {"systemTime", now - 7200}, {"currentTime", now}}, false);
+        QVERIFY(!client.isThreadMutedForTesting("u-expired"));
+
+        client.handleSyncControlForTesting("mute", "set",
+            QJsonObject{{"toId", "u-replay"}, {"duration", 3600}, {"muteMode", 1},
+                        {"systemTime", now}, {"currentTime", now}}, true);
+        QVERIFY(!client.isThreadMutedForTesting("u-replay"));
+
+        client.handleSyncControlForTesting("mute", "set",
+            QJsonObject{{"toId", "u-hour"}, {"duration", 3600}, {"muteMode", 1},
+                        {"systemTime", now}, {"currentTime", now}}, false);
+        QVERIFY(client.isThreadMutedForTesting("u-hour"));
+        QVERIFY(client.muteSyncEpochForTesting() > epoch0);
+
+        client.handleSyncControlForTesting("mute", "unset",
+            QJsonObject{{"toId", "u-hour"}, {"duration", 3600}, {"muteMode", 1}}, false);
+        QVERIFY(!client.isThreadMutedForTesting("u-hour"));
+    }
+
+    void testMyQrIsEmptyBeforeLoginAndNotSaved() {
+        ZaloClient client;
+        QVERIFY(client.profile()->myQr() != nullptr);
+        QVERIFY(client.profile()->myQr()->imageUrl().isEmpty());
+        QVERIFY(!client.profile()->saveMyQrPng());
+        QSignalSpy spy(&client, &ZaloClient::notice);
+        QVERIFY(!client.profile()->saveMyQrPng());
+        QCOMPARE(spy.count(), 1);
+    }
+
+    void testMuteControlRoutesReplayFlagToClient() {
+        ZaloClient client;
+        auto* session = client.apiClient()->session();
+        QSignalSpy controlSpy(session, &Zalos::Core::Network::ZaloSession::controlReceived);
+        const QJsonArray controls{QJsonObject{{"content", QJsonObject{
+            {"act_type", "mute"}, {"act", "set"},
+            {"data", QJsonObject{{"toId", "u-route"}, {"duration", 600}, {"muteMode", 1}}}}}}};
+        session->handleControlsForTesting(controls, true);
+        QCOMPARE(controlSpy.count(), 1);
+        QCOMPARE(controlSpy.at(0).at(0).toString(), QStringLiteral("mute"));
+        QCOMPARE(controlSpy.at(0).at(3).toBool(), true);
+    }
+
+    void testFriendRequestStateOf() {
+        QCOMPARE(UserProfile::friendRequestStateOf(QJsonObject{}), 0);
+        QCOMPARE(UserProfile::friendRequestStateOf(QJsonObject{{"is_requested", 1}, {"is_requesting", 0}}), 1);
+        QCOMPARE(UserProfile::friendRequestStateOf(QJsonObject{{"is_requested", 0}, {"is_requesting", 1}}), 2);
+        QCOMPARE(UserProfile::friendRequestStateOf(QJsonObject{{"is_requested", true}}), 1);
+        QCOMPARE(UserProfile::friendRequestStateOf(QJsonObject{{"is_requested", 0}, {"is_requesting", false}}), 0);
+    }
+
+    void testComposerPhoneCandidate() {
+        QCOMPARE(ZaloClient::composerPhoneCandidate(QStringLiteral("0912 345 678")), QStringLiteral("84912345678"));
+        QCOMPARE(ZaloClient::composerPhoneCandidate(QStringLiteral(" +84912345678 ")), QStringLiteral("84912345678"));
+        QCOMPARE(ZaloClient::composerPhoneCandidate(QStringLiteral("0912.345.678")), QStringLiteral("84912345678"));
+        QVERIFY(ZaloClient::composerPhoneCandidate(QStringLiteral("gọi 0912345678")).isEmpty());
+        QVERIFY(ZaloClient::composerPhoneCandidate(QStringLiteral("12345")).isEmpty());
+        QVERIFY(ZaloClient::composerPhoneCandidate(QStringLiteral("0912\n345678")).isEmpty());
+        QVERIFY(ZaloClient::composerPhoneCandidate(QStringLiteral("2026-12-17")).isEmpty());
+    }
+
+    void testGifCategoriesFromJson() {
+        const QVariantList cats = GifLibrary::categoriesFromJson(QJsonObject{{"data_list", QJsonArray{
+            QJsonObject{{"id", 1}, {"name", "Vui vẻ"}, {"enName", "Happy"}, {"keywords", QJsonArray{"", "happy"}}},
+            QJsonObject{{"id", 2}, {"name", "Buồn"}, {"enName", ""}},
+            QJsonObject{{"id", 3}, {"name", "vui vẻ"}, {"enName", "Joy"}},
+            QJsonObject{{"id", 4}, {"name", ""}, {"enName", ""}}}}});
+        QCOMPARE(cats.size(), 2);
+        const QVariantMap first = cats.at(0).toMap();
+        QCOMPARE(first.value("name").toString(), QStringLiteral("Vui vẻ"));
+        QCOMPARE(first.value("enName").toString(), QStringLiteral("Happy"));
+        QCOMPARE(first.value("query").toString(), QStringLiteral("happy"));
+        const QVariantMap second = cats.at(1).toMap();
+        QCOMPARE(second.value("enName").toString(), QStringLiteral("Buồn"));
+        QCOMPARE(second.value("query").toString(), QStringLiteral("Buồn"));
+    }
+
+    void testStickerSuggestKeywordMatch() {
+        const QSet<QString> keywords{QStringLiteral("chúc mừng"), QStringLiteral("hi"), QStringLiteral("cam on")};
+        QCOMPARE(StickerStore::matchSuggestKeyword(QStringLiteral("Chúc mừng"), keywords, 3), QStringLiteral("chúc mừng"));
+        QCOMPARE(StickerStore::matchSuggestKeyword(QStringLiteral("xin chào bạn hi"), keywords, 3), QStringLiteral("hi"));
+        QCOMPARE(StickerStore::matchSuggestKeyword(QStringLiteral("nói cảm ơn"), keywords, 2), QStringLiteral("cảm ơn"));
+        QCOMPARE(StickerStore::matchSuggestKeyword(QStringLiteral("dòng đầu\nchúc mừng"), keywords, 2), QStringLiteral("chúc mừng"));
+        QVERIFY(StickerStore::matchSuggestKeyword(QStringLiteral("chúc mừng năm mới"), keywords, 2).isEmpty());
+        QVERIFY(StickerStore::matchSuggestKeyword(QStringLiteral("hello"), keywords, 3).isEmpty());
+        QVERIFY(StickerStore::matchSuggestKeyword(QStringLiteral("hi"), {}, 3).isEmpty());
+    }
+
+    void testReminderFromJson() {
+        const QVariantMap group = ReminderBoard::reminderFromJson(QJsonObject{
+            {"id", "rem-1"}, {"creatorId", "u-creator"}, {"emoji", "⏰"}, {"startTime", 1700000000000.0}, {"repeat", 2},
+            {"params", QJsonObject{{"title", "Fixture meeting"}}},
+            {"responseMem", QJsonObject{{"acceptMember", 3}, {"rejectMember", 1}, {"myResp", 1}}}});
+        QCOMPARE(group.value("id").toString(), QStringLiteral("rem-1"));
+        QCOMPARE(group.value("title").toString(), QStringLiteral("Fixture meeting"));
+        QCOMPARE(group.value("creatorUid").toString(), QStringLiteral("u-creator"));
+        QCOMPARE(group.value("repeat").toInt(), 2);
+        QCOMPARE(group.value("acceptCount").toInt(), 3);
+        QCOMPARE(group.value("rejectCount").toInt(), 1);
+        QCOMPARE(group.value("myResponse").toInt(), 1);
+
+        const QVariantMap direct = ReminderBoard::reminderFromJson(QJsonObject{
+            {"reminderId", "rem-2"}, {"creatorUid", "u-me"}, {"params", QStringLiteral("{\"title\":\"Fixture call\"}")}});
+        QCOMPARE(direct.value("id").toString(), QStringLiteral("rem-2"));
+        QCOMPARE(direct.value("title").toString(), QStringLiteral("Fixture call"));
+        QVERIFY(!direct.contains("acceptCount"));
+
+        QVERIFY(ReminderBoard::reminderFromJson(QJsonObject{{"emoji", "⏰"}}).isEmpty());
+    }
+
+    void testOfficialAccountDetectionPersists() {
+        QVERIFY(ZaloClient::isOfficialAccountForTesting(QJsonObject{{"userId", "u-oa-1"}, {"type", 1}}));
+        QVERIFY(ZaloClient::isOfficialAccountForTesting(QJsonObject{{"userId", "u-oa-2"}, {"oaInfo", QJsonObject{{"id", 1}}}}));
+        QVERIFY(!ZaloClient::isOfficialAccountForTesting(QJsonObject{{"userId", "u-oa-3"}, {"bizPkg", QJsonObject{{"pkgId", 2}}}}));
+        QVERIFY(!ZaloClient::isOfficialAccountForTesting(QJsonObject{{"userId", "u-oa-3b"}, {"oa_status", QJsonObject{{"blocked", 0}}}}));
+        QVERIFY(!ZaloClient::isOfficialAccountForTesting(QJsonObject{{"userId", "u-oa-4"}, {"type", 0}}));
+        QVERIFY(!ZaloClient::isOfficialAccountForTesting(QJsonObject{{"userId", "g-oa-5"}, {"type", 1}}));
+        {
+            ZaloOfflineStore store;
+            store.bindOwner("u-oa-owner");
+            store.clearCache();
+            store.bindOwner("u-oa-owner");
+            QVERIFY(store.saveProfile({"u-oa-1", "Fixture OA", "", false, 0, false, true}));
+            QVERIFY(store.saveProfile({"u-oa-6", "Fixture Person", "", false, 0, true, false}));
+        }
+        ZaloClient client;
+        client.openOfflineCacheForTesting("u-oa-owner");
+        QVERIFY(client.isOfficialIdForTesting("u-oa-1"));
+        QVERIFY(!client.isOfficialIdForTesting("u-oa-6"));
+        QVERIFY(client.isOfficialOrSystemAccount("u-sys-1", "Zalo Video"));
+        QVERIFY(client.isOfficialOrSystemAccount("u-sys-2", "Zalo Bảo Mật"));
+        QVERIFY(client.isOfficialOrSystemAccount("u-sys-3", "ZaloPay"));
+        QVERIFY(client.isOfficialOrSystemAccount("u-sys-4", "Thời Tiết"));
+        QVERIFY(!client.isOfficialOrSystemAccount("u-sys-5", "Fixture Person"));
+        QVERIFY(!client.isOfficialOrSystemAccount("g-sys-6", "Zalo Video"));
+    }
+
+    void testStickerSuggestionKeyword() {
+        QCOMPARE(ZaloClient::stickerSuggestionKeyword(QString::fromUtf8("chào bạn")), QString::fromUtf8("bạn"));
+        QCOMPARE(ZaloClient::stickerSuggestionKeyword(QStringLiteral("  hello  ")), QStringLiteral("hello"));
+        QVERIFY(ZaloClient::stickerSuggestionKeyword(QStringLiteral("a")).isEmpty());
+        QVERIFY(ZaloClient::stickerSuggestionKeyword(QStringLiteral("hello\nworld")).isEmpty());
+        QVERIFY(ZaloClient::stickerSuggestionKeyword(QString()).isEmpty());
+    }
+
+    void testPollVoteAndCreateDrafts() {
+        using Zalos::Core::Models::PollCreateDraft;
+        using Zalos::Core::Models::PollView;
+        using Zalos::Core::Models::PollVoteDraft;
+
+        PollView poll;
+        poll.apply(9001, QVariantMap{
+            {"loaded", true}, {"allow_multi_choices", true}, {"can_vote", true}, {"can_view_voters", true},
+            {"joined", false}, {"voter_count", 1},
+            {"options", QVariantList{
+                QVariantMap{{"option_id", 1}, {"content", "Alpha"}, {"voted", true}, {"votes", 1}, {"percent", 100},
+                            {"weight", 1.0},
+                            {"voters", QVariantList{QVariantMap{{"uid", "u-1"}, {"name", "Fixture Voter"},
+                                                                {"avatar", QString()}, {"isMe", false}}}}},
+                QVariantMap{{"option_id", 2}, {"content", "Beta"}, {"voted", false}, {"votes", 0}, {"percent", 0},
+                            {"weight", 0.0}}}}});
+
+        PollVoteDraft draft;
+        draft.setPoll(&poll);
+        QVERIFY(draft.isSelected(1));
+        QVERIFY(!draft.isSelected(2));
+        QVERIFY(!draft.hasChange());
+
+        draft.toggle(2);
+        QVERIFY(draft.isSelected(2));
+        QVERIFY(draft.hasChange());
+        QCOMPARE(draft.selectedIds().size(), qsizetype(2));
+        draft.toggle(2);
+        QVERIFY(!draft.isSelected(2));
+        QVERIFY(!draft.hasChange());
+
+        QVERIFY(draft.isDuplicateOption(QStringLiteral("  alpha ")));
+        QVERIFY(!draft.isDuplicateOption(QStringLiteral("Gamma")));
+        QVERIFY(!draft.isDuplicateOption(QStringLiteral("   ")));
+        draft.addOption(QStringLiteral("  Gamma "));
+        QCOMPARE(draft.addedCount(), 1);
+        QCOMPARE(draft.addedTexts().first(), QStringLiteral("Gamma"));
+        QVERIFY(draft.isAddedVoted(0));
+        QVERIFY(draft.isSelected(1));
+        QVERIFY(draft.hasChange());
+        draft.addOption(QStringLiteral("GAMMA"));
+        QCOMPARE(draft.addedCount(), 1);
+        QVERIFY(draft.canSubmit());
+        draft.toggleAdded(0);
+        QVERIFY(!draft.isAddedVoted(0));
+        draft.removeAdded(0);
+        QCOMPARE(draft.addedCount(), 0);
+
+        draft.rebuildVoters(true);
+        QAbstractItemModel* voters = draft.voters();
+        QCOMPARE(voters->rowCount(), 4);
+        const int kindRole = voters->roleNames().key(QByteArray("kind"));
+        QCOMPARE(voters->data(voters->index(0, 0), kindRole).toString(), QStringLiteral("header"));
+        QCOMPARE(voters->data(voters->index(1, 0), kindRole).toString(), QStringLiteral("voter"));
+        QCOMPARE(voters->data(voters->index(2, 0), kindRole).toString(), QStringLiteral("header"));
+        QCOMPARE(voters->data(voters->index(3, 0), kindRole).toString(), QStringLiteral("empty"));
+
+        PollView single;
+        single.apply(9002, QVariantMap{
+            {"loaded", true}, {"allow_multi_choices", false}, {"can_vote", true},
+            {"options", QVariantList{QVariantMap{{"option_id", 5}, {"content", "One"}, {"voted", true}},
+                                     QVariantMap{{"option_id", 6}, {"content", "Two"}, {"voted", false}}}}});
+        PollVoteDraft radio;
+        radio.setPoll(&single);
+        QVERIFY(radio.isSelected(5));
+        radio.toggle(6);
+        QVERIFY(radio.isSelected(6));
+        QVERIFY(!radio.isSelected(5));
+        radio.addOption(QStringLiteral("Three"));
+        QVERIFY(!radio.isSelected(6));
+        QVERIFY(radio.isAddedVoted(0));
+        QCOMPARE(radio.selectedIds().size(), qsizetype(0));
+
+        PollCreateDraft options;
+        QCOMPARE(options.count(), 2);
+        const int revision = options.revision();
+        options.appendOption();
+        QVERIFY(options.revision() > revision);
+        options.setOption(2, QStringLiteral("Third"));
+        QCOMPARE(options.optionAt(2), QStringLiteral("Third"));
+        options.removeOption(0);
+        QCOMPARE(options.count(), 2);
+        QCOMPARE(options.optionAt(0), QString());
+        QCOMPARE(options.optionAt(1), QStringLiteral("Third"));
+        options.reset();
+        QCOMPARE(options.count(), 2);
+        QCOMPARE(options.optionAt(1), QString());
+    }
+
+    void testGroupPollsAndManagement() {
+        ZaloClient client;
+        client.selectConversation("grp-100", "Nhóm Dự Án", "");
+
+        QCOMPARE(client.ui()->showCreatePollModal(), false);
+        client.ui()->openCreatePollModal();
+        QCOMPARE(client.ui()->showCreatePollModal(), true);
+
+        QSignalSpy noticeSpy(&client, &ZaloClient::notice);
+        client.polls()->create("grp-100", QString::fromUtf8("Ăn gì?"), {QString::fromUtf8("Cơm")}, {});
+        QVERIFY(noticeSpy.count() >= 1);
+        const int beforeOffline = noticeSpy.count();
+        client.polls()->create("grp-100", QString::fromUtf8("Họp vào mấy giờ?"), {"9h", "10h", "14h"},
+                          QVariantMap{{"allowMultiChoices", true}});
+        QVERIFY(noticeSpy.count() > beforeOffline);
+        QCOMPARE(client.ui()->showCreatePollModal(), true);
+        QCOMPARE(client.messageModel()->rowCount(), 0);
+        client.ui()->closeCreatePollModal();
+
+        const int noticesBefore = noticeSpy.count();
+        client.polls()->submitChoices(4242, {2}, {}, {});
+        QVERIFY(noticeSpy.count() > noticesBefore);
+        QCOMPARE(client.polls()->view(4242).value("loaded").toBool(), false);
+
+        const QString groupNameBeforeRename = client.currentConversationName();
+        const int noticesBeforeRename = noticeSpy.count();
+        client.groupAdmin()->changeGroupName("grp-100", "Nhóm Dự Án 2026");
+        QCOMPARE(client.currentConversationName(), groupNameBeforeRename);
+        QVERIFY(noticeSpy.count() > noticesBeforeRename);
+
+        client.groupAdmin()->removeMemberFromGroup("grp-100", "u-123");
+
+        client.sendMessage("Thông báo quan trọng cần ghim");
+        QString pinTargetId = client.messageModel()->data(client.messageModel()->index(client.messageModel()->rowCount() - 1), MessageModel::IdRole).toString();
+        QVERIFY(client.pins()->pins().isEmpty());
+        const int noticesBeforePin = noticeSpy.count();
+        client.pinMessage(pinTargetId);
+        QVERIFY(client.pins()->pins().isEmpty());
+        QVERIFY(noticeSpy.count() > noticesBeforePin);
+
+        client.changeFriendAlias("u-123", "Bạn Đồng Nghiệp");
+        QVERIFY(noticeSpy.count() >= 2);
+
+        client.sendContactCard("grp-100", "u-999", "Trần Thị B", "0900000013");
+        QModelIndex cardIdx = client.messageModel()->index(client.messageModel()->rowCount() - 1);
+        QCOMPARE(client.messageModel()->data(cardIdx, MessageModel::MessageTypeRole).toString(), QString("card"));
+        QCOMPARE(client.messageModel()->data(cardIdx, MessageModel::TextRole).toString(), QString("Trần Thị B"));
+    }
+
+    void testGroupAdminLinksRequestsAndInvites() {
+        QVERIFY(GroupAdmin::isGroupLink("https://zalo.me/g/abcdef123"));
+        QVERIFY(GroupAdmin::isGroupLink("zalo.me/g/abcdef123/"));
+        QVERIFY(GroupAdmin::isGroupLink("http://www.zalo.me/g/Ab_c-12?src=share"));
+        QVERIFY(!GroupAdmin::isGroupLink("https://zalo.me/0123456789"));
+        QVERIFY(!GroupAdmin::isGroupLink("https://example.com/g/abcdef123"));
+        QVERIFY(!GroupAdmin::isGroupLink("https://zalo.me/g/"));
+        QCOMPARE(GroupAdmin::normalizeGroupLink(" zalo.me/g/abcdef123?x=1 "), QString("https://zalo.me/g/abcdef123"));
+
+        QString role = "member";
+        QStringList notices, reloaded;
+        QSet<QString> known{"g-known"};
+        GroupAdmin::Hooks hooks;
+        hooks.session = []() -> ZaloSession* { return nullptr; };
+        hooks.myRole = [&role](const QString&) { return role; };
+        hooks.isMember = [&known](const QString& id) { return known.contains(id); };
+        hooks.notice = [&notices](const QString& t) { notices << t; };
+        hooks.groupChanged = [&reloaded](const QString& id) { reloaded << id; };
+        GroupAdmin admin(hooks);
+
+        admin.openManage("g-1");
+        QVERIFY(admin.manageOpen());
+        QCOMPARE(reloaded, QStringList{"g-1"});
+        QVERIFY(admin.settings().isEmpty());
+        QVERIFY(!admin.canAdminister());
+        QSignalSpy settingsSpy(&admin, &GroupAdmin::settingsChanged);
+        admin.rememberSettings("g-1", QJsonObject{{"joinAppr", 1}, {"lockSendMsg", 0}, {"blockName", 1}});
+        QCOMPARE(settingsSpy.count(), 1);
+        QCOMPARE(admin.settings().value("joinAppr").toBool(), true);
+        QCOMPARE(admin.settings().value("lockSendMsg").toBool(), false);
+        QCOMPARE(admin.settings().value("blockName").toBool(), true);
+        admin.rememberSettings("g-other", QJsonObject{{"joinAppr", 0}});
+        QCOMPARE(settingsSpy.count(), 2);
+        admin.setSetting("joinAppr", false);
+        QCOMPARE(admin.settings().value("joinAppr").toBool(), true);
+        role = "admin";
+        QVERIFY(admin.canAdminister());
+
+        admin.applyLinkDetailForTesting(QJsonObject{{"link", "https://zalo.me/g/xyz789"}, {"enabled", 1},
+                                                    {"expiration_date", 1700000000}});
+        QCOMPARE(admin.link().value("enabled").toBool(), true);
+        QCOMPARE(admin.link().value("link").toString(), QString("https://zalo.me/g/xyz789"));
+        QCOMPARE(admin.link().value("expiration").toLongLong(), 1700000000000LL);
+        admin.applyLinkDetailForTesting(QJsonObject{{"link", "https://zalo.me/g/xyz789"}, {"enabled", 0}});
+        QCOMPARE(admin.link().value("enabled").toBool(), false);
+        QVERIFY(admin.link().value("link").toString().isEmpty());
+        QCOMPARE(admin.link().value("loaded").toBool(), true);
+
+        admin.applyPendingForTesting(QJsonObject{{"time", 1}, {"users", QJsonArray{
+            QJsonObject{{"uid", "u-p1"}, {"dpn", "Fixture P1"}, {"avatar", ""}},
+            QJsonObject{{"uid", ""}, {"dpn", "no id"}}}}});
+        QCOMPARE(admin.pending().size(), 1);
+        QCOMPARE(admin.pending().first().toMap().value("name").toString(), QString("Fixture P1"));
+        QVERIFY(admin.pendingLoaded());
+        admin.applyBlockedForTesting(QJsonObject{{"blocked_members", QJsonArray{
+            QJsonObject{{"id", "u-b1"}, {"dName", ""}, {"zaloName", "Fixture B1"}}}}, {"has_more", 0}});
+        QCOMPARE(admin.blocked().size(), 1);
+        QCOMPARE(admin.blocked().first().toMap().value("name").toString(), QString("Fixture B1"));
+
+        admin.closeManage();
+        QVERIFY(!admin.manageOpen());
+        QVERIFY(admin.groupId().isEmpty());
+        admin.openManage("g-1");
+        QVERIFY(admin.pending().isEmpty());
+        QVERIFY(!admin.pendingLoaded());
+        QCOMPARE(admin.settings().value("joinAppr").toBool(), true);
+
+        admin.openJoin("");
+        QVERIFY(admin.joinOpen());
+        admin.previewLink("https://example.com/x");
+        QVERIFY(!admin.preview().value("error").toString().isEmpty());
+        admin.previewLink("https://zalo.me/g/abcdef123");
+        QVERIFY(!admin.preview().value("error").toString().isEmpty());
+        admin.applyPreviewForTesting("https://zalo.me/g/abcdef123", QJsonObject{
+            {"groupId", "g-known"}, {"name", "Fixture Group"}, {"desc", ""}, {"totalMember", 42},
+            {"currentMems", QJsonArray{QJsonObject{{"id", "u-1"}, {"dName", "A"}}}},
+            {"setting", QJsonObject{{"joinAppr", 1}}}});
+        QCOMPARE(admin.preview().value("isMember").toBool(), true);
+        QCOMPARE(admin.preview().value("needsApproval").toBool(), true);
+        QCOMPARE(admin.preview().value("totalMember").toInt(), 42);
+        QCOMPARE(admin.preview().value("members").toList().size(), 1);
+        admin.closeJoin();
+        QVERIFY(!admin.joinOpen());
+        QVERIFY(admin.preview().isEmpty());
+
+        QStringList failed;
+        const QStringList done = GroupAdmin::invitedGroupsForTesting(QJsonObject{{"grid_message_map", QJsonObject{
+            {"g-a", QJsonObject{{"error_code", 0}}}, {"g-b", QJsonObject{{"error_code", 269}}}}}}, &failed);
+        QCOMPARE(done, QStringList{"g-a"});
+        QCOMPARE(failed, QStringList{"g-b"});
+
+        admin.openJoin("");
+        admin.reset();
+        QVERIFY(!admin.manageOpen());
+        QVERIFY(!admin.joinOpen());
+        admin.openManage("g-1");
+        QVERIFY(admin.settings().isEmpty());
+
+        ZaloClient client;
+        client.setMyUidForTesting("u-me");
+        client.applyGroupInfoForTesting(QJsonObject{
+            {"g-2", QJsonObject{{"name", "Beta"}, {"memVerList", QJsonArray{"u-me_0", "u-x_0"}}, {"creatorId", "u-me"},
+                                {"setting", QJsonObject{{"lockSendMsg", 1}}}}},
+            {"g-1", QJsonObject{{"name", "Alpha"}, {"memVerList", QJsonArray{"u-me_0"}}, {"creatorId", "u-me"}}}});
+        QCOMPARE(client.groupAdmin()->settingsOf("g-2").value("lockSendMsg").toInt(), 1);
+        const QVariantList groups = client.groupsForInvite("u-x");
+        QCOMPARE(groups.size(), 2);
+        QCOMPARE(groups.at(0).toMap().value("name").toString(), QString("Alpha"));
+        QCOMPARE(groups.at(0).toMap().value("isMember").toBool(), false);
+        QCOMPARE(groups.at(1).toMap().value("isMember").toBool(), true);
+        client.openLink("https://zalo.me/g/abcdef123");
+        QVERIFY(client.groupAdmin()->joinOpen());
+        client.groupAdmin()->closeJoin();
+        client.groupAdmin()->openManage("g-2");
+        QVERIFY(client.groupAdmin()->canAdminister());
+        QCOMPARE(client.groupAdmin()->settings().value("lockSendMsg").toBool(), true);
+        client.groupAdmin()->closeManage();
+    }
+
+    void testLabelsAndContactCards() {
+        QStringList notices;
+        QHash<QString, QVariantMap> applied;
+        LabelManager::Hooks hooks;
+        hooks.session = []() -> ZaloSession* { return nullptr; };
+        hooks.isGroup = [](const QString& id) { return id.startsWith("9"); };
+        hooks.notice = [&notices](const QString& t) { notices << t; };
+        hooks.apply = [&applied](const QHash<QString, QVariantMap>& m) { applied = m; };
+        LabelManager labels(hooks);
+        QVERIFY(!labels.loaded());
+        QCOMPARE(labels.palette().size(), 8);
+
+        const QJsonArray server{
+            QJsonObject{{"id", 2}, {"text", "Công việc"}, {"textKey", "STR_LABEL_WORK"}, {"color", "#0068FF"}, {"offset", 1},
+                        {"conversations", QJsonArray{"g9001", "101"}}, {"emoji", ""}, {"createTime", 1}},
+            QJsonObject{{"id", 1}, {"text", "Khách hàng"}, {"color", "D91B1B"}, {"offset", 0},
+                        {"conversations", QJsonArray{"102"}}, {"emoji", ""}, {"createTime", 1}}};
+        labels.applyServer(QJsonObject{{"labelData", QString::fromUtf8(QJsonDocument(server).toJson())}, {"version", 7}});
+        QVERIFY(labels.loaded());
+        QCOMPARE(labels.versionForTesting(), 7);
+        QCOMPARE(labels.labels().size(), 2);
+        QCOMPARE(labels.labels().first().toMap().value("text").toString(), QString("Khách hàng"));
+        QCOMPARE(labels.labels().first().toMap().value("color").toString(), QString("#D91B1B"));
+        QCOMPARE(labels.labels().at(1).toMap().value("count").toInt(), 2);
+        QCOMPARE(applied.value("9001").value("id").toInt(), 2);
+        QCOMPARE(applied.value("102").value("text").toString(), QString("Khách hàng"));
+        QCOMPARE(labels.labelOf("101"), 2);
+        QCOMPARE(LabelManager::decodeConvId("g123"), QString("123"));
+        QCOMPARE(LabelManager::decodeConvId("u-b"), QString("u-b"));
+        QCOMPARE(LabelManager::encodeConvId("123", true), QString("g123"));
+
+        QJsonArray next = labels.assignedForTesting("101", 1);
+        QCOMPARE(next.at(0).toObject().value("conversations").toArray().size(), 2);
+        QCOMPARE(next.at(1).toObject().value("conversations").toArray(), QJsonArray{"g9001"});
+        next = labels.assignedForTesting("101", 2);
+        QCOMPARE(next.at(1).toObject().value("conversations").toArray(), QJsonArray{"g9001"});
+        next = labels.assignedForTesting("9002", 1);
+        QVERIFY(next.at(0).toObject().value("conversations").toArray().contains(QJsonValue("g9002")));
+
+        labels.assign("101", 1);
+        QCOMPARE(labels.labelOf("101"), 2);
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("conversations").toArray().size(), 2);
+        QVERIFY(!notices.isEmpty());
+
+        labels.assignMany({"101", "102", "101", "9003"}, 1);
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("conversations").toArray(),
+                 (QJsonArray{"101", "102", "g9003"}));
+        QCOMPARE(labels.lastSubmittedForTesting().at(1).toObject().value("conversations").toArray(), QJsonArray{"g9001"});
+        labels.assignMany({"102"}, 1);
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("conversations").toArray(), QJsonArray{});
+        QCOMPARE(labels.lastSubmittedForTesting().at(1).toObject().value("conversations").toArray(), (QJsonArray{"g9001", "101"}));
+        const QJsonArray beforeMissing = labels.lastSubmittedForTesting();
+        const qsizetype noticesBeforeMissing = notices.size();
+        labels.assignMany({"101"}, 99);
+        QCOMPARE(labels.lastSubmittedForTesting(), beforeMissing);
+        QCOMPARE(notices.size(), noticesBeforeMissing + 1);
+
+        QVERIFY(!labels.create("  ", "#4BC377").isEmpty());
+        QVERIFY(!labels.create(QString(31, 'x'), "#4BC377").isEmpty());
+        QVERIFY(!labels.create("khách hàng", "#4BC377").isEmpty());
+        QVERIFY(labels.create("Bạn bè", "#4BC377").isEmpty());
+        QCOMPARE(labels.lastSubmittedForTesting().size(), 3);
+        QCOMPARE(labels.lastSubmittedForTesting().at(2).toObject().value("id").toInt(), 3);
+        QCOMPARE(labels.lastSubmittedForTesting().at(2).toObject().value("offset").toInt(), 2);
+        QVERIFY(labels.edit(2, "Việc gấp", "#FF6905").isEmpty());
+        const QJsonObject edited = labels.lastSubmittedForTesting().at(1).toObject();
+        QCOMPARE(edited.value("text").toString(), QString("Việc gấp"));
+        QVERIFY(!edited.contains("textKey"));
+        QCOMPARE(edited.value("color").toString(), QString("#FF6905"));
+        labels.move(2, -1);
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("id").toInt(), 2);
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("offset").toInt(), 0);
+        labels.remove(1);
+        QCOMPARE(labels.lastSubmittedForTesting().size(), 1);
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("offset").toInt(), 0);
+        QJsonArray full;
+        for (int i = 1; i <= 15; ++i) full.append(QJsonObject{{"id", i}, {"text", QString("L%1").arg(i)}, {"offset", i}});
+        labels.applyServer(QJsonObject{{"labelData", full}, {"version", 8}});
+        QVERIFY(!labels.create("L16", "#4BC377").isEmpty());
+
+        ConversationModel convs;
+        ConversationItem a; a.id = "u-a"; a.name = "A"; a.tag = "stale"; a.tagColor = "#000000";
+        ConversationItem b; b.id = "u-b"; b.name = "B";
+        convs.setConversations({a, b});
+        convs.setCategoryFilter("");
+        QHash<QString, QVariantMap> map;
+        map.insert("u-b", QVariantMap{{"id", 4}, {"text", "VIP"}, {"color", "#D91B1B"}});
+        convs.applyLabels(map);
+        auto rowOf = [&convs](const QString& id) {
+            for (int r = 0; r < convs.rowCount(); ++r)
+                if (convs.data(convs.index(r), ConversationModel::IdRole).toString() == id) return r;
+            return -1;
+        };
+        QCOMPARE(convs.data(convs.index(rowOf("u-a")), ConversationModel::TagRole).toString(), QString());
+        QCOMPARE(convs.data(convs.index(rowOf("u-b")), ConversationModel::LabelIdRole).toInt(), 4);
+        convs.setLabelFilter(4);
+        QCOMPARE(convs.rowCount(), 1);
+        ConversationItem c; c.id = "u-c"; c.name = "C";
+        convs.setLabelFilter(0);
+        map.insert("u-c", QVariantMap{{"id", 4}, {"text", "VIP"}, {"color", "#D91B1B"}});
+        convs.applyLabels(map);
+        convs.addConversation(c);
+        QCOMPARE(convs.data(convs.index(rowOf("u-c")), ConversationModel::LabelIdRole).toInt(), 4);
+
+        ZaloClient client;
+        const MessageItem card = client.toMessageItemForTesting(QJsonObject{
+            {"msgId", "c1"}, {"uidFrom", "u-a"}, {"idTo", "u-me"}, {"msgType", "chat.recommended"}, {"ts", "1700000000000"},
+            {"content", QJsonObject{{"action", "recommened.user"}, {"title", "Fixture Person"}, {"thumb", "https://example.com/a.jpg"},
+                                    {"params", "u-card"}, {"description", QString::fromUtf8(QJsonDocument(QJsonObject{{"phone", "0900000000"}, {"qrCodeUrl", "https://example.com/qr"}}).toJson(QJsonDocument::Compact))}}}}, false);
+        QCOMPARE(card.messageType, QString("card"));
+        QCOMPARE(card.text, QString("Fixture Person"));
+        QCOMPARE(card.extra.value("uid").toString(), QString("u-card"));
+        QCOMPARE(card.extra.value("phone").toString(), QString("0900000000"));
+        QCOMPARE(card.mediaUrl, QString("https://example.com/a.jpg"));
+        const MessageItem link = client.toMessageItemForTesting(QJsonObject{
+            {"msgId", "l1"}, {"uidFrom", "u-a"}, {"idTo", "u-me"}, {"msgType", "chat.recommended"}, {"ts", "1700000000000"},
+            {"content", QJsonObject{{"action", "recommened.link"}, {"title", "Page"}, {"href", "https://example.com"}}}}, false);
+        QCOMPARE(link.messageType, QString("link"));
+
+        client.selectConversation("u-a", "A", "");
+        client.openShareCard("u-card", "Fixture Person");
+        QCOMPARE(client.ui()->forwardMode(), QString("card"));
+        QCOMPARE(client.ui()->forwardCardUid(), QString("u-card"));
+        client.ui()->closeForwardModal();
+        QCOMPARE(client.ui()->forwardMode(), QString("message"));
+        client.openSendCardPicker();
+        QCOMPARE(client.ui()->forwardMode(), QString("pickContact"));
+        client.ui()->closeForwardModal();
+        client.sendContactCard("u-a", "u-card", "Fixture Person");
+        const int last = client.messageModel()->rowCount() - 1;
+        QCOMPARE(client.messageModel()->data(client.messageModel()->index(last), MessageModel::MessageTypeRole).toString(), QString("card"));
+        QCOMPARE(client.messageModel()->data(client.messageModel()->index(last), MessageModel::StatusRole).toString(), QString("failed"));
+    }
+
+
+    void testForwardTargetsFilterWithoutRebuilding() {
+        using Zalos::Core::Views::ForwardTargetModel;
+        ZaloClient client;
+        QVector<ConversationItem> items;
+        constexpr int kTotal = 400;
+        for (int i = 0; i < kTotal; ++i) {
+            ConversationItem item;
+            item.id = QStringLiteral("u-many-%1").arg(i);
+            item.name = QStringLiteral("Fixture %1").arg(i);
+            item.lastTs = 1000 + i;
+            items.append(item);
+        }
+        items[5].name = QStringLiteral("Đặng Thị Mẫu");
+        items[6].name = QStringLiteral("Mẫu Đặng");
+        items[7].isPinned = true;
+        client.conversationModel()->setCategoryFilter(QString());
+        client.conversationModel()->setConversations(items);
+        client.hiddenChats()->setThreads({QStringLiteral("u-many-399")});
+
+        ForwardTargetModel targets;
+        targets.watch(client.conversationModel());
+        targets.setRows(client.conversationsForForward());
+        auto* shown = targets.filtered();
+        const auto idAt = [shown](int row) { return shown->index(row, 0).data(ForwardTargetModel::ConvIdRole).toString(); };
+        QCOMPARE(shown->count(), kTotal - 1);
+        QCOMPARE(idAt(0), QStringLiteral("u-many-7"));
+        QCOMPARE(idAt(1), QStringLiteral("u-many-398"));
+
+        const auto childCount = [&targets]() { return targets.findChildren<QObject*>(QString(), Qt::FindDirectChildrenOnly).size(); };
+        const qsizetype objects = childCount();
+        QSignalSpy resets(&targets, &QAbstractItemModel::modelReset);
+        QSignalSpy inserts(&targets, &QAbstractItemModel::rowsInserted);
+        QSignalSpy changes(&targets, &QAbstractItemModel::dataChanged);
+        const QStringList queries{QStringLiteral("f"), QStringLiteral("fix"), QStringLiteral("fixture 1"), QStringLiteral("dang"),
+                                  QStringLiteral("mau dang"), QStringLiteral("  ĐẶNG   mẫu "), QStringLiteral("absent"), QString()};
+        QElapsedTimer timer;
+        timer.start();
+        for (const QString& query : queries) shown->setQuery(query);
+        qInfo("forward targets: %d conversations, %d queries, %d QObjects under the model, %d source resets, %lld us",
+              kTotal, int(queries.size()), int(childCount()), int(resets.size()), static_cast<long long>(timer.nsecsElapsed() / 1000));
+        QCOMPARE(childCount(), objects);
+        QCOMPARE(objects, qsizetype(1));
+        QCOMPARE(resets.size() + inserts.size() + changes.size(), 0);
+        QVERIFY(!targets.stale());
+        QCOMPARE(shown->count(), kTotal - 1);
+
+        shown->setQuery(QStringLiteral("  ĐẶNG   mẫu "));
+        QCOMPARE(shown->count(), 2);
+        QCOMPARE(idAt(0), QStringLiteral("u-many-6"));
+        QCOMPARE(idAt(1), QStringLiteral("u-many-5"));
+        shown->setQuery(QStringLiteral("fixture 399"));
+        QCOMPARE(shown->count(), 0);
+        shown->setQuery(QString());
+
+        ConversationItem late;
+        late.id = QStringLiteral("u-late");
+        late.name = QStringLiteral("Late Fixture");
+        late.lastTs = 9000;
+        client.conversationModel()->upsertConversation(late);
+        QVERIFY(targets.stale());
+        targets.setRows(client.conversationsForForward());
+        QCOMPARE(idAt(1), QStringLiteral("u-late"));
+        QCOMPARE(resets.size(), 0);
+    }
+
+    void testForwardModalKeepsPicksAcrossQueries() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        ConversationItem first;
+        first.id = QStringLiteral("u-first");
+        first.name = QStringLiteral("Đặng Fixture");
+        first.lastTs = 2000;
+        ConversationItem second;
+        second.id = QStringLiteral("u-second");
+        second.name = QStringLiteral("Other Fixture");
+        second.lastTs = 1000;
+        client.conversationModel()->setConversations({first, second});
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        client.openShareCard(QStringLiteral("u-card"), QStringLiteral("Fixture Person"));
+        QQuickItem* list = nullptr;
+        QTRY_VERIFY((list = window->findChild<QQuickItem*>(QStringLiteral("forwardTargetList"))) != nullptr);
+        auto* search = window->findChild<QQuickItem*>(QStringLiteral("forwardSearch"));
+        QVERIFY(search != nullptr);
+        QTRY_COMPARE(list->property("count").toInt(), 2);
+        QQuickItem* row = nullptr;
+        QTRY_VERIFY((row = findVisible(list, QStringLiteral("forwardTargetRow"))) != nullptr);
+        QTest::qWait(250);
+        QVERIFY(row->property("checkable").toBool());
+        QVERIFY(!row->property("checked").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row->mapToScene(QPointF(16, row->height() / 2.0)).toPoint());
+        QTRY_VERIFY(row->property("checked").toBool());
+        QQuickItem* send = nullptr;
+        QTRY_VERIFY((send = findVisible(window->contentItem(), QStringLiteral("forwardSendPicked"))) != nullptr);
+        const QString picked = send->property("text").toString();
+
+        auto* model = qobject_cast<QAbstractItemModel*>(list->property("model").value<QObject*>());
+        QVERIFY(model != nullptr);
+        const auto firstId = [model]() {
+            return model->index(0, 0).data(Zalos::Core::Views::ForwardTargetModel::ConvIdRole).toString();
+        };
+        search->setProperty("text", QStringLiteral("other"));
+        QTRY_COMPARE(firstId(), QStringLiteral("u-second"));
+        QCOMPARE(list->property("count").toInt(), 1);
+        QCOMPARE(send->property("text").toString(), picked);
+        search->setProperty("text", QStringLiteral("dang"));
+        QTRY_COMPARE(firstId(), QStringLiteral("u-first"));
+        QCOMPARE(list->property("count").toInt(), 1);
+        search->setProperty("text", QString());
+        QTRY_COMPARE(list->property("count").toInt(), 2);
+        QCOMPARE(send->property("text").toString(), picked);
+        client.ui()->closeForwardModal();
+    }
+
+    void testGroupInfoCarriesDescription() {
+        ZaloClient client;
+        client.applyGroupInfoForTesting(QJsonObject{{QStringLiteral("g-desc"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Nhóm")},
+                                                                                          {QStringLiteral("desc"), QStringLiteral("Mô tả mẫu")}}}});
+        QCOMPARE(client.groupDescription(QStringLiteral("g-desc")), QStringLiteral("Mô tả mẫu"));
+        client.applyGroupInfoForTesting(QJsonObject{{QStringLiteral("g-desc"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Nhóm")}}}});
+        QCOMPARE(client.groupDescription(QStringLiteral("g-desc")), QString());
+    }
+
+    void testGroupUpdateEventRefreshesDescription() {
+        ZaloClient client;
+        client.applyGroupInfoForTesting(QJsonObject{{QStringLiteral("g-live"), QJsonObject{{QStringLiteral("name"), QStringLiteral("Nhóm")},
+                                                                                           {QStringLiteral("desc"), QStringLiteral("Cũ")}}}});
+        client.handleSyncControlForTesting(QStringLiteral("group"), QStringLiteral("update"),
+                                           QJsonObject{{QStringLiteral("groupId"), QStringLiteral("g-live")},
+                                                       {QStringLiteral("groupName"), QStringLiteral("Nhóm")},
+                                                       {QStringLiteral("gdesc"), QStringLiteral("Mới")}});
+        QCOMPARE(client.groupDescription(QStringLiteral("g-live")), QStringLiteral("Mới"));
+    }
+
+    void testLabelSetMembersReplacesAssignmentsInOneSubmit() {
+        LabelManager::Hooks hooks;
+        hooks.session = []() -> ZaloSession* { return nullptr; };
+        hooks.isGroup = [](const QString& id) { return id.startsWith("9"); };
+        hooks.notice = [](const QString&) {};
+        hooks.apply = [](const QHash<QString, QVariantMap>&) {};
+        LabelManager labels(hooks);
+        const QJsonArray server{
+            QJsonObject{{"id", 1}, {"text", "A"}, {"color", "#0068FF"}, {"offset", 0},
+                        {"conversations", QJsonArray{"101", "g9001"}}, {"emoji", ""}, {"createTime", 1}},
+            QJsonObject{{"id", 2}, {"text", "B"}, {"color", "#D91B1B"}, {"offset", 1},
+                        {"conversations", QJsonArray{"102"}}, {"emoji", ""}, {"createTime", 1}}};
+        labels.applyServer(QJsonObject{{"labelData", QString::fromUtf8(QJsonDocument(server).toJson())}, {"version", 3}});
+        QVERIFY(labels.loaded());
+
+        labels.setMembers(2, {QStringLiteral("101"), QStringLiteral("9002"), QStringLiteral("101")});
+        const QJsonArray next = labels.lastSubmittedForTesting();
+        QCOMPARE(next.size(), 2);
+        QCOMPARE(next.at(0).toObject().value("conversations").toArray(), QJsonArray{"g9001"});
+        QCOMPARE(next.at(1).toObject().value("conversations").toArray(), QJsonArray({"102", "101", "g9002"}));
+        QCOMPARE(labels.labelOf("101"), 1);
+
+        labels.setMembers(1, {});
+        QCOMPARE(labels.lastSubmittedForTesting().at(0).toObject().value("conversations").toArray(), QJsonArray({"101", "g9001"}));
+        QCOMPARE(labels.lastSubmittedForTesting().at(1).toObject().value("conversations").toArray(), QJsonArray{"102"});
+    }
+
+    void testStickerInfoLeavesMemoryAndComesBack() {
+        QTemporaryDir dir;
+        StickerStore::Hooks hooks;
+        hooks.session = []() -> ZaloSession* { return nullptr; };
+        const auto sticker = [](int id) {
+            return StickerStore::describe(QJsonObject{{"id", id}, {"cateId", 5}, {"stickerUrl", QStringLiteral("https://example.com/%1.png").arg(id)}});
+        };
+        StickerStore store(hooks);
+        store.setCacheFile(dir.filePath("info.json"));
+        store.remember(sticker(21));
+        QCOMPARE(store.residentInfoCount(), 1);
+        store.releaseInfo();
+        QCOMPARE(store.residentInfoCount(), 0);
+        QCOMPARE(store.info("21").value("url").toString(), QString("https://example.com/21.png"));
+        QCOMPARE(store.residentInfoCount(), 1);
+
+        store.releaseInfo();
+        store.remember(sticker(22));
+        store.releaseInfo();
+        QCOMPARE(store.info("21").value("url").toString(), QString("https://example.com/21.png"));
+        QCOMPARE(store.info("22").value("url").toString(), QString("https://example.com/22.png"));
+
+        QVERIFY(QFile::remove(dir.filePath("info.json")));
+        store.releaseInfo();
+        QCOMPARE(store.info("22").value("url").toString(), QString("https://example.com/22.png"));
+
+        QFile blocker(dir.filePath("blocked"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        StickerStore unsaved(hooks);
+        unsaved.setCacheFile(dir.filePath("blocked/info.json"));
+        unsaved.remember(sticker(23));
+        unsaved.releaseInfo();
+        unsaved.releaseInfo();
+        QCOMPARE(unsaved.residentInfoCount(), 1);
+
+        ZaloClient client;
+        client.stickers()->setCacheFile(dir.filePath("client.json"));
+        client.stickers()->remember(sticker(24));
+        client.trimMemoryForBackground();
+        QCOMPARE(client.stickers()->residentInfoCount(), 0);
+        QCOMPARE(client.stickers()->info("24").value("url").toString(), QString("https://example.com/24.png"));
+    }
+
+    void testInfoPanelOpensTheOriginalAvatar() {
+        const QString peer = QStringLiteral("u-avatar-peer");
+        const QString group = QStringLiteral("g-avatar-group");
+        const QString thumb = QStringLiteral("https://example.com/s120/peer.jpg");
+        const QString full = QStringLiteral("https://example.com/s240/peer.jpg");
+        const QString groupThumb = QStringLiteral("https://example.com/s120/group.jpg");
+        const QString groupFull = QStringLiteral("https://example.com/s0/group.jpg");
+        bool online = false;
+        const QJsonObject groupInfo{{"name", "Fixture Avatar Group"}, {"totalMember", 3}, {"avt", groupThumb}, {"fullAvt", groupFull}};
+        TestSupport::LoopbackApi api([&](const TestSupport::LoopbackApi::Request& r) {
+            if (online && r.target.contains(QStringLiteral("/api/social/profile/avatar")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"full_avatar", full}});
+            if (online && r.target.contains(QStringLiteral("/api/group/getmg-v2")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"gridInfoMap", QJsonObject{{group, groupInfo}}}});
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.setUserForTesting(peer, QStringLiteral("Fixture Peer"), thumb);
+        client.selectConversation(peer, QStringLiteral("Fixture Peer"), thumb);
+
+        Zalos::Core::Views::ConversationInfoView view;
+        Zalos::Core::Views::ImageViewerState shown;
+        QSignalSpy viewer(&view, &Zalos::Core::Views::ConversationInfoView::viewerRequested);
+        connect(&view, &Zalos::Core::Views::ConversationInfoView::viewerRequested, &shown, &Zalos::Core::Views::ImageViewerState::show);
+        connect(&view, &Zalos::Core::Views::ConversationInfoView::viewerUpgraded, &shown, &Zalos::Core::Views::ImageViewerState::replaceShown);
+        view.setClient(&client);
+        view.setActive(true);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/profile/avatar")), 1, 5000);
+        QTest::qWait(50);
+
+        online = true;
+        view.openAvatar();
+        QCOMPARE(shown.currentUrl(), thumb);
+        QTRY_COMPARE_WITH_TIMEOUT(shown.currentUrl(), full, 5000);
+        QCOMPARE(viewer.count(), 1);
+        shown.close();
+        view.openAvatar();
+        QCOMPARE(shown.currentUrl(), full);
+        shown.close();
+
+        const QString newThumb = QStringLiteral("https://example.com/s120/peer-new.jpg");
+        client.setUserForTesting(peer, QStringLiteral("Fixture Peer"), newThumb);
+        QVERIFY(client.fullAvatarOf(peer).isEmpty());
+
+        client.setGroupForTesting(group, QStringLiteral("Fixture Avatar Group"), groupThumb);
+        client.selectConversation(group, QStringLiteral("Fixture Avatar Group"), groupThumb);
+        QTRY_COMPARE_WITH_TIMEOUT(client.fullAvatarOf(group), groupFull, 5000);
+        view.openAvatar();
+        QCOMPARE(shown.currentUrl(), groupFull);
+        shown.close();
+        QVERIFY(!shown.isOpen());
+        shown.replaceShown(groupFull, QVariantList{QVariantMap{{"url", thumb}}});
+        QVERIFY(!shown.isOpen());
+    }
+
+    void testStickerStore() {
+        QVariantMap a = StickerStore::describe(QJsonObject{{"id", 11}, {"cateId", 5}, {"type", 7}, {"ext", 2},
+            {"stickerUrl", "https://example.com/s.png"}, {"stickerSpriteUrl", "https://example.com/s.webp"}, {"totalFrames", 1}});
+        QCOMPARE(a.value("animatedUrl").toString(), QString("https://example.com/s.webp"));
+        QCOMPARE(a.value("url").toString(), QString("https://example.com/s.png"));
+        QVariantMap b = StickerStore::describe(QJsonObject{{"id", 12}, {"cateId", 5}, {"ext", 0}, {"totalFrames", 16},
+            {"duration", 80}, {"stickerUrl", "https://example.com/t.png"}, {"stickerSpriteUrl", "https://example.com/t-sprite.png"},
+            {"stickerWebpUrl", QJsonValue::Null}});
+        QCOMPARE(b.value("spriteUrl").toString(), QString("https://example.com/t-sprite.png"));
+        QCOMPARE(b.value("frames").toInt(), 16);
+        QCOMPARE(b.value("duration").toInt(), 80);
+        QVERIFY(b.value("animatedUrl").toString().isEmpty());
+        QVariantMap c = StickerStore::describe(QJsonObject{{"id", 13}, {"stickerUrl", "https://example.com/u.png"},
+            {"stickerWebpUrl", "https://example.com/u.webp"}, {"totalFrames", 10}, {"stickerSpriteUrl", "https://example.com/u-sprite.png"}});
+        QCOMPARE(c.value("animatedUrl").toString(), QString("https://example.com/u.webp"));
+        QVERIFY(c.value("spriteUrl").toString().isEmpty());
+        QVERIFY(StickerStore::describe(QJsonObject{{"id", 0}}).isEmpty());
+        QCOMPARE(StickerStore::stickerArray(QJsonObject{{"stickers", QJsonArray{1, 2}}}).size(), 2);
+
+        QTemporaryDir dir;
+        QString sent;
+        StickerStore::Hooks hooks;
+        hooks.session = []() -> ZaloSession* { return nullptr; };
+        hooks.send = [&sent](qint64 id, qint64 cate, int type) { sent = QString("%1/%2/%3").arg(id).arg(cate).arg(type); };
+        hooks.account = []() { return QString("u-sticker-fixture"); };
+        QSettings().remove("stickers/recent/u-sticker-fixture");
+        {
+            StickerStore store(hooks);
+            store.setCacheFile(dir.filePath("info.json"));
+            store.applyPersonalForTesting(QJsonObject{{"sticker_cates", QJsonArray{5, 9}}, {"version", 3}});
+            store.applyCatalogForTesting(QJsonArray{QJsonObject{{"id", 5}, {"name", "Fixture Pack"}, {"iconUrl", "https://example.com/i.png"}}});
+            QCOMPARE(store.categories().size(), 2);
+            QCOMPARE(store.categories().first().toMap().value("name").toString(), QString("Fixture Pack"));
+            store.applyCategoryForTesting(5, QJsonArray{QJsonObject{{"id", 12}, {"cateId", 5}, {"totalFrames", 16},
+                {"stickerUrl", "https://example.com/t.png"}, {"stickerSpriteUrl", "https://example.com/t-sprite.png"}}});
+            store.selectCategory(5);
+            QCOMPARE(store.stickers().size(), 1);
+            QCOMPARE(store.info("12").value("frames").toInt(), 16);
+            store.send(store.stickers().first().toMap());
+            QCOMPARE(sent, QString("12/5/0"));
+            QCOMPARE(store.categories().first().toMap().value("id").toInt(), int(StickerStore::kRecentId));
+            store.selectCategory(StickerStore::kRecentId);
+            QCOMPARE(store.stickers().size(), 1);
+        }
+        StickerStore again(hooks);
+        again.setCacheFile(dir.filePath("info.json"));
+        QCOMPARE(again.info("12").value("spriteUrl").toString(), QString("https://example.com/t-sprite.png"));
+        QSettings().remove("stickers/recent/u-sticker-fixture");
+
+        ZaloClient client;
+        client.stickers()->remember(b);
+        const MessageItem m = client.toMessageItemForTesting(QJsonObject{{"msgId", "s-1"}, {"uidFrom", "u-a"}, {"idTo", "u-me"},
+            {"msgType", "chat.sticker"}, {"ts", "1700000000000"}, {"content", QJsonObject{{"id", 12}, {"catId", 5}}}}, false);
+        QCOMPARE(m.extra.value("sticker").toMap().value("frames").toInt(), 16);
+        QCOMPARE(m.mediaUrl, QString("https://example.com/t.png"));
+        {
+            QTemporaryDir dir2;
+            QVERIFY(dir2.isValid());
+            QSettings().remove("stickers/recent/u-sticker-catalog");
+            StickerStore::Hooks hooks2;
+            hooks2.session = []() -> ZaloSession* { return nullptr; };
+            hooks2.account = []() { return QString("u-sticker-catalog"); };
+            StickerStore catStore(hooks2);
+            catStore.setCacheFile(dir2.filePath("info2.json"));
+            catStore.applyPersonalForTesting(QJsonObject{{"sticker_cates", QJsonArray{5}}, {"version", 3}});
+            catStore.applyCatalogForTesting(QJsonArray{
+                QJsonObject{{"id", 5}, {"name", "Personal"}, {"iconUrl", "https://example.com/5.png"}},
+                QJsonObject{{"id", 42}, {"name", "Official Catalog"}, {"thumbImg", "http://example.com/42.png"}}});
+            const QVariantList cats = catStore.categories();
+            QCOMPARE(cats.size(), 2);
+            QCOMPARE(cats.at(1).toMap().value("id").toInt(), 42);
+            QCOMPARE(cats.at(1).toMap().value("iconUrl").toString(), QString("https://example.com/42.png"));
+            catStore.selectCategory(42);
+            QCOMPARE(catStore.currentCategoryName(), QString("Official Catalog"));
+        }
+    }
+
+    void testStickerPersonalBackfillToggleAndHello() {
+        bool updateOk = true;
+        TestSupport::LoopbackApi api([&updateOk](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/message/sticker/category/detail"))) {
+                return TestSupport::jsonEnvelope(0, QJsonObject{
+                    {"id", 9}, {"name", "Backfilled Pack"}, {"thumbImg", "http://example.com/9.png"}});
+            }
+            if (r.target.contains(QStringLiteral("/api/message/sticker/personalized/update"))) {
+                return updateOk ? TestSupport::jsonEnvelope(0, QJsonObject{{"version", 4}})
+                                : TestSupport::jsonEnvelope(1);
+            }
+            if (r.target.contains(QStringLiteral("/api/message/sticker/suggestion"))) {
+                return TestSupport::jsonEnvelope(0, QJsonObject{
+                    {"sugg_sticker", QJsonArray{QJsonObject{
+                        {"id", 77}, {"cateId", 5}, {"stickerUrl", "https://example.com/77.png"}}}}});
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        ZaloSession* session = client.apiClient()->session();
+        session->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings().remove("stickers/recent/u-sticker-backfill");
+        StickerStore::Hooks hooks;
+        hooks.session = [session]() -> ZaloSession* { return session; };
+        hooks.account = []() { return QStringLiteral("u-sticker-backfill"); };
+        StickerStore store(hooks);
+        store.setCacheFile(dir.filePath(QStringLiteral("info.json")));
+
+        store.applyCatalogForTesting(QJsonArray{
+            QJsonObject{{"id", 5}, {"name", "Catalog Pack"}, {"iconUrl", "https://example.com/5.png"}}});
+        store.applyPersonalForTesting(QJsonObject{{"sticker_cates", QJsonArray{5, 9}}, {"version", 3}});
+
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/message/sticker/category/detail")), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(store.categories().at(1).toMap().value("name").toString(),
+                                  QStringLiteral("Backfilled Pack"), 3000);
+        QCOMPARE(store.categories().at(1).toMap().value("iconUrl").toString(),
+                 QStringLiteral("https://example.com/9.png"));
+
+        QVERIFY(store.isPersonalCategory(9));
+        QVERIFY(!store.isPersonalCategory(42));
+        store.togglePersonalCategory(42);
+        QVERIFY(store.isPersonalCategory(42));
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/message/sticker/personalized/update")), 1, 3000);
+        QVERIFY(store.isPersonalCategory(42));
+
+        updateOk = false;
+        store.togglePersonalCategory(9);
+        QVERIFY(!store.isPersonalCategory(9));
+        QTRY_VERIFY_WITH_TIMEOUT(store.isPersonalCategory(9), 3000);
+
+        store.loadHelloStickers();
+        QTRY_COMPARE_WITH_TIMEOUT(store.helloStickers().size(), 1, 3000);
+        QCOMPARE(store.helloStickers().first().toMap().value("id").toString(), QStringLiteral("77"));
+
+        QSignalSpy catsSpy(&store, &StickerStore::categoriesChanged);
+        store.applyCategoryForTesting(9, QJsonArray{QJsonObject{
+            {"id", 901}, {"cateId", 9}, {"type", 1}, {"stickerUrl", "http://example.com/901.png"}}});
+        QCOMPARE(catsSpy.count(), 0);
+        QSettings().remove("stickers/recent/u-sticker-backfill");
+    }
+
+    void testBoardServiceHost() {
+        ZaloClient client;
+        ZaloSession& session = *client.apiClient()->session();
+        session.setLoginInfoForTesting(QJsonObject{{"zpw_service_map_v3", QJsonObject{
+            {"group_board", QJsonArray{"https://groupboard.example"}}}}});
+        QCOMPARE(session.serviceUrls("boards"), QStringList{"https://board-wpa.api.zalo.me"});
+        session.setLoginInfoForTesting(QJsonObject{{"zpw_service_map_v3", QJsonObject{
+            {"board", QJsonArray{"https://board.example"}}}}});
+        QCOMPARE(session.serviceUrls("boards"), QStringList{"https://board.example"});
+        session.setLoginInfoForTesting(QJsonObject{{"zpw_service_map_v3", QJsonObject{
+            {"boards", QJsonArray{"https://boards.example"}}, {"board", QJsonArray{"https://board.example"}}}}});
+        QCOMPARE(session.serviceUrls("boards"), QStringList{"https://boards.example"});
+
+        session.setLoginInfoForTesting(QJsonObject{{"zpw_service_map_v3", QJsonObject{
+            {"group", QJsonArray{"https://group-fallback.example"}}}}});
+        QCOMPARE(session.serviceUrls("group_poll"), QStringList{"https://group-fallback.example"});
+        session.setLoginInfoForTesting(QJsonObject{{"zpw_service_map_v3", QJsonObject{
+            {"group", QJsonArray{"https://group-fallback.example"}},
+            {"group_poll", QJsonArray{"https://grouppoll.example"}}}}});
+        QCOMPARE(session.serviceUrls("group_poll"), QStringList{"https://grouppoll.example"});
+
+        Zalos::Core::Call::CallBridge bridge(nullptr);
+        QVERIFY(bridge.devices()->micAutoGain());
+        bridge.injectUiLineForTesting(QByteArray(R"({"type":"state","phase":"connected","micVolume":65,"micAutoGain":false})"));
+        QCOMPARE(bridge.devices()->micVolume(), 65);
+        QVERIFY(!bridge.devices()->micAutoGain());
+        bridge.devices()->setMicAutoGain(true);
+        QVERIFY(bridge.devices()->micAutoGain());
+        bridge.devices()->setMicVolume(45);
+        QCOMPARE(bridge.devices()->micVolume(), 45);
+        QVERIFY(!bridge.devices()->micAutoGain());
+    }
+
+    void testPinMediaCandidatesPreferLiveMessageUrls() {
+        const QVariantMap photo{{"msgType", 32}, {"thumb", "https://pin.invalid/stale-thumb.jpg"},
+                                {"href", "https://pin.invalid/stale-href.jpg"}};
+        const QJsonObject raw{{"content", QJsonObject{{"thumb", "https://msg.invalid/thumb.jpg"},
+                                                     {"href", "https://msg.invalid/full.jpg"},
+                                                     {"params", QString::fromUtf8(QJsonDocument(QJsonObject{{"hd", "https://msg.invalid/hd.jpg"}}).toJson(QJsonDocument::Compact))}}}};
+        QCOMPARE(PinBoard::mediaCandidates(photo, raw, false),
+                 QStringList({"https://msg.invalid/thumb.jpg", "https://pin.invalid/stale-thumb.jpg",
+                              "https://msg.invalid/full.jpg", "https://msg.invalid/hd.jpg", "https://pin.invalid/stale-href.jpg"}));
+        QCOMPARE(PinBoard::mediaCandidates(photo, raw, true).first(), QString("https://msg.invalid/full.jpg"));
+        QCOMPARE(PinBoard::mediaCandidates(photo, {}, false),
+                 QStringList({"https://pin.invalid/stale-thumb.jpg", "https://pin.invalid/stale-href.jpg"}));
+        const QVariantMap file{{"msgType", 46}, {"thumb", ""}, {"href", "https://pin.invalid/archive.zip"}};
+        QVERIFY(PinBoard::mediaCandidates(file, QJsonObject{{"content", QJsonObject{{"href", "https://msg.invalid/archive.zip"}}}}, true).isEmpty());
+        QVERIFY(PinBoard::mediaCandidates(QVariantMap{{"msgType", 1}, {"thumb", "not a url"}}, {}, false).isEmpty());
+    }
+
+    void testPinBoard() {
+        const QString topicJson = QString::fromUtf8(QJsonDocument(QJsonObject{{"id", 501}, {"type", 2},
+            {"params", QString::fromUtf8(QJsonDocument(QJsonObject{{"global_msg_id", "9001"}, {"client_msg_id", "1700"},
+                {"senderUid", "u-a"}, {"senderName", "Fixture A"}, {"title", "Fixture pinned text"}, {"msg_type", 1}}).toJson(QJsonDocument::Compact))}}).toJson(QJsonDocument::Compact));
+        qint64 version = 0;
+        int limit = 0;
+        QVariantList friendPins = PinBoard::parseList(QJsonObject{{"data", QJsonArray{topicJson}}, {"version", 7}}, false, &version, &limit);
+        QCOMPARE(friendPins.size(), 1);
+        QCOMPARE(version, 7);
+        const QVariantMap t = friendPins.first().toMap();
+        QCOMPARE(t.value("id").toString(), QString("501"));
+        QCOMPARE(t.value("msgId").toString(), QString("9001"));
+        QCOMPARE(t.value("title").toString(), QString("Fixture pinned text"));
+        QCOMPARE(t.value("senderName").toString(), QString("Fixture A"));
+        const QVariantList groupPins = PinBoard::parseList(QJsonObject{{"items", QJsonArray{QJsonDocument::fromJson(topicJson.toUtf8()).object()}},
+                                                                      {"boardVersion", 12}, {"pinLimit", 3}}, true, &version, &limit);
+        QCOMPARE(groupPins.size(), 1);
+        QCOMPARE(version, 12);
+        QCOMPARE(limit, 3);
+
+        const QJsonObject photo{{"msgId", "9002"}, {"cliMsgId", "1701"}, {"uidFrom", "0"}, {"msgType", "chat.photo"},
+                                {"content", QJsonObject{{"thumb", "https://example.com/t.jpg"}, {"title", "cap"}}}};
+        const QJsonObject topic = PinBoard::topicForMessage(photo, "u-me", "Me");
+        QCOMPARE(topic.value("type").toInt(), int(PinBoard::kMessageTopic));
+        const QJsonObject params = topic.value("params").toObject();
+        QCOMPARE(params.value("senderUid").toString(), QString("u-me"));
+        QCOMPARE(params.value("global_msg_id").toString(), QString("9002"));
+        QCOMPARE(params.value("msg_type").toInt(), 32);
+        QCOMPARE(params.value("thumb").toString(), QString("https://example.com/t.jpg"));
+        QCOMPARE(PinBoard::topicForMessage(QJsonObject{{"msgId", "1"}, {"uidFrom", "u-b"}, {"msgType", "webchat"}, {"content", "hello"}},
+                                           "u-me", "B").value("params").toObject().value("title").toString(), QString("hello"));
+
+        ZaloClient client;
+        QSignalSpy noticeSpy(&client, &ZaloClient::notice);
+        client.selectConversation("u-a", "Fixture A", "");
+        client.pins()->applyListForTesting("u-a", QJsonObject{{"data", QJsonArray{topicJson}}, {"version", 7}}, false);
+        QCOMPARE(client.pins()->pins().size(), 1);
+        QVERIFY(client.pins()->isPinned("9001"));
+        QCOMPARE(client.pins()->pins().value(0).toMap().value("title").toString(), QString("Fixture pinned text"));
+        QCOMPARE(client.pins()->versionForTesting("u-a"), 7);
+        const QString longText = QString("Fixture line\n").repeated(200);
+        client.pins()->applyListForTesting("u-a", QJsonObject{{"version", 8}, {"data", QJsonArray{
+            QJsonObject{{"id", 502}, {"type", 2}, {"params", QJsonObject{{"global_msg_id", "9100"}, {"title", longText},
+                {"senderName", "Fixture A"}, {"msg_type", 1}}}},
+            QJsonObject{{"id", 503}, {"type", 2}, {"params", QJsonObject{{"global_msg_id", "9101"}, {"title", "cap"},
+                {"thumb", "https://example.com/t2.jpg"}, {"msg_type", 32}}}}}}}, false);
+        const QVariantMap detail = client.pins()->detail("502");
+        QCOMPARE(detail.value("text").toString(), longText);
+        QCOMPARE(detail.value("local").toBool(), false);
+        QCOMPARE(client.pins()->detail("503").value("image").toString(), QString("https://example.com/t2.jpg"));
+        QVERIFY(client.pins()->detail("nope").isEmpty());
+        QSignalSpy brokenSpy(&client, &ZaloClient::brokenMediaChanged);
+        const int rev = client.brokenMediaRevision();
+        QVERIFY(!client.isMediaBroken("https://example.com/t2.jpg"));
+        client.markMediaBroken("https://example.com/t2.jpg");
+        client.markMediaBroken("https://example.com/t2.jpg");
+        QVERIFY(client.isMediaBroken("https://example.com/t2.jpg"));
+        QCOMPARE(brokenSpy.count(), 1);
+        QVERIFY(client.brokenMediaRevision() > rev);
+        QVERIFY(!client.isMediaBroken(""));
+        client.retryMedia("https://example.com/t2.jpg");
+        QVERIFY(!client.isMediaBroken("https://example.com/t2.jpg"));
+        QCOMPARE(brokenSpy.count(), 2);
+        client.pins()->applyListForTesting("u-a", QJsonObject{{"data", QJsonArray{topicJson}}, {"version", 7}}, false);
+        client.pins()->pinMessage("9001");
+        QVERIFY(noticeSpy.count() >= 1);
+        QVERIFY(client.pins()->handleControl("unpin_topic", QJsonObject{{"conversationId", "u-a"}}));
+        QVERIFY(!client.pins()->handleControl("join", QJsonObject{}));
+        client.selectConversation("u-b", "Fixture B", "");
+        QVERIFY(client.pins()->pins().isEmpty());
+    }
+
+    void testUnpinRetriesOnceAfterStaleBoardVersion() {
+        QStringList log;
+        int unpinCalls = 0;
+        TestSupport::LoopbackApi api([&log, &unpinCalls](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friendboard/list"))) {
+                log.append(QStringLiteral("list"));
+                return TestSupport::jsonEnvelope(0, pinFixtureBoard(QJsonArray{pinFixtureTopic()}, 8));
+            }
+            if (r.target.contains(QStringLiteral("/api/friendboard/multi_unpin"))) {
+                log.append(QStringLiteral("unpin"));
+                ++unpinCalls;
+                return unpinCalls == 1 ? TestSupport::jsonEnvelope(183) : TestSupport::jsonEnvelope(0, QJsonObject{});
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QStringList notices;
+        PinBoard board(pinFixtureHooks(client.apiClient()->session(), &notices));
+        board.setCurrent(QStringLiteral("u-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(board.loaded(), 5000);
+        log.clear();
+
+        board.unpin(QStringLiteral("501"));
+        QTRY_COMPARE_WITH_TIMEOUT(unpinCalls, 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(int(notices.size()), 1, 5000);
+        QCOMPARE(notices.first(), QStringLiteral("Đã bỏ ghim"));
+        QCOMPARE(log.mid(0, 3), QStringList({QStringLiteral("unpin"), QStringLiteral("list"), QStringLiteral("unpin")}));
+    }
+
+    void testUnpinGivesUpAfterOneRetry() {
+        int unpinCalls = 0;
+        TestSupport::LoopbackApi api([&unpinCalls](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friendboard/list"))) {
+                return TestSupport::jsonEnvelope(0, pinFixtureBoard(QJsonArray{pinFixtureTopic()}, 8));
+            }
+            if (r.target.contains(QStringLiteral("/api/friendboard/multi_unpin"))) {
+                ++unpinCalls;
+                return TestSupport::jsonEnvelope(183);
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QStringList notices;
+        PinBoard board(pinFixtureHooks(client.apiClient()->session(), &notices));
+        board.setCurrent(QStringLiteral("u-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(board.loaded(), 5000);
+
+        board.unpin(QStringLiteral("501"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(notices.size()), 1, 5000);
+        QTest::qWait(300);
+        QCOMPARE(unpinCalls, 2);
+        QVERIFY(notices.first().startsWith(QStringLiteral("Không bỏ ghim được")));
+    }
+
+    void testUnpinOfTopicMissingOnServerClearsLocally() {
+        int lists = 0;
+        int unpinCalls = 0;
+        TestSupport::LoopbackApi api([&lists, &unpinCalls](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friendboard/list"))) {
+                ++lists;
+                const QJsonArray topics = lists == 1 ? QJsonArray{pinFixtureTopic()} : QJsonArray{};
+                return TestSupport::jsonEnvelope(0, pinFixtureBoard(topics, 8 + lists));
+            }
+            if (r.target.contains(QStringLiteral("/api/friendboard/multi_unpin"))) {
+                ++unpinCalls;
+                return TestSupport::jsonEnvelope(183);
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QStringList notices;
+        PinBoard board(pinFixtureHooks(client.apiClient()->session(), &notices));
+        board.setCurrent(QStringLiteral("u-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(board.loaded(), 5000);
+        QVERIFY(board.isPinned(QStringLiteral("9001")));
+
+        board.unpin(QStringLiteral("501"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(notices.size()), 1, 5000);
+        QCOMPARE(notices.first(), QStringLiteral("Đã bỏ ghim"));
+        QTest::qWait(300);
+        QCOMPARE(unpinCalls, 1);
+        QVERIFY(board.pins().isEmpty());
+        QVERIFY(!board.isPinned(QStringLiteral("9001")));
+    }
+
+    void testPinRetriesOnceAfterStaleBoardVersion() {
+        QStringList log;
+        int createCalls = 0;
+        TestSupport::LoopbackApi api([&log, &createCalls](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friendboard/list"))) {
+                log.append(QStringLiteral("list"));
+                return TestSupport::jsonEnvelope(0, pinFixtureBoard(QJsonArray{}, 9));
+            }
+            if (r.target.contains(QStringLiteral("/api/friendboard/create"))) {
+                log.append(QStringLiteral("create"));
+                ++createCalls;
+                return createCalls == 1 ? TestSupport::jsonEnvelope(183) : TestSupport::jsonEnvelope(0, QJsonObject{});
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QStringList notices;
+        PinBoard board(pinFixtureHooks(client.apiClient()->session(), &notices));
+        board.setCurrent(QStringLiteral("u-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(board.loaded(), 5000);
+        log.clear();
+
+        board.pinMessage(QStringLiteral("9002"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(notices.size()), 1, 5000);
+        QCOMPARE(notices.first(), QStringLiteral("Đã ghim tin nhắn"));
+        QCOMPARE(createCalls, 2);
+        QCOMPARE(log.mid(0, 3), QStringList({QStringLiteral("create"), QStringLiteral("list"), QStringLiteral("create")}));
+    }
+
+    void testPinGivesUpAfterOneRetry() {
+        int createCalls = 0;
+        TestSupport::LoopbackApi api([&createCalls](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friendboard/list"))) {
+                return TestSupport::jsonEnvelope(0, pinFixtureBoard(QJsonArray{}, 9));
+            }
+            if (r.target.contains(QStringLiteral("/api/friendboard/create"))) {
+                ++createCalls;
+                return TestSupport::jsonEnvelope(183);
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QStringList notices;
+        PinBoard board(pinFixtureHooks(client.apiClient()->session(), &notices));
+        board.setCurrent(QStringLiteral("u-a"));
+        QTRY_VERIFY_WITH_TIMEOUT(board.loaded(), 5000);
+
+        board.pinMessage(QStringLiteral("9002"));
+        QTRY_COMPARE_WITH_TIMEOUT(int(notices.size()), 1, 5000);
+        QTest::qWait(300);
+        QCOMPARE(createCalls, 2);
+        QVERIFY(notices.first().startsWith(QStringLiteral("Không ghim được tin nhắn")));
+    }
+
+    void testFullProfileSuite() {
+        ZaloClient client;
+
+        QCOMPARE(client.ui()->showUserProfileModal(), false);
+        client.viewProfile(client.myUid());
+        QCOMPARE(client.ui()->showUserProfileModal(), true);
+        QCOMPARE(client.profile()->isSelf(), true);
+
+        const QString displayNameBeforeEdit = client.profile()->displayName();
+        const QString userNameBeforeEdit = client.currentUserName();
+        const int genderBeforeEdit = client.profile()->gender();
+        const QString dobBeforeEdit = client.profile()->dob();
+        const QString bioBeforeEdit = client.profile()->bio();
+        client.profile()->updateMyProfile("Nguyễn Văn Test", 1, "01/01/1995", "Yêu công nghệ, thích lập trình");
+        QCOMPARE(client.profile()->displayName(), displayNameBeforeEdit);
+        QCOMPARE(client.currentUserName(), userNameBeforeEdit);
+        QCOMPARE(client.profile()->gender(), genderBeforeEdit);
+        QCOMPARE(client.profile()->dob(), dobBeforeEdit);
+        QCOMPARE(client.profile()->bio(), bioBeforeEdit);
+
+        client.viewProfile("user-xyz");
+        QCOMPARE(client.ui()->showUserProfileModal(), true);
+        QCOMPARE(client.profile()->isSelf(), false);
+        QCOMPARE(client.profile()->userId(), QString("user-xyz"));
+
+        QCOMPARE(client.profile()->isBlocked(), false);
+        QSignalSpy blockSpy(&client, &ZaloClient::notice);
+        const QString notSignedIn = client.friendlyErrorForTesting(QStringLiteral("not_logged_in"), 0);
+        client.blockList()->block("user-xyz");
+        QCOMPARE(client.profile()->isBlocked(), false);
+        QCOMPARE(blockSpy.count(), 1);
+        QVERIFY(blockSpy.at(0).at(0).toString().endsWith(notSignedIn));
+        client.blockList()->unblock("user-xyz");
+        QCOMPARE(client.profile()->isBlocked(), false);
+        QCOMPARE(blockSpy.count(), 2);
+        QVERIFY(blockSpy.at(1).at(0).toString().endsWith(notSignedIn));
+        QVERIFY(blockSpy.at(0).at(0).toString() != blockSpy.at(1).at(0).toString());
+
+        client.removeFriend("user-xyz");
+        QCOMPARE(client.profile()->isFriend(), false);
+
+        client.ui()->setShowUserProfileModal(false);
+        QCOMPARE(client.ui()->showUserProfileModal(), false);
+    }
+
+    void testSeenNamesTextListsRecentNamesFirst() {
+        ZaloClient client;
+        client.setAppLanguage("en");
+        client.setUserForTesting("u-seen-a", "Alpha", QString());
+        client.setUserForTesting("u-seen-b", "Bravo", QString());
+        client.setUserForTesting("u-seen-c", "Charlie", QString());
+        client.setUserForTesting("u-seen-d", "Delta", QString());
+        client.applyAliasesForTesting({{"u-seen-b", "Bee"}});
+
+        QCOMPARE(client.seenNamesText({}), QString());
+        QCOMPARE(client.seenNamesText({"u-seen-a"}), QString("Alpha"));
+        QCOMPARE(client.seenNamesText({"u-seen-a", "u-seen-b"}), QString("Bee, Alpha"));
+        QCOMPARE(client.seenNamesText({"u-seen-a", "u-seen-b", "u-seen-b", ""}), QString("Bee, Alpha"));
+        QCOMPARE(client.seenNamesText({"u-seen-a", "u-seen-b", "u-seen-c", "u-seen-d"}),
+                 QString("Delta, Charlie, Bee and 1 other"));
+        QCOMPARE(client.seenNamesText({"u-seen-x", "u-seen-a", "u-seen-b", "u-seen-c", "u-seen-d"}),
+                 QString("Delta, Charlie, Bee and 2 others"));
+        QCOMPARE(client.seenNamesText({"u-seen-x", "u-seen-a"}), QString("Alpha and 1 other"));
+        QCOMPARE(client.seenNamesText({"u-seen-x", "u-seen-y"}), QString("2 people"));
+
+        client.setAppLanguage("vi");
+        QCOMPARE(client.seenNamesText({"u-seen-x", "u-seen-a", "u-seen-b", "u-seen-c", "u-seen-d"}),
+                 QString::fromUtf8("Delta, Charlie, Bee và 2 người khác"));
+    }
+
+    void testNumericJsonIdsKeepAllDigits() {
+        const QJsonObject parsed = QJsonDocument::fromJson(
+            R"({"big":1234567890123456789,"round":2000000000000000000,"mid":100000000,"neg":-42,"small":7,"text":"8000000000000000001"})")
+                                       .object();
+        QCOMPARE(idOf(parsed.value("big")), QString("1234567890123456789"));
+        QCOMPARE(idOf(parsed.value("round")), QString("2000000000000000000"));
+        QCOMPARE(idOf(parsed.value("mid")), QString("100000000"));
+        QCOMPARE(idOf(parsed.value("neg")), QString("-42"));
+        QCOMPARE(idOf(parsed.value("small")), QString("7"));
+        QCOMPARE(idOf(parsed.value("text")), QString("8000000000000000001"));
+        QCOMPARE(idOf(QJsonValue(1e8)), QString("100000000"));
+        QCOMPARE(idOf(QJsonValue(2e18)), QString("2000000000000000000"));
+        QCOMPARE(idOf(QJsonValue(qint64(1234567890123456789))), QString("1234567890123456789"));
+        QCOMPARE(idOf(QJsonValue()), QString());
+        for (const char* key : {"big", "round", "mid", "neg", "small", "text"}) {
+            QCOMPARE(jsonIdText(parsed.value(QLatin1String(key))), idOf(parsed.value(QLatin1String(key))));
+        }
+    }
+
+    void phoneAndOwnProfileNormalisation_data() {
+        QTest::addColumn<QString>("raw");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("country code to leading zero") << QStringLiteral("84912345678") << QStringLiteral("0912345678");
+        QTest::newRow("plus form with spaces") << QStringLiteral("+84 912 345 678") << QStringLiteral("0912345678");
+        QTest::newRow("local form untouched") << QStringLiteral("0912345678") << QStringLiteral("0912345678");
+        QTest::newRow("double-zero after code untouched") << QStringLiteral("840912345678") << QStringLiteral("840912345678");
+        QTest::newRow("short number untouched") << QStringLiteral("8412345") << QStringLiteral("8412345");
+    }
+
+    void phoneAndOwnProfileNormalisation() {
+        using namespace Zalos::Core::Network::Detail;
+        QFETCH(QString, raw);
+        QFETCH(QString, expected);
+        QCOMPARE(normalizeDisplayPhone(raw), expected);
+    }
+
+    void ownProfileIsFoundUnderWrappers() {
+        using namespace Zalos::Core::Network::Detail;
+        const QString name = QStringLiteral("Fixture New");
+        const QJsonObject inner{{"displayName", name}};
+        QCOMPARE(pickOwnProfileObject(QJsonObject{{"profile", inner}}).value("displayName").toString(), name);
+        QCOMPARE(pickOwnProfileObject(QJsonObject{{"info", inner}}).value("displayName").toString(), name);
+        QCOMPARE(pickOwnProfileObject(QJsonObject{{"user", inner}}).value("displayName").toString(), name);
+        QCOMPARE(pickOwnProfileObject(QJsonObject{{"displayName", name}}).value("displayName").toString(), name);
+        QVERIFY(pickOwnProfileObject(QJsonValue(QJsonObject{})).isEmpty());
+    }
+
+    void testPresenceAndStatusFormatting() {
+        ZaloClient client;
+        client.setAppLanguage("vi");
+
+        client.selectConversation("u-peer-test", "Peer Test", "");
+        QCOMPARE(client.currentConversationIsOnline(), false);
+        QCOMPARE(client.currentConversationStatus(), QString("Truy cập gần đây"));
+
+        auto* session = client.apiClient()->session();
+        emit session->typingReceived(QStringLiteral("u-peer-test"), QStringLiteral("u-peer-test"), false);
+        QCOMPARE(client.currentConversationStatus(), QString("Đang soạn tin..."));
+
+        client.selectConversation("grp-test-99", "Nhóm Test", "");
+        QCOMPARE(client.currentConversationIsOnline(), false);
+        QVERIFY(client.currentConversationStatus() != "Đang hoạt động");
+
+        QCOMPARE(client.isRestoringSession(), false);
+
+        ThemeManager theme;
+        theme.setThemeMode(0);
+        QCOMPARE(theme.isDarkMode(), false);
+        QCOMPARE(QGuiApplication::palette().color(QPalette::Window), QColor("#F8F9FB"));
+        QCOMPARE(QGuiApplication::palette().color(QPalette::Base), QColor("#E1E6EC"));
+        QCOMPARE(QGuiApplication::palette().color(QPalette::WindowText), QColor("#081B3A"));
+
+        theme.setThemeMode(1);
+        QCOMPARE(theme.isDarkMode(), true);
+        QCOMPARE(QGuiApplication::palette().color(QPalette::Window), QColor("#1F252C"));
+        QCOMPARE(QGuiApplication::palette().color(QPalette::Base), QColor("#0E1115"));
+        QCOMPARE(QGuiApplication::palette().color(QPalette::WindowText), QColor("#DFE2E7"));
+    }
+
+    void testProfileWritesWaitForServer() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(1); });
+        auto isSuccessNotice = [](const QVariantList& args) {
+            const QString text = args.first().toString();
+            return text.contains(QStringLiteral("Profile updated successfully"))
+                || text.contains(QString::fromUtf8("Đã cập nhật thông tin cá nhân"));
+        };
+        ZaloClient client;
+        QSignalSpy notices(&client, &ZaloClient::notice);
+        const QString nameBefore = client.currentUserName();
+
+        client.profile()->updateMyProfile(QStringLiteral("Fixture Offline"), 0, QString(), QString());
+        QCOMPARE(notices.count(), 1);
+        QVERIFY(!isSuccessNotice(notices.first()));
+        QCOMPARE(client.currentUserName(), nameBefore);
+        QCOMPARE(api.total(), 0);
+
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        notices.clear();
+        client.profile()->updateMyProfile(QStringLiteral("Fixture Failing"), 0, QString(), QStringLiteral("bio fixture"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 2, 5000);
+        QCOMPARE(client.currentUserName(), nameBefore);
+        for (const QList<QVariant>& args : notices) QVERIFY(!isSuccessNotice(args));
+
+        api.setResponder([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(0, QJsonObject{}); });
+        notices.clear();
+        client.profile()->updateMyProfile(QStringLiteral("Fixture Online"), 0, QString(), QStringLiteral("bio fixture"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 5000);
+        QCOMPARE(client.currentUserName(), QStringLiteral("Fixture Online"));
+        QVERIFY(isSuccessNotice(notices.first()));
+    }
+
+    void testShownProfileLoadsAndForgetsOnLogout() {
+        const QString peer = QStringLiteral("u-peer");
+        const auto details = [](const QString& uid) {
+            return TestSupport::jsonEnvelope(0, QJsonObject{{"changed_profiles", QJsonObject{{uid + "_0", QJsonObject{
+                {"displayName", QStringLiteral("Fixture Peer")}, {"status", QStringLiteral("bio fixture")},
+                {"gender", 1}, {"sdob", QStringLiteral("02/03/1994")}, {"phoneNumber", ""}}}}}});
+        };
+        QByteArray detailsReply = details(peer);
+        TestSupport::LoopbackApi api([&](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/social/friend/getprofiles/v2"))) return detailsReply;
+            if (r.target.contains(QStringLiteral("/api/friend/reqstatus")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"is_friend", 0}, {"is_requesting", 1}});
+            if (r.target.contains(QStringLiteral("/api/friend/group/related")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"groupRelateds", QJsonObject{{peer, QJsonArray{"g-shared"}}}}});
+            if (r.target.contains(QStringLiteral("/api/social/avatar-list")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"photos", QJsonArray{QJsonObject{{"photoId", "p-1"}}}}});
+            if (r.target.contains(QStringLiteral("/api/friend/feed/block"))) return TestSupport::jsonEnvelope(0);
+            if (r.target.contains(QStringLiteral("/api/social/profile/avatar")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"full_avatar", "https://example.com/fixture-peer.jpg"}});
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        UserProfile* profile = client.profile();
+
+        client.viewProfile(peer);
+        QVERIFY(client.ui()->showUserProfileModal());
+        QVERIFY(profile->loading());
+        QTRY_VERIFY_WITH_TIMEOUT(!profile->loading(), 5000);
+        QCOMPARE(profile->displayName(), QStringLiteral("Fixture Peer"));
+        QCOMPARE(profile->bio(), QStringLiteral("bio fixture"));
+        QCOMPARE(profile->dob(), QStringLiteral("02/03/1994"));
+        QTRY_COMPARE_WITH_TIMEOUT(profile->friendRequestState(), 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(int(profile->relatedGroups().size()), 1, 5000);
+        QCOMPARE(client.displayNameOf(peer), QStringLiteral("Fixture Peer"));
+
+        profile->setFeedBlocked(true);
+        QTRY_VERIFY_WITH_TIMEOUT(profile->feedBlocked(), 5000);
+        profile->loadMyAvatarHistory();
+        QTRY_COMPARE_WITH_TIMEOUT(int(profile->myAvatarHistory().size()), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/profile/avatar")), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(profile->fullAvatar(), QStringLiteral("https://example.com/fixture-peer.jpg"), 5000);
+
+        client.viewProfile(QStringLiteral("u-me"));
+        QVERIFY(profile->isSelf());
+        QCOMPARE(profile->fullAvatar(), QString());
+
+        detailsReply = QByteArray();
+        client.viewProfile(peer);
+        QTRY_COMPARE_WITH_TIMEOUT(api.held(), 1, 5000);
+        QSignalSpy changed(profile, &UserProfile::changed);
+        QSignalSpy historyChanged(profile, &UserProfile::myAvatarHistoryChanged);
+        client.logout();
+        QVERIFY(changed.count() >= 1);
+        QCOMPARE(historyChanged.count(), 1);
+        QVERIFY(!client.ui()->showUserProfileModal());
+        const auto isEmpty = [profile]() {
+            return profile->userId().isEmpty() && profile->displayName().isEmpty() && profile->bio().isEmpty()
+                && !profile->loading() && !profile->feedBlocked() && profile->friendRequestState() == 0
+                && profile->relatedGroups().isEmpty() && profile->myAvatarHistory().isEmpty();
+        };
+        QVERIFY(isEmpty());
+
+        client.setLoggedInForTesting(true);
+        const int settled = changed.count();
+        api.answerHeld(details(peer));
+        QTest::qWait(200);
+        QCOMPARE(changed.count(), settled);
+        QVERIFY(isEmpty());
+    }
+
+    void testAddMembersSkipsCurrentMembers() {
+        ZaloClient client;
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.setUserForTesting(QStringLiteral("u-in"), QStringLiteral("Fixture Inside"), QString());
+        client.setUserForTesting(QStringLiteral("u-out"), QStringLiteral("Fixture Outside"), QString());
+        client.setFriendsForTesting({QStringLiteral("u-in"), QStringLiteral("u-out")});
+        client.applyGroupInfoForTesting(QJsonObject{{"g-add-1", QJsonObject{{"name", "Fixture Group"},
+                                                                            {"memVerList", QJsonArray{"u-me_0", "u-in_0"}}}}});
+        auto ids = [](const QVariantList& rows) {
+            QStringList out;
+            for (const QVariant& v : rows) out << v.toMap().value("id").toString();
+            return out;
+        };
+        QCOMPARE(ids(client.friendsForCard()), QStringList({"u-in", "u-out"}));
+        QCOMPARE(ids(client.friendsForCard(QString(), QStringLiteral("g-add-1"))), QStringList({"u-out"}));
+        QCOMPARE(ids(client.friendsForCard(QStringLiteral("inside"), QStringLiteral("g-add-1"))), QStringList());
+        QSignalSpy finished(client.groupAdmin(), &Zalos::Core::Network::GroupAdmin::groupMembersAddFinished);
+        client.groupAdmin()->addMembersToGroup(QStringLiteral("g-add-1"), {QStringLiteral("u-out")});
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().at(0).toBool(), false);
+    }
+
+    void testFriendAndGroupWritesWaitForServer() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(1); });
+        ZaloClient client;
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        QSignalSpy notices(&client, &ZaloClient::notice);
+        auto friendIds = [&client]() {
+            QStringList ids;
+            for (const QVariant& v : client.friendsForCard()) ids << v.toMap().value("id").toString();
+            return ids;
+        };
+        client.setUserForTesting(QStringLiteral("u-rm-1"), QStringLiteral("Fixture Remove"), QString());
+        client.setFriendsForTesting({QStringLiteral("u-rm-1")});
+        ConversationItem group;
+        group.id = QStringLiteral("g-cn-1");
+        group.name = QStringLiteral("Fixture Old Name");
+        group.isGroup = true;
+        client.conversationModel()->setConversations({group});
+
+        client.removeFriend(QStringLiteral("u-rm-1"));
+        QCOMPARE(notices.count(), 1);
+        QVERIFY(friendIds().contains(QStringLiteral("u-rm-1")));
+        client.groupAdmin()->changeGroupName(QStringLiteral("g-cn-1"), QStringLiteral("Fixture New Name"));
+        QCOMPARE(notices.count(), 2);
+        QCOMPARE(client.conversationModel()->conversation(QStringLiteral("g-cn-1")).name, QStringLiteral("Fixture Old Name"));
+        QCOMPARE(api.total(), 0);
+
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.removeFriend(QStringLiteral("u-rm-1"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 3, 5000);
+        QVERIFY(friendIds().contains(QStringLiteral("u-rm-1")));
+        client.groupAdmin()->changeGroupName(QStringLiteral("g-cn-1"), QStringLiteral("Fixture New Name"));
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 4, 5000);
+        QCOMPARE(client.conversationModel()->conversation(QStringLiteral("g-cn-1")).name, QStringLiteral("Fixture Old Name"));
+
+        api.setResponder([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(0, QJsonObject{}); });
+        client.removeFriend(QStringLiteral("u-rm-1"));
+        QTRY_VERIFY_WITH_TIMEOUT(!friendIds().contains(QStringLiteral("u-rm-1")), 5000);
+        client.groupAdmin()->changeGroupName(QStringLiteral("g-cn-1"), QStringLiteral("Fixture New Name"));
+        QTRY_COMPARE_WITH_TIMEOUT(client.conversationModel()->conversation(QStringLiteral("g-cn-1")).name,
+                                  QStringLiteral("Fixture New Name"), 5000);
+    }
+
+    void testRemoveMemberUsesKickoutEndpoint() {
+        bool kickOk = false;
+        TestSupport::LoopbackApi api([&kickOk](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/group/kickout"))) return TestSupport::jsonEnvelope(1);
+            if (!kickOk) return TestSupport::jsonEnvelope(1);
+            return TestSupport::jsonEnvelope(0, QJsonObject{});
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QSignalSpy notices(&client, &ZaloClient::notice);
+
+        client.groupAdmin()->removeMemberFromGroup(QStringLiteral("g-kick-1"), QStringLiteral("u-peer"));
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/group/kickout")), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 1, 3000);
+
+        kickOk = true;
+        client.groupAdmin()->removeMemberFromGroup(QStringLiteral("g-kick-1"), QStringLiteral("u-peer"));
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/group/kickout")), 2, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(notices.count(), 2, 3000);
+    }
+
+    void testGroupAdminDropsPendingActionsOnLogout() {
+        using Zalos::Core::Network::GroupAdmin;
+        const QByteArray created = TestSupport::jsonEnvelope(0, QJsonObject{{"groupId", "g-ga-new"}});
+        TestSupport::LoopbackApi api([&created](const TestSupport::LoopbackApi::Request& r) {
+            return r.target.contains(QStringLiteral("/api/group/create/v2")) ? created : TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        GroupAdmin* admin = client.groupAdmin();
+        QSignalSpy createFinished(admin, &GroupAdmin::groupCreateFinished);
+        QSignalSpy addFinished(admin, &GroupAdmin::groupMembersAddFinished);
+        QSignalSpy groupCreated(admin, &GroupAdmin::groupCreated);
+        QSignalSpy groupRenamed(admin, &GroupAdmin::groupRenamed);
+        QSignalSpy groupLeft(admin, &GroupAdmin::groupLeft);
+
+        const QStringList members{QStringLiteral("u-a"), QStringLiteral("u-b")};
+        admin->createGroup(QStringLiteral("Fixture Created"), members);
+        QTRY_COMPARE(groupCreated.count(), 1);
+        QCOMPARE(createFinished.count(), 1);
+        QVERIFY(createFinished.first().at(0).toBool());
+        QCOMPARE(client.currentConversationId(), QStringLiteral("g-ga-new"));
+
+        const QString groupId = QStringLiteral("g-ga-old");
+        client.applyGroupInfoForTesting(QJsonObject{{groupId, QJsonObject{{"name", "Fixture Before"}, {"creatorId", "u-me"},
+                                                                         {"memVerList", QJsonArray{"u-me_0", "u-a_0"}},
+                                                                         {"setting", QJsonObject{{"lockSendMsg", 1}}}}}});
+        QVERIFY(!admin->settingsOf(groupId).isEmpty());
+        api.setResponder([](const TestSupport::LoopbackApi::Request& r) {
+            for (const char* path : {"/api/group/create/v2", "/api/group/invite/v2", "/api/group/updateinfo", "/api/group/leave"}) {
+                if (r.target.contains(QLatin1String(path))) return QByteArray();
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+        admin->createGroup(QStringLiteral("Fixture Late"), members);
+        admin->addMembersToGroup(groupId, members);
+        admin->changeGroupName(groupId, QStringLiteral("Fixture After"));
+        admin->leaveGroup(groupId, false, true);
+        QTRY_COMPARE(api.held(), 4);
+        QCOMPARE(createFinished.count(), 1);
+        QCOMPARE(addFinished.count(), 0);
+
+        client.logout();
+        QVERIFY(admin->settingsOf(groupId).isEmpty());
+        QCOMPARE(createFinished.count(), 2);
+        QVERIFY(!createFinished.last().at(0).toBool());
+        QCOMPARE(addFinished.count(), 1);
+        QVERIFY(!addFinished.last().at(0).toBool());
+
+        QSignalSpy notices(&client, &ZaloClient::notice);
+        api.answerHeld(created);
+        QTest::qWait(200);
+        QCOMPARE(createFinished.count(), 2);
+        QCOMPARE(addFinished.count(), 1);
+        QCOMPARE(groupCreated.count(), 1);
+        QCOMPARE(groupRenamed.count(), 0);
+        QCOMPARE(groupLeft.count(), 0);
+        for (const auto& shown : std::as_const(notices)) {
+            const QString text = shown.value(0).toString();
+            QVERIFY(!text.contains(QString::fromUtf8("nhóm"), Qt::CaseInsensitive));
+            QVERIFY(!text.contains(QStringLiteral("group"), Qt::CaseInsensitive));
+        }
+        QVERIFY(!client.isThreadReadOnly(groupId));
+    }
+
+    void testRemovedFriendIsDroppedAfterRefresh() {
+        bool replyArray = true;
+        TestSupport::LoopbackApi api([&replyArray](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/social/friend/getfriends"))) return TestSupport::jsonEnvelope(1);
+            if (!replyArray) return TestSupport::jsonEnvelope(0, QJsonObject{});
+            return TestSupport::jsonEnvelope(0, QJsonArray{QJsonObject{
+                {"userId", "u-keep"}, {"displayName", "Fixture Keep"}, {"avatar", ""}}});
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.openOfflineCacheForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.setFriendsForTesting({QStringLiteral("u-gone"), QStringLiteral("u-keep")});
+        auto profileOf = [&client](const QString& id) {
+            for (const ZaloOfflineStore::CachedProfile& p : client.offlineStore()->loadProfiles()) {
+                if (p.id == id) return p;
+            }
+            return ZaloOfflineStore::CachedProfile{};
+        };
+
+        client.refreshContacts();
+        QTRY_VERIFY_WITH_TIMEOUT(profileOf(QStringLiteral("u-gone")).id == QStringLiteral("u-gone"), 5000);
+        QVERIFY(!profileOf(QStringLiteral("u-gone")).isFriend);
+        QVERIFY(profileOf(QStringLiteral("u-keep")).isFriend);
+
+        replyArray = false;
+        client.setFriendsForTesting({QStringLiteral("u-keep")});
+        client.refreshContacts();
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/friend/getfriends")), 2, 3000);
+        QTest::qWait(300);
+        QVERIFY(profileOf(QStringLiteral("u-keep")).isFriend);
+    }
+
+    void testStrangerRankRetriesAfterFailure() {
+        bool rankOk = false;
+        TestSupport::LoopbackApi api([&rankOk](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/social/profile/getrank"))) return TestSupport::jsonEnvelope(1);
+            if (!rankOk) return TestSupport::jsonEnvelope(1);
+            return TestSupport::jsonEnvelope(0, QJsonObject{{"userRank", "BLACK"}});
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.setFriendsForTesting({QStringLiteral("u-known")});
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        ConversationItem stranger;
+        stranger.id = QStringLiteral("u-str-1");
+        stranger.name = QStringLiteral("Fixture Stranger");
+        client.conversationModel()->setConversations({stranger});
+
+        client.selectConversation(QStringLiteral("u-str-1"), QStringLiteral("Fixture Stranger"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/profile/getrank")), 1, 3000);
+        QTest::qWait(300);
+        rankOk = true;
+        client.selectConversation(QStringLiteral("u-str-1"), QStringLiteral("Fixture Stranger"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/profile/getrank")), 2, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(client.strangerRank(), 2, 3000);
+    }
+
+    void testGroupLinkErrorIsNotReportedAsDisabled() {
+        bool linkOk = false;
+        TestSupport::LoopbackApi api([&linkOk](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/group/link/detail"))) return TestSupport::jsonEnvelope(1);
+            if (!linkOk) return TestSupport::jsonEnvelope(1);
+            return TestSupport::jsonEnvelope(0, QJsonObject{{"link", "https://zalo.me/g/fixture-link"}, {"enabled", 1}});
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.applyGroupInfoForTesting(QJsonObject{{"g-link", QJsonObject{
+            {"name", "Fixture Link Group"}, {"totalMember", 2}, {"creatorId", "u-me"},
+            {"memVerList", QJsonArray{"u-me_0", "u-peer_0"}}}}});
+        QSignalSpy notices(&client, &ZaloClient::notice);
+
+        client.groupAdmin()->openManage(QStringLiteral("g-link"));
+        QTRY_VERIFY_WITH_TIMEOUT(client.groupAdmin()->link().value("error").toBool(), 3000);
+        QVERIFY(!client.groupAdmin()->link().contains(QStringLiteral("enabled")));
+        client.groupAdmin()->createLink();
+        QTest::qWait(200);
+        QCOMPARE(api.count(QStringLiteral("/api/group/link/new")), 0);
+        QVERIFY(notices.count() >= 1);
+
+        linkOk = true;
+        client.groupAdmin()->retryLink();
+        QTRY_VERIFY_WITH_TIMEOUT(client.groupAdmin()->link().value("enabled").toBool(), 3000);
+        QVERIFY(!client.groupAdmin()->link().value("error").toBool());
+    }
+
+    void testBlockedListKeepsEveryPage() {
+        bool blockedFail = false;
+        int blockedPages = 0;
+        TestSupport::LoopbackApi api([&blockedFail, &blockedPages](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/friend/blocklistv2"))) return TestSupport::jsonEnvelope(1);
+            if (blockedFail) return TestSupport::jsonEnvelope(1);
+            const bool second = ++blockedPages == 2;
+            const int base = second ? 100 : 0;
+            const int size = second ? 2 : 100;
+            QJsonArray profiles;
+            for (int i = 0; i < size; ++i) {
+                profiles.append(QJsonObject{{"userId", QStringLiteral("u-blk-%1").arg(base + i)},
+                                            {"displayName", QStringLiteral("Fixture Blocked %1").arg(base + i)},
+                                            {"avatar", ""}});
+            }
+            return TestSupport::jsonEnvelope(0, QJsonObject{{"profiles", profiles}});
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+
+        client.blockList()->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(int(client.blockList()->list().size()), 102, 5000);
+        QCOMPARE(api.count(QStringLiteral("/api/friend/blocklistv2")), 2);
+
+        blockedFail = true;
+        client.blockList()->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/friend/blocklistv2")), 3, 3000);
+        QTest::qWait(200);
+        QCOMPARE(int(client.blockList()->list().size()), 102);
+    }
+
+    void testBlockingRollsBackAndForgetsOnLogout() {
+        QByteArray blockReply = TestSupport::jsonEnvelope(1);
+        QByteArray listReply = TestSupport::jsonEnvelope(1);
+        TestSupport::LoopbackApi api([&blockReply, &listReply](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friend/blocklistv2"))) return listReply;
+            if (r.target.contains(QStringLiteral("/api/friend/block"))) return blockReply;
+            return TestSupport::jsonEnvelope(1);
+        });
+        const QByteArray blockedPeer = TestSupport::jsonEnvelope(0, QJsonObject{{"profiles", QJsonArray{
+            QJsonObject{{"userId", QStringLiteral("u-peer")}, {"displayName", QStringLiteral("Fixture Peer")}, {"avatar", ""}}}}});
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.selectConversation(QStringLiteral("u-peer"), QStringLiteral("Fixture Peer"), QString());
+        BlockedUsers* blockList = client.blockList();
+        const QString peer = QStringLiteral("u-peer");
+
+        blockList->block(QStringLiteral("u-me"));
+        QVERIFY(!blockList->contains(QStringLiteral("u-me")));
+
+        blockList->block(peer);
+        QVERIFY(client.currentConversationBlocked());
+        QTRY_VERIFY_WITH_TIMEOUT(!client.currentConversationBlocked(), 3000);
+        QCOMPARE(api.count(QStringLiteral("/api/friend/blocklistv2")), 0);
+
+        blockReply = TestSupport::jsonEnvelope(0);
+        listReply = blockedPeer;
+        blockList->block(peer);
+        QTRY_COMPARE_WITH_TIMEOUT(int(blockList->list().size()), 1, 3000);
+        QVERIFY(client.currentConversationBlocked());
+
+        listReply = QByteArray();
+        blockList->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(api.held(), 1, 3000);
+        QSignalSpy listChanged(blockList, &BlockedUsers::listChanged);
+        QSignalSpy idsReplaced(blockList, &BlockedUsers::idsReplaced);
+        client.logout();
+        QCOMPARE(listChanged.count(), 1);
+        QVERIFY(blockList->list().isEmpty());
+        QVERIFY(!blockList->contains(peer));
+
+        client.setLoggedInForTesting(true);
+        api.answerHeld(blockedPeer);
+        QTest::qWait(200);
+        QCOMPARE(listChanged.count(), 1);
+        QCOMPARE(idsReplaced.count(), 0);
+        QVERIFY(!blockList->contains(peer));
+    }
+
+    void testPinTopicUpdateRefreshesPoll() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(1); });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.setGroupForTesting(QStringLiteral("g-pin"), QStringLiteral("Fixture Pin Group"), QString());
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+
+        client.pins()->setCurrent(QStringLiteral("g-pin"));
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/board/pin/list")), 1, 3000);
+        client.handleSyncControlForTesting(QStringLiteral("group"), QStringLiteral("update_pin_topic"), QJsonObject{
+            {"groupId", "g-pin"},
+            {"groupTopic", QJsonObject{{"params", QStringLiteral("{\"pollId\":9911}")}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/poll/detail")), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/board/pin/list")), 2, 3000);
+    }
+
+    void testGroupAdminFlagsRefreshComposer() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(1); });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.selectConversation(QStringLiteral("g-adm"), QStringLiteral("Fixture Admin Group"), QString());
+
+        QSignalSpy composer(&client, &ZaloClient::composerStateChanged);
+        QList<int> membersAtEmit;
+        QObject::connect(&client, &ZaloClient::composerStateChanged, &client, [&client, &membersAtEmit]() {
+            membersAtEmit << int(client.groupMembers(QStringLiteral("g-adm")).size());
+        });
+        client.applyGroupInfoForTesting(QJsonObject{{"g-adm", QJsonObject{
+            {"name", "Fixture Admin Group"}, {"totalMember", 2}, {"creatorId", "u-owner"},
+            {"memVerList", QJsonArray{"u-owner_0", "u-me_0"}}}}});
+        QVERIFY(composer.count() >= 1);
+        QCOMPARE(int(membersAtEmit.size()), composer.count());
+        for (const int members : membersAtEmit) QCOMPARE(members, 2);
+
+        composer.clear();
+        client.handleGroupControlForTesting(QStringLiteral("add_admin"), QJsonObject{
+            {"groupId", "g-adm"}, {"sourceId", "u-owner"}, {"updateMembers", QJsonArray{QJsonObject{{"id", "u-me"}}}}});
+        QCOMPARE(composer.count(), 1);
+        QCOMPARE(client.myGroupRole(QStringLiteral("g-adm")), QStringLiteral("admin"));
+    }
+
+    void testGroupMembersCacheKeepsRecentGroups() {
+        ZaloClient client;
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.setUserForTesting(QStringLiteral("u-gm-a"), QStringLiteral("Fixture A"), QString());
+        client.setUserForTesting(QStringLiteral("u-gm-b"), QStringLiteral("Fixture B"), QString());
+        QJsonObject info;
+        for (int g = 0; g < 6; ++g) {
+            info.insert(QStringLiteral("g-lru-%1").arg(g), QJsonObject{
+                {"name", QStringLiteral("Fixture Group %1").arg(g)}, {"totalMember", 3}, {"creatorId", "u-gm-a"},
+                {"memVerList", QJsonArray{"u-gm-a_0", "u-gm-b_0", "u-me_0"}}});
+        }
+        client.applyGroupInfoForTesting(info);
+        const QVariantList first = client.groupMembers(QStringLiteral("g-lru-0"));
+        QCOMPARE(first.size(), 3);
+        QCOMPARE(first.at(0).toMap().value("name").toString(), QStringLiteral("Fixture A"));
+        QVERIFY(client.groupMembersCachedForTesting(QStringLiteral("g-lru-0")));
+        for (int g = 1; g < 6; ++g) QCOMPARE(client.groupMembers(QStringLiteral("g-lru-%1").arg(g)).size(), 3);
+        QCOMPARE(client.groupMembersCacheCountForTesting(), 4);
+        QVERIFY(!client.groupMembersCachedForTesting(QStringLiteral("g-lru-0")));
+        QVERIFY(!client.groupMembersCachedForTesting(QStringLiteral("g-lru-1")));
+        QVERIFY(client.groupMembersCachedForTesting(QStringLiteral("g-lru-5")));
+        QCOMPARE(client.groupMembers(QStringLiteral("g-lru-2")).size(), 3);
+        QCOMPARE(client.groupMembers(QStringLiteral("g-lru-0")), first);
+        QCOMPARE(client.groupMembersCacheCountForTesting(), 4);
+        QVERIFY(client.groupMembersCachedForTesting(QStringLiteral("g-lru-0")));
+        QVERIFY(client.groupMembersCachedForTesting(QStringLiteral("g-lru-2")));
+        QVERIFY(!client.groupMembersCachedForTesting(QStringLiteral("g-lru-3")));
+        client.applyGroupInfoForTesting(QJsonObject{{"g-lru-0", QJsonObject{
+            {"name", "Fixture Group 0"}, {"totalMember", 2}, {"creatorId", "u-gm-a"},
+            {"memVerList", QJsonArray{"u-gm-a_1", "u-me_1"}}}}});
+        QCOMPARE(client.groupMembers(QStringLiteral("g-lru-0")).size(), 2);
+    }
+
+    void testPendingApproveCountShapes() {
+        using Zalos::Core::Network::GroupAdmin;
+        QCOMPARE(GroupAdmin::pendingApproveCount(QJsonObject{{"time", 1700000000}, {"uids", QJsonArray{"u-pa", "u-pb"}}}), 2);
+        QCOMPARE(GroupAdmin::pendingApproveCount(QJsonObject{{"time", 0}, {"uids", QJsonValue::Null}}), 0);
+        QCOMPARE(GroupAdmin::pendingApproveCount(QJsonObject{{"totalPending", 4}, {"uids", QJsonArray{"u-pa"}}}), 4);
+        QCOMPARE(GroupAdmin::pendingApproveCount(QJsonValue(3)), 3);
+        QCOMPARE(GroupAdmin::pendingApproveCount(QJsonValue(-2)), 0);
+        QCOMPARE(GroupAdmin::pendingApproveCount(QJsonValue()), 0);
+    }
+
+    void testJoinRequestRefreshesPendingCountForAdmins() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/group/pending-mems/list"))) {
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"users", QJsonArray{
+                    QJsonObject{{"uid", "u-pa"}, {"dpn", "Fixture Pending A"}, {"avatar", ""}},
+                    QJsonObject{{"uid", "u-pb"}, {"dpn", "Fixture Pending B"}, {"avatar", ""}}}}});
+            }
+            if (r.target.contains(QStringLiteral("/api/group/pending-mems/review"))) return TestSupport::jsonEnvelope(0, QJsonObject{});
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.applyGroupInfoForTesting(QJsonObject{
+            {"g-pend", QJsonObject{{"name", "Fixture Pending Group"}, {"totalMember", 2}, {"creatorId", "u-me"},
+                                   {"memVerList", QJsonArray{"u-me_0", "u-peer_0"}},
+                                   {"pendingApprove", QJsonObject{{"time", 1700000000}, {"uids", QJsonArray{"u-pa"}}}}}},
+            {"g-memb", QJsonObject{{"name", "Fixture Member Group"}, {"totalMember", 2}, {"creatorId", "u-owner"},
+                                   {"memVerList", QJsonArray{"u-owner_0", "u-me_0"}},
+                                   {"pendingApprove", QJsonObject{{"time", 1700000000}, {"uids", QJsonArray{"u-pa", "u-pb", "u-pc"}}}}}}});
+
+        client.selectConversation(QStringLiteral("g-memb"), QStringLiteral("Fixture Member Group"), QString());
+        QCOMPARE(client.currentGroupPendingCount(), 0);
+        QCOMPARE(client.groupAdmin()->pendingCountFor(QStringLiteral("g-memb")), 0);
+        client.handleGroupControlForTesting(QStringLiteral("join_request"), QJsonObject{
+            {"groupId", "g-memb"}, {"uids", QJsonArray{"u-pd"}}, {"totalPending", 4}, {"time", "1700000001"}});
+        QTest::qWait(200);
+        QCOMPARE(api.count(QStringLiteral("/api/group/pending-mems/list")), 0);
+        QCOMPARE(client.currentGroupPendingCount(), 0);
+
+        client.selectConversation(QStringLiteral("g-pend"), QStringLiteral("Fixture Pending Group"), QString());
+        QCOMPARE(client.currentGroupPendingCount(), 1);
+
+        QSignalSpy changed(&client, &ZaloClient::currentGroupPendingCountChanged);
+        client.handleGroupControlForTesting(QStringLiteral("join_request"), QJsonObject{
+            {"groupId", "g-pend"}, {"uids", QJsonArray{"u-pb"}}, {"totalPending", 9}, {"time", "1700000002"}});
+        QTRY_COMPARE_WITH_TIMEOUT(client.currentGroupPendingCount(), 2, 3000);
+        QCOMPARE(api.count(QStringLiteral("/api/group/pending-mems/list")), 1);
+        QVERIFY(changed.count() >= 1);
+
+        client.groupAdmin()->openManage(QStringLiteral("g-pend"), QStringLiteral("pending"));
+        QCOMPARE(client.groupAdmin()->manageFocus(), QStringLiteral("pending"));
+        QTRY_VERIFY_WITH_TIMEOUT(client.groupAdmin()->pendingLoaded(), 3000);
+        client.groupAdmin()->reviewRequest(QStringLiteral("u-pa"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(client.currentGroupPendingCount(), 1, 3000);
+        client.groupAdmin()->closeManage();
+        QVERIFY(client.groupAdmin()->manageFocus().isEmpty());
+    }
+
+    void testMemberCountOpensMembersDetail() {
+        Zalos::Core::Platform::UiState ui;
+        QSignalSpy requested(&ui, &Zalos::Core::Platform::UiState::conversationInfoSectionRequested);
+        ui.openConversationInfoSection(QStringLiteral("members"));
+        QVERIFY(ui.showConversationInfo());
+        QCOMPARE(ui.pendingInfoSection(), QStringLiteral("members"));
+        QVERIFY(requested.count() >= 1);
+        QCOMPARE(ui.takeConversationInfoSection(), QStringLiteral("members"));
+        QVERIFY(ui.takeConversationInfoSection().isEmpty());
+
+        ui.openConversationInfoSection(QStringLiteral("members"));
+        ui.setShowConversationInfo(false);
+        QVERIFY(ui.pendingInfoSection().isEmpty());
+    }
+
+    void testEveryOverlayIsTrackedAndClosedInOrder() {
+        using Zalos::Core::Platform::UiState;
+        for (const bool stacked : {false, true}) {
+            ZaloClient client;
+            UiState* ui = client.ui();
+            client.setMyUidForTesting(QStringLiteral("u-modal-owner"));
+            QVERIFY(client.offlineStore());
+            client.offlineStore()->bindOwner(QStringLiteral("u-modal-owner"));
+            client.offlineStore()->clearCache();
+            Zalos::Core::Models::ConversationItem group;
+            group.id = QStringLiteral("g-modal");
+            group.name = QStringLiteral("Fixture Modal Group");
+            group.isGroup = true;
+            client.conversationModel()->upsertConversation(group);
+
+            struct Step {
+                std::function<void()> open;
+                std::function<bool()> isOpen;
+                std::function<void()> dialogClose;
+                QSignalSpy* request;
+            };
+            QSignalSpy changed(ui, &UiState::modalStateChanged);
+            QSignalSpy profileClose(ui, &UiState::profileCloseRequested);
+            QSignalSpy pollClose(ui, &UiState::pollCloseRequested);
+            const QList<Step> closeOrder{
+                {[&] {
+                     QImage capture(16, 16, QImage::Format_ARGB32);
+                     capture.fill(Qt::white);
+                     client.screenshot()->captureFromImageForTesting(capture);
+                 },
+                 [&] { return client.screenshot()->previewOpen(); }, {}, nullptr},
+                {[&] {
+                     client.setLoggedInForTesting(true);
+                     client.maybeOfferMobileSync();
+                     client.setLoggedInForTesting(false);
+                 },
+                 [&] { return client.showSyncPrompt(); }, {}, nullptr},
+                {[&] { ui->setShowShortcutsHelp(true); }, [&] { return ui->showShortcutsHelp(); }, {}, nullptr},
+                {[&] { ui->setShowUserProfileModal(true); }, [&] { return ui->showUserProfileModal(); },
+                 [&] { client.ui()->setShowUserProfileModal(false); }, &profileClose},
+                {[&] { ui->setShowMyDocsProfileModal(true); }, [&] { return ui->showMyDocsProfileModal(); }, {}, nullptr},
+                {[&] { client.polls()->openDialog(41, QStringLiteral("g-modal")); }, [&] { return client.polls()->dialogId() > 0; },
+                 [&] { client.polls()->closeDialog(); }, &pollClose},
+                {[&] { ui->openBankAccounts(); }, [&] { return ui->showBankAccountsModal(); }, {}, nullptr},
+                {[&] { ui->setShowBusinessToolsModal(true); }, [&] { return ui->showBusinessToolsModal(); }, {}, nullptr},
+                {[&] { client.labels()->setManageOpen(true); }, [&] { return client.labels()->manageOpen(); }, {}, nullptr},
+                {[&] { client.groupAdmin()->openJoin(); }, [&] { return client.groupAdmin()->joinOpen(); }, {}, nullptr},
+                {[&] { client.groupAdmin()->openManage(QStringLiteral("g-modal")); },
+                 [&] { return client.groupAdmin()->manageOpen(); }, {}, nullptr},
+                {[&] { ui->openGroupCallPicker(QStringLiteral("g-modal")); },
+                 [&] { return !ui->groupCallPickerId().isEmpty(); }, {}, nullptr},
+                {[&] { ui->openCreatePollModal(); }, [&] { return ui->showCreatePollModal(); }, {}, nullptr},
+                {[&] { ui->setShowForwardModal(true); }, [&] { return ui->showForwardModal(); }, {}, nullptr},
+                {[&] { ui->setShowCreateGroupModal(true); }, [&] { return ui->showCreateGroupModal(); }, {}, nullptr},
+                {[&] { ui->setShowAddFriendModal(true); }, [&] { return ui->showAddFriendModal(); }, {}, nullptr},
+                {[&] { ui->setShowSettingsModal(true); }, [&] { return ui->showSettingsModal(); }, {}, nullptr}};
+
+            const auto openStep = [&](const Step& step) {
+                const qsizetype before = changed.count();
+                step.open();
+                QVERIFY(step.isOpen());
+                QVERIFY(changed.count() > before);
+                QVERIFY(ui->anyModalOpen());
+            };
+            const auto closeStep = [&](const Step& step) {
+                const qsizetype before = changed.count();
+                const qsizetype requested = step.request ? step.request->count() : 0;
+                ui->closeTopModal();
+                if (step.request) {
+                    QCOMPARE(step.request->count(), requested + 1);
+                    QVERIFY(step.isOpen());
+                    step.dialogClose();
+                }
+                QVERIFY(!step.isOpen());
+                QVERIFY(changed.count() > before);
+            };
+
+            QVERIFY(!ui->anyModalOpen());
+            if (!stacked) {
+                for (const Step& step : closeOrder) {
+                    openStep(step);
+                    closeStep(step);
+                    QVERIFY(!ui->anyModalOpen());
+                }
+                continue;
+            }
+            const qsizetype beforeMembers = changed.count();
+            ui->setLabelMembers(3);
+            QVERIFY(changed.count() > beforeMembers);
+            QVERIFY(ui->anyModalOpen());
+            for (qsizetype i = closeOrder.size() - 1; i >= 0; --i) openStep(closeOrder.at(i));
+            for (qsizetype i = 0; i < closeOrder.size(); ++i) {
+                closeStep(closeOrder.at(i));
+                for (qsizetype below = i + 1; below < closeOrder.size(); ++below) QVERIFY(closeOrder.at(below).isOpen());
+            }
+            ui->closeTopModal();
+            QCOMPARE(ui->labelMembersId(), 3);
+            QVERIFY(ui->anyModalOpen());
+            ui->closeLabelMembers();
+            QVERIFY(!ui->anyModalOpen());
+        }
+    }
+
+    void testNicknameChangeRefreshesGroupSender() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(0, QJsonObject{}); });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.setUserForTesting(QStringLiteral("u-al-peer"), QStringLiteral("Fixture Old"), QString());
+        client.setGroupForTesting(QStringLiteral("g-alias"), QStringLiteral("Fixture Alias Group"), QString());
+        emit client.apiClient()->session()->messagesReceived(QJsonArray{QJsonObject{
+            {"msgId", "71001"}, {"cliMsgId", "71001"}, {"uidFrom", "u-al-peer"}, {"idTo", "g-alias"},
+            {"dName", "Fixture Old"}, {"msgType", "webchat"}, {"content", "Fixture group line"},
+            {"ts", QString::number(1700000600000LL)}}}, true, false);
+        QCOMPARE(client.conversationModel()->conversation(QStringLiteral("g-alias")).senderPrefix, QStringLiteral("Fixture Old: "));
+
+        client.changeFriendAlias(QStringLiteral("u-al-peer"), QStringLiteral("Fixture Alias"));
+        QTRY_COMPARE_WITH_TIMEOUT(client.conversationModel()->conversation(QStringLiteral("g-alias")).senderPrefix,
+                                  QStringLiteral("Fixture Alias: "), 3000);
+        QCOMPARE(api.count(QStringLiteral("/api/alias/update")), 1);
+    }
+
+    void testStickerRequestsStayWithinSessionLimit() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("sticker_detail"))) return QByteArray();
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        ZaloSession* session = client.apiClient()->session();
+        auto emitStickers = [session](int from, int to) {
+            QJsonArray batch;
+            for (int id = from; id < to; ++id) {
+                batch.append(QJsonObject{
+                    {"msgId", QString::number(70100 + id)}, {"cliMsgId", QString::number(70100 + id)},
+                    {"uidFrom", "u-stk-peer"}, {"idTo", "u-me"}, {"msgType", "chat.sticker"},
+                    {"ts", QString::number(1700000500000LL + id)},
+                    {"content", QJsonObject{{"id", 9100 + id}, {"catId", 10}, {"type", 7}}}});
+            }
+            emit session->messagesReceived(batch, false, false);
+        };
+
+        emitStickers(1, 7);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("sticker_detail")), 4, 3000);
+        QTest::qWait(200);
+        QCOMPARE(api.count(QStringLiteral("sticker_detail")), 4);
+
+        client.logout();
+        QTest::qWait(100);
+        api.answerHeld(TestSupport::jsonEnvelope(1));
+        QTest::qWait(300);
+
+        client.setLoggedInForTesting(true);
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        emitStickers(7, 13);
+        QTest::qWait(500);
+        QCOMPARE(api.count(QStringLiteral("sticker_detail")), 8);
+        QCOMPARE(api.held(), 4);
+    }
+
+    void testCompositeLookupDebouncesAndCapsRetries() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) { return TestSupport::jsonEnvelope(1); });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        const QJsonObject group{{"name", "Fixture Composite"}, {"totalMember", 3}, {"creatorId", "u-me"},
+                                {"memVerList", QJsonArray{"u-me_0", "u-c1_0", "u-c2_0"}}};
+        for (int i = 0; i < 10; ++i) {
+            client.applyGroupInfoForTesting(QJsonObject{{"g-comp", group}});
+            QTest::qWait(10);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/group/members")), 1, 3000);
+        QTest::qWait(150);
+        QCOMPARE(api.count(QStringLiteral("/api/social/group/members")), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/social/group/members")), 4, 8000);
+        QTest::qWait(1500);
+        QCOMPARE(api.count(QStringLiteral("/api/social/group/members")), 4);
+    }
+
+    void testEscapeClosesLabelMembersDialog() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.labels()->applyServer(QJsonObject{{"version", 1}, {"labelData", QJsonArray{
+            QJsonObject{{"id", 1}, {"text", "Fixture A"}, {"color", "#D91B1B"}, {"offset", 0}, {"conversations", QJsonArray{}}}}}});
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+
+        client.ui()->setLabelMembers(1);
+        QTRY_VERIFY(window->findChild<QObject*>(QStringLiteral("labelMembersDialog")) != nullptr);
+        QObject* dialog = window->findChild<QObject*>(QStringLiteral("labelMembersDialog"));
+        QTRY_VERIFY(dialog->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(client.ui()->labelMembersId(), 0);
+    }
+
+    void testConversationMuteOptionsLiveInASubmenu() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+
+        QObject* menus = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((menus = window->findChild<QObject*>(QStringLiteral("conversationContextMenus"))) != nullptr, 3000);
+        QVERIFY(window->findChild<QObject*>(QStringLiteral("selectManyRow")) == nullptr);
+        QVERIFY(QMetaObject::invokeMethod(menus, "openConvMenu",
+            Q_ARG(QString, QStringLiteral("u-peer")), Q_ARG(bool, false), Q_ARG(bool, false), Q_ARG(bool, false),
+            Q_ARG(int, 0), Q_ARG(bool, false), Q_ARG(double, 120.0), Q_ARG(double, 120.0)));
+
+        QObject* selectManyRow = window->findChild<QObject*>(QStringLiteral("selectManyRow"));
+        QVERIFY(selectManyRow != nullptr && selectManyRow->property("visible").toBool());
+        QObject* parentRow = window->findChild<QObject*>(QStringLiteral("muteParentRow"));
+        QVERIFY(parentRow != nullptr);
+        QTRY_VERIFY(parentRow->property("visible").toBool());
+        QVERIFY(parentRow->property("hasSubmenu").toBool());
+        QVERIFY(window->findChild<QObject*>(QStringLiteral("muteSubMenu")) == nullptr);
+
+        QVERIFY(QMetaObject::invokeMethod(parentRow, "triggered"));
+        QObject* subMenu = window->findChild<QObject*>(QStringLiteral("muteSubMenu"));
+        QVERIFY(subMenu != nullptr);
+        QTRY_VERIFY(subMenu->property("opened").toBool());
+        QObject* labelSub = window->findChild<QObject*>(QStringLiteral("labelSubMenu"));
+        QVERIFY(labelSub == nullptr || !labelSub->property("visible").toBool());
+        auto* content = subMenu->property("contentItem").value<QQuickItem*>();
+        QVERIFY(content != nullptr);
+        QStringList labels;
+        QTRY_COMPARE_WITH_TIMEOUT(([&]() {
+            labels.clear();
+            for (QQuickItem* child : content->childItems()) {
+                const QString label = child->property("label").toString();
+                if (child->isVisible() && !label.isEmpty()) labels << label;
+            }
+            return labels.size();
+        }()), 4, 2000);
+        QVERIFY2(labels.contains(QStringLiteral("1 giờ")) || labels.contains(QStringLiteral("For 1 hour")), qPrintable(labels.join(u'|')));
+    }
+
+    void testConversationInfoViewFlagsFollowRoleAndSettings() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        const auto group = [](const QString& owner, const QJsonArray& admins) {
+            return QJsonObject{{"name", "Fixture Flag Group"}, {"totalMember", 3}, {"creatorId", owner}, {"adminIds", admins},
+                               {"memVerList", QJsonArray{"u-owner_1", "u-me_2", "u-peer_0"}}};
+        };
+        client.applyGroupInfoForTesting(QJsonObject{{"g-info-own", group("u-me", QJsonArray{})},
+                                                    {"g-info-adm", group("u-owner", QJsonArray{"u-me"})},
+                                                    {"g-info-mem", group("u-owner", QJsonArray{})}});
+
+        Zalos::Core::Views::ConversationInfoView view;
+        view.setClient(&client);
+        view.setActive(true);
+        QCOMPARE(view.hasConversation(), false);
+        QCOMPARE(view.showAdd(), false);
+        QCOMPARE(view.showLeave(), false);
+
+        client.selectConversation(QStringLiteral("u-peer"), QStringLiteral("Fixture Peer"), QString());
+        QTRY_COMPARE(view.showBlockReport(), true);
+        QCOMPARE(view.showHide(), true);
+        QCOMPARE(view.showDeleteHistory(), true);
+        QCOMPARE(view.showManage(), false);
+        QCOMPARE(view.showAdd(), false);
+        QCOMPARE(view.showDisband(), false);
+        QCOMPARE(view.showLeave(), false);
+        QCOMPARE(view.canRename(), true);
+        QCOMPARE(view.actionCount(), 6);
+        QCOMPARE(view.actionColumns(), 3);
+
+        client.selectConversation(QStringLiteral("g-info-own"), QStringLiteral("Fixture Flag Group"), QString());
+        QTRY_COMPARE(view.myRole(), QStringLiteral("owner"));
+        QCOMPARE(view.showManage(), true);
+        QCOMPARE(view.showAdd(), true);
+        QCOMPARE(view.showDisband(), true);
+        QCOMPARE(view.showLeave(), true);
+        QCOMPARE(view.showBlockReport(), false);
+        QCOMPARE(view.canRename(), true);
+        QCOMPARE(view.actionCount(), 8);
+        QCOMPARE(view.actionColumns(), 3);
+
+        client.selectConversation(QStringLiteral("g-info-adm"), QStringLiteral("Fixture Flag Group"), QString());
+        QTRY_COMPARE(view.myRole(), QStringLiteral("admin"));
+        QCOMPARE(view.showManage(), true);
+        QCOMPARE(view.showDisband(), false);
+        QCOMPARE(view.actionCount(), 7);
+
+        client.selectConversation(QStringLiteral("g-info-mem"), QStringLiteral("Fixture Flag Group"), QString());
+        QTRY_COMPARE(view.myRole(), QStringLiteral("member"));
+        QCOMPARE(view.showManage(), false);
+        QCOMPARE(view.showAdd(), false);
+        QCOMPARE(view.canRename(), false);
+        QCOMPARE(view.actionCount(), 5);
+        client.groupAdmin()->rememberSettings(QStringLiteral("g-info-mem"),
+                                              QJsonObject{{"blockName", 0}, {"addMemberOnly", 0}});
+        QCOMPARE(view.showAdd(), true);
+        QCOMPARE(view.canRename(), true);
+        QCOMPARE(view.actionCount(), 6);
+
+        QSignalSpy ttl(&view, &Zalos::Core::Views::ConversationInfoView::ttlChanged);
+        client.handleGroupControlForTesting(QStringLiteral("update_ttl"),
+            QJsonObject{{"groupId", "g-info-mem"}, {"sourceId", "u-owner"}, {"ttl", 604800000}});
+        QCOMPARE(view.ttlIndex(), 2);
+        QCOMPARE(ttl.count(), 1);
+
+        client.setHiddenThreadsForTesting({QStringLiteral("g-info-mem")});
+        QCOMPARE(view.hiddenNow(), true);
+        QCOMPARE(view.showHide(), true);
+        client.setHiddenThreadsForTesting({});
+        QCOMPARE(view.hiddenNow(), false);
+    }
+
+    void testConversationInfoViewRefreshesOnlyWhileActive() {
+        ZaloClient client;
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        const QString conv = QStringLiteral("g-info-refresh");
+        QJsonObject info{{"name", "Fixture Refresh Group"}, {"totalMember", 6}, {"creatorId", "u-me"},
+                         {"memVerList", QJsonArray{"u-me_1", "u-a_0", "u-b_0", "u-c_0", "u-d_0", "u-e_0"}}};
+        client.applyGroupInfoForTesting(QJsonObject{{conv, info}});
+        client.selectConversation(conv, QStringLiteral("Fixture Refresh Group"), QString());
+        const auto image = [](const QString& id) {
+            MessageItem item;
+            item.id = id;
+            item.cliMsgId = id;
+            item.senderId = QStringLiteral("u-a");
+            item.ts = 1710000000000LL + id.toLongLong();
+            item.messageType = QStringLiteral("image");
+            item.mediaUrl = QStringLiteral("https://media.example.invalid/%1.jpg").arg(id);
+            return item;
+        };
+
+        Zalos::Core::Views::ConversationInfoView view;
+        QSignalSpy shared(&view, &Zalos::Core::Views::ConversationInfoView::sharedChanged);
+        QSignalSpy viewer(&view, &Zalos::Core::Views::ConversationInfoView::viewerRequested);
+        view.setClient(&client);
+        QCOMPARE(view.membersCount(), 0);
+        QCOMPARE(shared.count(), 0);
+
+        view.setActive(true);
+        QCOMPARE(view.membersCount(), 6);
+        QCOMPARE(view.memberPreview().size(), Zalos::Core::Views::ConversationInfoView::kMemberPreviewLimit);
+        QCOMPARE(view.myRole(), QStringLiteral("owner"));
+
+        client.messageModel()->mergeMessages(conv, {image(QStringLiteral("81001"))});
+        QTRY_COMPARE(view.sharedMedia().size(), 1);
+        view.openViewer(QStringLiteral("81001"));
+        QCOMPARE(viewer.count(), 1);
+        QCOMPARE(viewer.at(0).at(1).toInt(), 0);
+        view.openAvatar();
+        QCOMPARE(viewer.count(), 1);
+
+        info.insert("desc", "Fixture description");
+        client.applyGroupInfoForTesting(QJsonObject{{conv, info}});
+        QCOMPARE(view.groupDesc(), QStringLiteral("Fixture description"));
+
+        view.setDetailSection(QStringLiteral("members"));
+        view.setActive(false);
+        QVERIFY(view.detailSection().isEmpty());
+        QCOMPARE(view.membersCount(), 0);
+        QVERIFY(view.myRole().isEmpty());
+        shared.clear();
+        client.messageModel()->mergeMessages(conv, {image(QStringLiteral("81002"))});
+        QTest::qWait(Zalos::Core::Views::ConversationInfoView::kSharedRefreshDelayMs + 200);
+        QCOMPARE(shared.count(), 0);
+        QCOMPARE(view.sharedMedia().size(), 1);
+
+        view.setActive(true);
+        QCOMPARE(view.sharedMedia().size(), 2);
+        client.ui()->openConversationInfoSection(QStringLiteral("files"));
+        QCOMPARE(view.detailSection(), QStringLiteral("files"));
+        client.selectConversation(QStringLiteral("u-peer"), QStringLiteral("Fixture Peer"), QString());
+        QTRY_VERIFY(view.detailSection().isEmpty());
+        QCOMPARE(view.membersCount(), 0);
+        QCOMPARE(view.showLeave(), false);
+        QVERIFY(view.groupDesc().isEmpty());
+    }
+
+    void testConversationInfoPanelNoOverlapAtHighScales() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.applyGroupInfoForTesting(QJsonObject{{"g-scale", QJsonObject{
+            {"name", "Fixture Scale Group"},
+            {"totalMember", 3},
+            {"creatorId", "u-owner"},
+            {"adminIds", QJsonArray{"u-me"}},
+            {"memVerList", QJsonArray{"u-owner_1", "u-me_2", "u-peer_0"}}
+        }}});
+        client.selectConversation(QStringLiteral("g-scale"), QStringLiteral("Fixture Scale Group"), QString());
+        QVERIFY(client.currentConversationIsGroup());
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        QTRY_COMPARE_WITH_TIMEOUT(window->width(), 1040, 1000);
+        const int origThemeMode = themeMgr.themeMode();
+        themeMgr.setThemeMode(0);
+        QCOMPARE(themeMgr.borderColor(), themeMgr.popupBorderColor());
+        QVERIFY(themeMgr.dividerColor().alpha() <= 0x18);
+        themeMgr.setThemeMode(origThemeMode);
+
+        if (!client.ui()->showConversationInfo()) client.ui()->toggleConversationInfo();
+        QCOMPARE(client.ui()->showConversationInfo(), true);
+
+        auto sceneRect = [](QQuickItem* item) {
+            return QRectF(item->mapToScene(QPointF(0, 0)), QSizeF(item->width(), item->height()));
+        };
+
+        QList<QQuickItem*> avatarBoxes;
+        QTRY_COMPARE_WITH_TIMEOUT(([&]() {
+            avatarBoxes.clear();
+            findVisual(window->contentItem(), QStringLiteral("infoAvatarBox"), avatarBoxes);
+            return avatarBoxes.size();
+        }()), 1, 2000);
+
+        for (const int pct : {125, 150}) {
+            themeMgr.setInterfaceScalePercent(pct);
+            const qreal expectedAvatarBox = std::round(88.0 * pct / 100.0);
+            QTRY_VERIFY_WITH_TIMEOUT(qAbs(avatarBoxes.first()->width() - expectedAvatarBox) <= 1.5, 2000);
+            QTest::qWait(30);
+
+            QCOMPARE(qAbs(avatarBoxes.first()->width() - expectedAvatarBox) <= 1.5, true);
+            QCOMPARE(qAbs(avatarBoxes.first()->height() - expectedAvatarBox) <= 1.5, true);
+
+            QList<QQuickItem*> circles;
+            findVisual(window->contentItem(), QStringLiteral("quickActionCircle"), circles);
+            QVERIFY(circles.size() >= 2);
+            QList<QRectF> circleRects;
+            circleRects.reserve(circles.size());
+            for (QQuickItem* circle : std::as_const(circles)) circleRects.append(sceneRect(circle));
+            std::sort(circleRects.begin(), circleRects.end(), [](const QRectF& a, const QRectF& b) {
+                if (qAbs(a.top() - b.top()) > 1.0) return a.top() < b.top();
+                return a.left() < b.left();
+            });
+            for (int i = 0; i + 1 < circleRects.size(); ++i) {
+                if (qAbs(circleRects.at(i).top() - circleRects.at(i + 1).top()) > 1.0) continue;
+                QVERIFY2(circleRects.at(i).right() < circleRects.at(i + 1).left(),
+                         qPrintable(QStringLiteral("scale=%1 quickActionCircle[%2] right=%3 >= [%4] left=%5")
+                                    .arg(pct).arg(i).arg(circleRects.at(i).right())
+                                    .arg(i + 1).arg(circleRects.at(i + 1).left())));
+            }
+
+            QList<QQuickItem*> memberRows;
+            QList<QQuickItem*> memberAvatars;
+            QTRY_COMPARE_WITH_TIMEOUT(([&]() {
+                memberRows.clear();
+                findVisual(window->contentItem(), QStringLiteral("infoMemberRow"), memberRows);
+                return memberRows.size();
+            }()), 3, 2000);
+            findVisual(window->contentItem(), QStringLiteral("personAvatar"), memberAvatars);
+            QCOMPARE(memberAvatars.size(), 3);
+
+            QList<QRectF> rowRects;
+            QList<QRectF> avatarRects;
+            for (QQuickItem* row : std::as_const(memberRows)) rowRects.append(sceneRect(row));
+            for (QQuickItem* av : std::as_const(memberAvatars)) avatarRects.append(sceneRect(av));
+            std::sort(rowRects.begin(), rowRects.end(), [](const QRectF& a, const QRectF& b) {
+                return a.top() < b.top();
+            });
+            std::sort(avatarRects.begin(), avatarRects.end(), [](const QRectF& a, const QRectF& b) {
+                return a.top() < b.top();
+            });
+
+            for (int i = 0; i < rowRects.size(); ++i) {
+                QVERIFY2(rowRects.at(i).height() >= avatarRects.at(i).height() - 0.5,
+                         qPrintable(QStringLiteral("scale=%1 infoMemberRow[%2] height=%3 < avatar=%4")
+                                    .arg(pct).arg(i).arg(rowRects.at(i).height()).arg(avatarRects.at(i).height())));
+            }
+            for (int i = 0; i + 1 < avatarRects.size(); ++i) {
+                QVERIFY2(avatarRects.at(i).bottom() <= avatarRects.at(i + 1).top() + 0.5,
+                         qPrintable(QStringLiteral("scale=%1 infoMemberAvatar[%2] bottom=%3 > [%4] top=%5")
+                                    .arg(pct).arg(i).arg(avatarRects.at(i).bottom())
+                                    .arg(i + 1).arg(avatarRects.at(i + 1).top())));
+            }
+        }
+
+        themeMgr.setInterfaceScalePercent(100);
+        if (client.ui()->showConversationInfo()) client.ui()->toggleConversationInfo();
+    }
+
+    void testGroupInfoPanelLongRosterScreenshot() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        QJsonArray memVer;
+        for (int i = 0; i < 14; ++i) memVer.append(QStringLiteral("u-m%1_0").arg(i, 2, 10, QLatin1Char('0')));
+        memVer.append(QStringLiteral("u-me_2"));
+        client.applyGroupInfoForTesting(QJsonObject{{"g-long", QJsonObject{
+            {"name", "Fixture Long Roster Group"},
+            {"totalMember", 15},
+            {"creatorId", "u-m00"},
+            {"adminIds", QJsonArray{"u-me"}},
+            {"memVerList", memVer}
+        }}});
+        client.selectConversation(QStringLiteral("g-long"), QStringLiteral("Fixture Long Roster Group"), QString());
+        QVERIFY(client.currentConversationIsGroup());
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        QTRY_COMPARE_WITH_TIMEOUT(window->width(), 1040, 1000);
+        if (!client.ui()->showConversationInfo()) client.ui()->toggleConversationInfo();
+        QTest::qWait(300);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/test_group_info_long_roster.png"));
+        auto* scroll = window->findChild<QQuickItem*>("infoScroll");
+        QVERIFY(scroll != nullptr);
+        auto* flick = scroll->property("contentItem").value<QQuickItem*>();
+        QVERIFY(flick != nullptr);
+        flick->setProperty("contentY", 520);
+        QTest::qWait(300);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/test_group_info_long_roster_scrolled.png"));
+        flick->setProperty("contentY", 1400);
+        QTest::qWait(300);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/test_group_info_long_roster_bottom.png"));
+        if (client.ui()->showConversationInfo()) client.ui()->toggleConversationInfo();
+    }
+
+    void testClientConnectsOnlyExistingServices() {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("invalid nullptr parameter")));
+        ZaloClient client;
+        QVERIFY(client.notificationCenter() != nullptr);
+    }
+
+    void testNotificationCenterFollowsReminders() {
+        const QJsonObject reminder{{"id", "rem-new"}, {"creatorId", "u-peer"},
+            {"startTime", double(QDateTime::currentMSecsSinceEpoch() + 86400000)}, {"params", QJsonObject{{"title", "Fixture reminder"}}}};
+        bool added = false;
+        int listed = 0;
+        TestSupport::LoopbackApi api([&](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("listReminder"))) {
+                ++listed;
+                return TestSupport::jsonEnvelope(0, added ? QJsonArray{reminder} : QJsonArray{});
+            }
+            return TestSupport::jsonEnvelope(0, QJsonArray{});
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.applyGroupInfoForTesting(QJsonObject{{"g-reminders", QJsonObject{{"name", "Fixture Group"}, {"totalMember", 2},
+            {"creatorId", "u-peer"}, {"memVerList", QJsonArray{"u-peer_0", "u-me_0"}}}}});
+        client.selectConversation(QStringLiteral("g-reminders"), QStringLiteral("Fixture Group"), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(listed > 0, 3000);
+        QTest::qWait(400);
+        auto* center = client.notificationCenter();
+        QCOMPARE(center->count(), 0);
+
+        added = true;
+        client.reminderBoard()->load();
+        QTRY_COMPARE_WITH_TIMEOUT(center->count(), 1, 3000);
+        QCOMPARE(center->unseenCount(), 1);
+
+        added = false;
+        client.reminderBoard()->load();
+        QTRY_COMPARE_WITH_TIMEOUT(center->count(), 0, 3000);
+    }
+
+    void testReminderDetailAndFlatInfoSections() {
+        const double due = double(QDateTime(QDate(2024, 3, 5), QTime(12, 0)).toMSecsSinceEpoch());
+        const QJsonObject reminder{{"id", "rem-1"}, {"creatorId", "u-m00"}, {"emoji", QStringLiteral("⏰")}, {"startTime", due},
+            {"params", QJsonObject{{"title", "Fixture reminder with a long title that wraps over several lines inside the narrow dialog card"}}},
+            {"responseMem", QJsonObject{{"acceptMember", 12}, {"rejectMember", 0}, {"myResp", 0}}}};
+        QJsonArray joined;
+        for (int i = 0; i < 12; ++i) joined.append(QStringLiteral("u-m%1").arg(i, 2, 10, QLatin1Char('0')));
+        TestSupport::LoopbackApi api([reminder, joined](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("listResponseEvent")))
+                return TestSupport::jsonEnvelope(0, QJsonObject{{"acceptMember", joined}, {"rejectMember", QJsonArray{}}});
+            if (r.target.contains(QStringLiteral("getReminder"))) return TestSupport::jsonEnvelope(0, reminder);
+            if (r.target.contains(QStringLiteral("listReminder"))) return TestSupport::jsonEnvelope(0, QJsonArray{reminder});
+            return TestSupport::jsonEnvelope(0, QJsonArray{});
+        });
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QJsonArray memVer;
+        for (int i = 0; i < 14; ++i) memVer.append(QStringLiteral("u-m%1_0").arg(i, 2, 10, QLatin1Char('0')));
+        memVer.append(QStringLiteral("u-me_2"));
+        client.applyGroupInfoForTesting(QJsonObject{{"g-flat", QJsonObject{
+            {"name", "Fixture Flat Group"}, {"totalMember", 15}, {"creatorId", "u-m00"},
+            {"adminIds", QJsonArray{"u-me"}}, {"memVerList", memVer}}}});
+        const QString conv = QStringLiteral("g-flat");
+        client.selectConversation(conv, QStringLiteral("Fixture Flat Group"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(client.reminderBoard()->items().size(), 1, 3000);
+        QVector<MessageItem> items;
+        for (int i = 0; i < 9; ++i) {
+            MessageItem item;
+            item.id = QString::number(73000 + i);
+            item.cliMsgId = item.id;
+            item.senderId = QStringLiteral("u-m01");
+            item.ts = QDateTime(QDate(2024, i < 4 ? 2 : 3, 10 + i), QTime(9, 30)).toMSecsSinceEpoch();
+            if (i % 3 == 0) {
+                item.messageType = QStringLiteral("file");
+                item.text = QStringLiteral("fixture-report-%1.pdf").arg(i);
+                item.href = QStringLiteral("https://files.example.invalid/%1.pdf").arg(i);
+                item.fileSize = 48000 + i;
+            } else if (i % 3 == 1) {
+                item.messageType = QStringLiteral("image");
+                item.mediaUrl = QStringLiteral("https://media.example.invalid/%1.jpg").arg(i);
+            } else {
+                item.messageType = QStringLiteral("text");
+                item.text = QStringLiteral("https://link.example.invalid/page/%1").arg(i);
+            }
+            items.append(item);
+        }
+        client.messageModel()->mergeMessages(conv, items);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        QTRY_COMPARE_WITH_TIMEOUT(window->width(), 1040, 1000);
+        if (!client.ui()->showConversationInfo()) client.ui()->toggleConversationInfo();
+        TestSupport::waitForUiSettled(window, 400);
+        for (const char* section : {"reminders", "members", "media", "files", "links"}) {
+            client.ui()->openConversationInfoSection(QString::fromLatin1(section));
+            TestSupport::waitForUiSettled(window, 400);
+            QVERIFY(window->findChild<QQuickItem*>(QStringLiteral("infoDetailBack")) != nullptr);
+            window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_info_detail_%1.png").arg(QString::fromLatin1(section)));
+        }
+
+        client.reminderBoard()->openDetail(QStringLiteral("rem-1"));
+        QObject* dialog = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((dialog = window->findChild<QObject*>(QStringLiteral("reminderDetailDialog"))) != nullptr
+                                 && dialog->property("opened").toBool(), 3000);
+        auto* content = dialog->property("contentItem").value<QQuickItem*>();
+        QVERIFY(content != nullptr);
+        const auto item = [window](const char* name) { return window->findChild<QQuickItem*>(QString::fromLatin1(name)); };
+        QTRY_VERIFY_WITH_TIMEOUT(item("reminderMore") != nullptr && item("reminderMore")->isVisible(), 3000);
+        TestSupport::waitForUiSettled(window, 400);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_reminder_detail.png"));
+        auto* accept = item("reminderAccept");
+        auto* reject = item("reminderReject");
+        QVERIFY(accept != nullptr && reject != nullptr);
+        QVERIFY(qAbs(accept->width() - reject->width()) <= 1.0);
+        auto* emoji = item("reminderDetailEmoji");
+        auto* title = item("reminderDetailTitle");
+        QVERIFY(emoji != nullptr && title != nullptr);
+        QVERIFY(title->height() > emoji->height());
+        QVERIFY(qAbs(emoji->mapToItem(content, QPointF()).y() - title->mapToItem(content, QPointF()).y()) <= 4.0);
+        QCOMPARE(dialog->property("visiblePeople").toInt(), 7);
+        QCOMPARE(dialog->property("acceptedShown").toInt(), 7);
+        QCOMPARE(dialog->property("hiddenPeople").toInt(), 5);
+        QVERIFY(!item("reminderPeople")->property("overflowing").toBool());
+        dialog->setProperty("peopleExpanded", true);
+        TestSupport::waitForUiSettled(window, 200);
+        QCOMPARE(dialog->property("acceptedShown").toInt(), 12);
+        QVERIFY(item("reminderPeople")->property("overflowing").toBool());
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_reminder_detail_all.png"));
+        dialog->setProperty("peopleExpanded", false);
+        for (const char* name : {"reminderEdit", "reminderDelete"}) QVERIFY(item(name) != nullptr);
+        window->resize(360, 480);
+        TestSupport::waitForUiSettled(window, 400);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_reminder_detail_small.png"));
+        QVERIFY(dialog->property("height").toDouble() <= 480.0);
+        QVERIFY(dialog->property("visiblePeople").toInt() >= 3);
+        client.reminderBoard()->closeDetail();
+        if (client.ui()->showConversationInfo()) client.ui()->toggleConversationInfo();
+    }
+
+    void testPollDialogFitsContent() {
+        const auto option = [](int id, const char* text, const QJsonArray& voters) {
+            return QJsonObject{{"option_id", id}, {"content", text}, {"votes", voters.size()}, {"voted", false}, {"voters", voters}};
+        };
+        const QJsonObject poll{{"poll_id", 9901}, {"question", "Fixture poll question"}, {"creator", "u-a"}, {"num_vote", 3},
+                               {"options", QJsonArray{option(1, "Option A", {"u-a", "u-b"}), option(2, "Option B", {"u-c"})}}};
+        QJsonObject closedPoll = poll;
+        closedPoll["poll_id"] = 9902;
+        closedPoll["closed"] = true;
+        bool serveClosed = false;
+        TestSupport::LoopbackApi api([poll, closedPoll, &serveClosed](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/poll/detail"))) return TestSupport::jsonEnvelope(0, serveClosed ? closedPoll : poll);
+            return TestSupport::jsonEnvelope(0, QJsonArray{});
+        });
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.setGroupForTesting(QStringLiteral("g-poll-fit"), QStringLiteral("Fixture Poll Group"), QString());
+        client.selectConversation(QStringLiteral("g-poll-fit"), QStringLiteral("Fixture Poll Group"), QString());
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        for (const bool voters : {false, true}) {
+            client.polls()->openDialog(9901, QStringLiteral("g-poll-fit"), voters);
+            QQuickItem* card = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT((card = window->findChild<QQuickItem*>(QStringLiteral("pollVoteCard"))) != nullptr, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(client.polls()->object(9901)->property("loaded").toBool(), 3000);
+            TestSupport::waitForUiSettled(window, 400);
+            window->grabWindow().save(voters ? QStringLiteral(ZALOS_BUILD_DIR "/ui_poll_voters.png") : QStringLiteral(ZALOS_BUILD_DIR "/ui_poll_dialog.png"));
+            QVERIFY2(card->height() > 150 && card->height() < 460, qPrintable(QString::number(card->height())));
+            if (!voters) {
+                auto* actions = window->findChild<QQuickItem*>(QStringLiteral("pollActions"));
+                QVERIFY(actions != nullptr && actions->isVisible());
+                auto* share = window->findChild<QQuickItem*>(QStringLiteral("pollShareButton"));
+                QVERIFY(share != nullptr && share->isVisible());
+                QVERIFY(share->mapToItem(card, QPointF()).y() < 50);
+                QVERIFY(qAbs(actions->mapToItem(card, QPointF(actions->width() / 2, 0)).x() - card->width() / 2) <= 1.5);
+            }
+            auto* openBadge = window->findChild<QQuickItem*>(QStringLiteral("modalTitleBadge"));
+            QVERIFY(openBadge != nullptr && !openBadge->isVisible());
+            client.polls()->closeDialog();
+            QTest::qWait(100);
+        }
+        serveClosed = true;
+        client.polls()->openDialog(9902, QStringLiteral("g-poll-fit"));
+        QTRY_VERIFY_WITH_TIMEOUT(client.polls()->object(9902)->property("loaded").toBool(), 3000);
+        QCOMPARE(client.polls()->object(9902)->property("lockReason").toString(), QStringLiteral("closed"));
+        QQuickItem* badge = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((badge = window->findChild<QQuickItem*>(QStringLiteral("modalTitleBadge"))) != nullptr && badge->isVisible(), 3000);
+        TestSupport::waitForUiSettled(window, 400);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_poll_closed.png"));
+        client.polls()->closeDialog();
+        QTest::qWait(100);
+    }
+
+    void testCreatePollSwitchRowsToggleOnce() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.setGroupForTesting(QStringLiteral("g-poll-new"), QStringLiteral("Fixture Poll Group"), QString());
+        client.selectConversation(QStringLiteral("g-poll-new"), QStringLiteral("Fixture Poll Group"), QString());
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 860);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        client.ui()->openCreatePollModal();
+
+        const auto shown = [window](const char* name) { return findVisible(window->contentItem(), QLatin1String(name)); };
+        QTRY_VERIFY(shown("pollPinRow") != nullptr);
+        TestSupport::waitForUiSettled(window, 300);
+        const auto checked = [&shown](const char* name) { return shown(name)->property("checked").toBool(); };
+        const auto clickLabel = [&](const char* name) {
+            QQuickItem* row = shown(name);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row->mapToScene(QPointF(40, row->height() / 2.0)).toPoint());
+        };
+        const auto clickSwitch = [&](const char* name) {
+            QQuickItem* toggle = nullptr;
+            const QList<QQuickItem*> parts = shown(name)->childItems();
+            for (QQuickItem* part : parts) {
+                if (part->inherits("Zalos::Core::Paint::ToggleItem")) toggle = part;
+            }
+            QVERIFY(toggle != nullptr);
+            const QPointF middle(toggle->width() / 2.0, toggle->height() / 2.0);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, toggle->mapToScene(middle).toPoint());
+        };
+
+        QSignalSpy pinToggles(shown("pollPinRow"), SIGNAL(toggled(bool)));
+        QVERIFY(pinToggles.isValid());
+        QVERIFY(!checked("pollPinRow"));
+        clickSwitch("pollPinRow");
+        QCOMPARE(pinToggles.count(), 1);
+        QVERIFY(checked("pollPinRow"));
+        clickLabel("pollPinRow");
+        QCOMPARE(pinToggles.count(), 2);
+        QVERIFY(!checked("pollPinRow"));
+
+        QSignalSpy addToggles(shown("pollAddOptionRow"), SIGNAL(toggled(bool)));
+        QVERIFY(addToggles.isValid());
+        QVERIFY(checked("pollAddOptionRow"));
+        clickLabel("pollHideResultsRow");
+        QVERIFY(checked("pollHideResultsRow"));
+        QVERIFY(!shown("pollAddOptionRow")->isEnabled());
+        QVERIFY(!checked("pollAddOptionRow"));
+        clickSwitch("pollAddOptionRow");
+        clickLabel("pollAddOptionRow");
+        QCOMPARE(addToggles.count(), 0);
+        clickSwitch("pollHideResultsRow");
+        QVERIFY(!checked("pollHideResultsRow"));
+        QVERIFY(checked("pollAddOptionRow"));
+
+        QQuickItem* deadline = shown("pollDeadlineBox");
+        QVERIFY(deadline != nullptr);
+        QCOMPARE(shown("pollPinRow")->height(), 42.0);
+        client.ui()->closeCreatePollModal();
+    }
+
+    void testMutualGroupsFitAtScales() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        QVariantList groups;
+        for (int i = 0; i < 9; ++i) {
+            groups.append(QVariantMap{{"id", QStringLiteral("g-mut%1").arg(i)},
+                                      {"name", QStringLiteral("Fixture Mutual %1").arg(i)},
+                                      {"avatar", QString()},
+                                      {"memberCount", 10}});
+        }
+        client.viewProfile(QStringLiteral("u-mutual"));
+        client.profile()->setRelatedGroupsForTesting(groups);
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("cover"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        QTRY_COMPARE_WITH_TIMEOUT(window->width(), 1040, 1000);
+
+        QQuickItem* box = nullptr;
+        QQuickItem* list = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+            QList<QQuickItem*> boxes;
+            QList<QQuickItem*> lists;
+            findVisual(window->contentItem(), QStringLiteral("mutualGroupsBox"), boxes);
+            findVisual(window->contentItem(), QStringLiteral("mutualGroupsList"), lists);
+            if (boxes.size() == 1 && lists.size() == 1) {
+                box = boxes.first();
+                list = lists.first();
+            }
+            return list != nullptr;
+        }()), 2000);
+
+        for (const int pct : {100, 125, 150}) {
+            themeMgr.setInterfaceScalePercent(pct);
+            QTest::qWait(60);
+            const qreal rowH = std::round(36.0 * pct / 100.0);
+            const qreal gap = std::round(4.0 * pct / 100.0);
+
+            for (const bool expanded : {false, true}) {
+                box->setProperty("mutualExpanded", expanded);
+                QTest::qWait(60);
+                const int expectedRows = expanded ? 5 : 3;
+                const qreal expectedHeight = expectedRows * rowH + (expectedRows - 1) * gap;
+                QVERIFY2(qAbs(list->height() - expectedHeight) <= 1.5,
+                         qPrintable(QStringLiteral("scale=%1 expanded=%2 list height %3 != %4")
+                                    .arg(pct).arg(expanded).arg(list->height()).arg(expectedHeight)));
+
+                QList<QQuickItem*> rows;
+                findVisual(window->contentItem(), QStringLiteral("mutualGroupRow"), rows);
+                QVERIFY2(rows.size() >= expectedRows,
+                         qPrintable(QStringLiteral("scale=%1 expanded=%2 only %3 rows").arg(pct).arg(expanded).arg(rows.size())));
+                for (QQuickItem* row : std::as_const(rows)) {
+                    const qreal top = row->mapToItem(list, QPointF(0, 0)).y();
+                    if (top >= list->height() - 0.5) continue;
+                    QVERIFY2(top + row->height() <= list->height() + 0.5,
+                             qPrintable(QStringLiteral("scale=%1 expanded=%2 row bottom %3 > list %4")
+                                        .arg(pct).arg(expanded).arg(top + row->height()).arg(list->height())));
+                }
+            }
+        }
+
+        box->setProperty("mutualExpanded", false);
+        client.profile()->setRelatedGroupsForTesting(QVariantList());
+        client.ui()->setShowUserProfileModal(false);
+        themeMgr.setInterfaceScalePercent(100);
+    }
+
+    void testFriendRequestNotificationsAndContactsUi() {
+        QJsonArray items;
+        TestSupport::LoopbackApi api([&items](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friend/recommendsv2/list"))) {
+                return TestSupport::jsonEnvelope(0, QJsonObject{{QStringLiteral("recommItems"), items}});
+            }
+            return TestSupport::jsonEnvelope(0, QJsonObject{});
+        });
+
+        ZaloClient client;
+        ThemeManager themeMgr;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        QSettings().remove(QStringLiteral("friendRequests/seen/u-me"));
+        client.settings()->setNotifyFriendRequests(true);
+
+        QSignalSpy arrivedSpy(&client, &ZaloClient::friendRequestArrived);
+        QSignalSpy openedSpy(&client, &ZaloClient::friendRequestsOpened);
+
+        items = QJsonArray{
+            QJsonObject{
+                {QStringLiteral("recommType"), 2},
+                {QStringLiteral("dataInfo"), QJsonObject{
+                    {QStringLiteral("userId"), QStringLiteral("u-seed")},
+                    {QStringLiteral("displayName"), QStringLiteral("Fixture Seed")},
+                    {QStringLiteral("recommType"), 2},
+                    {QStringLiteral("recommInfo"), QJsonObject{{QStringLiteral("message"), QStringLiteral("Xin chào")}}}
+                }}
+            }
+        };
+        client.friendRequests()->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(client.contactModel()->inviteCount(), 1, 3000);
+        QCOMPARE(arrivedSpy.count(), 0);
+        QCOMPARE(client.friendRequests()->unreadCount(), 1);
+        client.friendRequests()->markSeen();
+        QCOMPARE(client.friendRequests()->unreadCount(), 0);
+        QCOMPARE(client.contactModel()->inviteCount(), 1);
+
+        items.append(QJsonObject{
+            {QStringLiteral("recommType"), 2},
+            {QStringLiteral("dataInfo"), QJsonObject{
+                {QStringLiteral("userId"), QStringLiteral("u-req")},
+                {QStringLiteral("displayName"), QStringLiteral("Fixture Requester")},
+                {QStringLiteral("recommType"), 2},
+                {QStringLiteral("recommInfo"), QJsonObject{{QStringLiteral("message"), QStringLiteral("Kết bạn nhé")}}}
+            }}
+        });
+        client.friendRequests()->refresh();
+        QTRY_COMPARE_WITH_TIMEOUT(arrivedSpy.count(), 1, 3000);
+        QCOMPARE(client.contactModel()->inviteCount(), 2);
+        QCOMPARE(client.friendRequests()->unreadCount(), 1);
+        QCOMPARE(arrivedSpy.last().at(0).toString(), QStringLiteral("u-req"));
+        QCOMPARE(arrivedSpy.last().at(1).toString(), QStringLiteral("Fixture Requester"));
+
+        client.triggerNotificationActionForTesting(QStringLiteral("friend_request:u-req"), QStringLiteral("default"), QString());
+        QCOMPARE(client.currentNavigationTab(), QStringLiteral("contacts"));
+        QCOMPARE(client.contactModel()->activeCategory(), QStringLiteral("invites"));
+        QCOMPARE(openedSpy.count(), 1);
+        QCOMPARE(client.friendRequests()->unreadCount(), 0);
+        QCOMPARE(client.contactModel()->inviteCount(), 2);
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("ZaloClient"), &client);
+        QQmlComponent comp(&engine);
+        comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("ContactsView"));
+        QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> viewObj(comp.create());
+        auto* viewItem = qobject_cast<QQuickItem*>(viewObj.get());
+        QVERIFY(viewItem != nullptr);
+        viewItem->setWidth(720);
+        viewItem->setHeight(600);
+        auto* contactsList = viewItem->findChild<QQuickItem*>(QStringLiteral("contactsList"));
+        QVERIFY(contactsList != nullptr);
+        QCOMPARE(contactsList->property("section").value<QObject*>()->property("property").toString(), QStringLiteral("name"));
+        auto* catBadge = viewItem->findChild<QQuickItem*>(QStringLiteral("catBadge_invites"));
+        auto* catCount = viewItem->findChild<QQuickItem*>(QStringLiteral("catCountText_invites"));
+        QVERIFY(catBadge != nullptr && catCount != nullptr);
+        QVERIFY(!catBadge->isVisible());
+        QVERIFY(catCount->isVisible());
+        QCOMPARE(catCount->property("text").toString(), QStringLiteral("2"));
+        int subCount = -1;
+        QMetaObject::invokeMethod(viewItem, "subTabCount", Q_RETURN_ARG(int, subCount), Q_ARG(QString, QStringLiteral("received")));
+        QCOMPARE(subCount, 2);
+        QSettings().remove(QStringLiteral("friendRequests/seen/u-me"));
+    }
+
+    void testContactsCategorySwitchDoesNotCrash() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+
+        QVector<Zalos::Core::Models::ContactItem> baseContacts;
+        for (int i = 0; i < 30; ++i) {
+            Zalos::Core::Models::ContactItem c;
+            c.id = QStringLiteral("u-f-%1").arg(i);
+            c.name = QString(QChar('A' + (i % 26))) + QStringLiteral(" Friend %1").arg(i);
+            c.category = QStringLiteral("friends");
+            baseContacts.append(c);
+        }
+        for (int i = 0; i < 10; ++i) {
+            Zalos::Core::Models::ContactItem c;
+            c.id = QStringLiteral("g-c-%1").arg(i);
+            c.name = QStringLiteral("Group %1").arg(i);
+            c.isGroup = true;
+            c.memberCount = 5;
+            c.category = QStringLiteral("groups");
+            baseContacts.append(c);
+        }
+        client.contactModel()->setContacts(baseContacts);
+        client.contactModel()->setCategoryFilter(QStringLiteral("friends"));
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("ZaloClient"), &client);
+
+        QQmlComponent comp(&engine);
+        comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("ContactsView"));
+        QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+
+        QQuickWindow win;
+        win.setWidth(960);
+        win.setHeight(640);
+        std::unique_ptr<QObject> viewObj(comp.create());
+        auto* viewItem = qobject_cast<QQuickItem*>(viewObj.get());
+        QVERIFY(viewItem != nullptr);
+        viewItem->setParentItem(win.contentItem());
+        viewItem->setWidth(win.width());
+        viewItem->setHeight(win.height());
+        QObject::connect(&win, &QQuickWindow::widthChanged, viewItem, [viewItem](int w) { viewItem->setWidth(w); });
+        QObject::connect(&win, &QQuickWindow::heightChanged, viewItem, [viewItem](int h) { viewItem->setHeight(h); });
+
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        QCoreApplication::processEvents();
+
+        auto findVisual = [](QQuickItem* root, const QString& name) -> QQuickItem* {
+            std::function<QQuickItem*(QQuickItem*)> walk = [&](QQuickItem* item) -> QQuickItem* {
+                if (!item) return nullptr;
+                if (item->objectName() == name) return item;
+                for (QQuickItem* child : item->childItems()) {
+                    if (auto* found = walk(child)) return found;
+                }
+                return nullptr;
+            };
+            return walk(root);
+        };
+        auto clickItem = [&](const QString& name) {
+            QQuickItem* item = findVisual(viewItem, name);
+            QVERIFY2(item != nullptr, qPrintable(QStringLiteral("Missing item %1").arg(name)));
+            QVERIFY2(item->isVisible(), qPrintable(QStringLiteral("Hidden item %1").arg(name)));
+            const QPoint pt = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5)).toPoint();
+            QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, pt);
+            QCoreApplication::processEvents();
+        };
+
+        auto* contactsList = findVisual(viewItem, QStringLiteral("contactsList"));
+        QVERIFY(contactsList != nullptr);
+        contactsList->setProperty("contentY", 400.0);
+        QTest::qWait(50);
+        contactsList->setProperty("contentY", 0.0);
+        QTest::qWait(50);
+
+        clickItem(QStringLiteral("contactCategory_invites"));
+        QCOMPARE(client.contactModel()->activeCategory(), QStringLiteral("invites"));
+
+        QVector<Zalos::Core::Models::ContactItem> withInvites = baseContacts;
+        for (int i = 0; i < 5; ++i) {
+            Zalos::Core::Models::ContactItem c;
+            c.id = QStringLiteral("u-inv-%1").arg(i);
+            c.name = QString(QChar('A' + i)) + QStringLiteral(" Inviter %1").arg(i);
+            c.category = QStringLiteral("invites");
+            c.subtitle = QStringLiteral("Xin chào");
+            withInvites.append(c);
+        }
+        client.contactModel()->setContacts(withInvites);
+
+        clickItem(QStringLiteral("contactCategory_friends"));
+        QCOMPARE(client.contactModel()->activeCategory(), QStringLiteral("friends"));
+        contactsList->setProperty("contentY", 400.0);
+        QTest::qWait(50);
+        contactsList->setProperty("contentY", 0.0);
+        QTest::qWait(50);
+
+        clickItem(QStringLiteral("contactCategory_invites"));
+        QCOMPARE(client.contactModel()->activeCategory(), QStringLiteral("invites"));
+
+        clickItem(QStringLiteral("contactCategory_groups"));
+        clickItem(QStringLiteral("contactCategory_invites"));
+        clickItem(QStringLiteral("contactCategory_friends"));
+        clickItem(QStringLiteral("contactCategory_invites"));
+
+        for (const QString& tab : {QStringLiteral("sent"), QStringLiteral("group_invites"),
+                                   QStringLiteral("recommended"), QStringLiteral("received")}) {
+            clickItem(QStringLiteral("inviteSubTab_") + tab);
+        }
+
+        win.resize(480, 640);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        clickItem(QStringLiteral("contactCategoryChip_friends"));
+        clickItem(QStringLiteral("contactCategoryChip_invites"));
+        QCOMPARE(client.contactModel()->activeCategory(), QStringLiteral("invites"));
+
+        QCOMPARE(contactsList->property("section").value<QObject*>()->property("property").toString(),
+                 QStringLiteral("name"));
+
+        auto* contentItem = contactsList->property("contentItem").value<QQuickItem*>();
+        QVERIFY(contentItem != nullptr);
+        auto* subTabsBar = findVisual(viewItem, QStringLiteral("inviteSubTabsBar"));
+        QVERIFY(subTabsBar != nullptr);
+        QTest::qWait(100);
+        const qreal barBottom = subTabsBar->mapToScene(QPointF(0, subTabsBar->height())).y();
+
+        std::function<void(QQuickItem*)> checkChildren = [&](QQuickItem* item) {
+            if (!item) return;
+            if (item->objectName() == QLatin1String("contactSectionHeader")) {
+                QVERIFY(!item->isVisible());
+                QCOMPARE(item->height(), 0.0);
+                QVERIFY(item->property("text").toString().isEmpty());
+            } else if (item->objectName() == QLatin1String("contactListRow") && item->isVisible()) {
+                const qreal rowTop = item->mapToScene(QPointF(0, 0)).y();
+                QVERIFY2(rowTop >= barBottom - 1.0,
+                         qPrintable(QStringLiteral("Invite row top %1 overlaps subTabsBar bottom %2").arg(rowTop).arg(barBottom)));
+            }
+            for (QQuickItem* child : item->childItems()) checkChildren(child);
+        };
+        checkChildren(contentItem);
+    }
+
+    void testContactRowInviteAndShareActions() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        const auto contact = [](const QString& id, const QString& name, const QString& category) {
+            Zalos::Core::Models::ContactItem c;
+            c.id = id;
+            c.name = name;
+            c.category = category;
+            c.isGroup = category == QLatin1String("groups");
+            c.memberCount = c.isGroup ? 5 : 0;
+            return c;
+        };
+        client.contactModel()->setContacts({
+            contact(QStringLiteral("u-friend"), QStringLiteral("Fixture Friend With A Longer Name"), QStringLiteral("friends")),
+            contact(QStringLiteral("u-stranger"), QStringLiteral("Fixture Stranger"), QStringLiteral("strangers")),
+            contact(QStringLiteral("u-oa"), QStringLiteral("Fixture Official"), QStringLiteral("oa")),
+            contact(QStringLiteral("u-deleted"), QStringLiteral("Fixture Deleted"), QStringLiteral("deleted")),
+            contact(QStringLiteral("g-one"), QStringLiteral("Fixture Group"), QStringLiteral("groups")),
+        });
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("ZaloClient"), &client);
+        QQmlComponent comp(&engine);
+        comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("ContactsView"));
+        QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+
+        QQuickWindow win;
+        win.resize(960, 640);
+        std::unique_ptr<QObject> viewObj(comp.create());
+        auto* viewItem = qobject_cast<QQuickItem*>(viewObj.get());
+        QVERIFY(viewItem != nullptr);
+        viewItem->setParentItem(win.contentItem());
+        viewItem->setSize(win.size());
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        std::function<QQuickItem*(QQuickItem*, const QString&)> findShown = [&](QQuickItem* item, const QString& name) -> QQuickItem* {
+            if (!item || !item->isVisible()) return nullptr;
+            if (item->objectName() == name) return item;
+            for (QQuickItem* child : item->childItems()) {
+                if (auto* found = findShown(child, name)) return found;
+            }
+            return nullptr;
+        };
+        const auto centerOf = [](QQuickItem* item) {
+            return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+        };
+        const auto hoverRow = [&](const QString& category) {
+            QTest::mouseMove(&win, QPoint(2, 2));
+            client.contactModel()->setCategoryFilter(category);
+            QTest::qWait(50);
+            QQuickItem* row = findShown(viewItem, QStringLiteral("contactListRow"));
+            if (row) QTest::mouseMove(&win, centerOf(row));
+            QTest::qWait(50);
+            return row;
+        };
+        const auto shows = [&](const QString& name) { return findShown(viewItem, name) != nullptr; };
+        const QString invite = QStringLiteral("contactAddToGroups");
+        const QString share = QStringLiteral("contactShareCard");
+        const QString profile = QStringLiteral("contactViewProfile");
+
+        QVERIFY(hoverRow(QStringLiteral("groups")) != nullptr);
+        QVERIFY(!shows(profile) && !shows(invite) && !shows(share));
+        QVERIFY(hoverRow(QStringLiteral("deleted")) != nullptr);
+        QVERIFY(!shows(profile) && !shows(invite) && !shows(share));
+        QVERIFY(hoverRow(QStringLiteral("oa")) != nullptr);
+        QVERIFY(!shows(profile) && !shows(invite) && shows(share));
+        QVERIFY(hoverRow(QStringLiteral("strangers")) != nullptr);
+        QVERIFY(shows(profile) && shows(invite) && shows(share));
+        QVERIFY(hoverRow(QStringLiteral("friends")) != nullptr);
+        QVERIFY(shows(profile) && shows(invite) && shows(share));
+        QVERIFY(findShown(viewItem, profile)->mapToScene(QPointF(0, 0)).x() < findShown(viewItem, invite)->mapToScene(QPointF(0, 0)).x());
+        win.grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_contact_row_actions.png"));
+
+        QTest::mouseMove(&win, centerOf(findShown(viewItem, share)));
+        QTest::qWait(50);
+        QVERIFY(shows(share) && findShown(viewItem, share)->property("hovered").toBool());
+        QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, centerOf(findShown(viewItem, share)));
+        QCOMPARE(client.ui()->forwardMode(), QStringLiteral("card"));
+        QCOMPARE(client.ui()->forwardCardUid(), QStringLiteral("u-friend"));
+        QVERIFY(client.currentConversationId().isEmpty());
+
+        const auto closeProfile = [&client]() {
+            client.ui()->setShowUserProfileModal(false);
+            return client.currentConversationId().isEmpty();
+        };
+        QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, centerOf(findShown(viewItem, profile)));
+        QVERIFY(client.ui()->showUserProfileModal());
+        QVERIFY(closeProfile());
+        for (const QString& category : {QStringLiteral("friends"), QStringLiteral("strangers")}) {
+            QQuickItem* personRow = hoverRow(category);
+            QVERIFY(personRow != nullptr);
+            QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier,
+                              personRow->mapToScene(QPointF(personRow->width() / 2, personRow->height() / 2)).toPoint());
+            QVERIFY2(client.ui()->showUserProfileModal(), qPrintable(category));
+            QVERIFY2(closeProfile(), qPrintable(category));
+        }
+        client.contactModel()->setCategoryFilter(QStringLiteral("friends"));
+        client.openContactAtRow(0);
+        QVERIFY(client.ui()->showUserProfileModal());
+        QVERIFY(closeProfile());
+
+        win.resize(360, 640);
+        viewItem->setSize(win.size());
+        QQuickItem* row = hoverRow(QStringLiteral("friends"));
+        QVERIFY(row != nullptr);
+        QQuickItem* inviteButton = findShown(viewItem, invite);
+        QVERIFY(inviteButton != nullptr);
+        QVERIFY(inviteButton->mapToItem(row, QPointF(0, 0)).x() >= 100.0);
+        win.grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_contact_row_actions_small.png"));
+
+        QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, centerOf(inviteButton));
+        QObject* popup = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((popup = viewItem->findChild<QObject*>(QStringLiteral("addToGroupsPopup"))) != nullptr, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), 3000);
+        QCOMPARE(popup->property("userId").toString(), QStringLiteral("u-friend"));
+        QVERIFY(client.currentConversationId().isEmpty());
+        QMetaObject::invokeMethod(popup, "close");
+
+        const QList<QPair<QString, QString>> chats{{QStringLiteral("groups"), QStringLiteral("g-one")},
+                                                   {QStringLiteral("oa"), QStringLiteral("u-oa")},
+                                                   {QStringLiteral("deleted"), QStringLiteral("u-deleted")}};
+        for (const auto& [category, id] : chats) {
+            client.contactModel()->setContacts({contact(id, QStringLiteral("Fixture Chat"), category)});
+            client.contactModel()->setCategoryFilter(category);
+            client.openContactAtRow(0);
+            QVERIFY2(!client.ui()->showUserProfileModal(), qPrintable(category));
+            QCOMPARE(client.currentConversationId(), id);
+        }
+    }
+
+    void testChatWithSelfOpensMyDocuments() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+
+        QSignalSpy notices(&client, &ZaloClient::notice);
+        client.openConversationWithContact(QStringLiteral("u-me"), QStringLiteral("Fixture Me"), QString());
+        QCOMPARE(notices.count(), 1);
+        QVERIFY(client.currentConversationId().isEmpty());
+        QVERIFY(!client.conversationModel()->contains(QStringLiteral("u-me")));
+
+        client.apiClient()->session()->setLoginInfoForTesting(QJsonObject{{"send2me_id", QStringLiteral("u-cloud")}});
+        client.openConversationWithContact(QStringLiteral("u-me"), QStringLiteral("Fixture Me"), QString());
+        QCOMPARE(client.currentConversationId(), QStringLiteral("u-cloud"));
+        QCOMPARE(client.currentConversationName(), QStringLiteral("My Documents"));
+        QVERIFY(!client.conversationModel()->contains(QStringLiteral("u-me")));
+
+        client.openConversationWithContact(QStringLiteral("u-friend"), QStringLiteral("Fixture Friend"), QString());
+        QCOMPARE(client.currentConversationId(), QStringLiteral("u-friend"));
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("ZaloClient"), &client);
+        QQmlComponent comp(&engine);
+        comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("AddFriendModal"));
+        QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
+        QQuickWindow win;
+        win.resize(960, 640);
+        std::unique_ptr<QObject> modalObj(comp.create());
+        auto* modal = qobject_cast<QQuickItem*>(modalObj.get());
+        QVERIFY(modal != nullptr);
+        modal->setParentItem(win.contentItem());
+        modal->setSize(win.size());
+        client.ui()->openAddFriend();
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/friend/profile/get"))) return TestSupport::jsonEnvelope(1);
+            return TestSupport::jsonEnvelope(0, QJsonObject{
+                {"uid", QStringLiteral("u-stranger")}, {"displayName", QStringLiteral("Fixture User")}, {"avatar", QString()}});
+        });
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        auto* input = modal->findChild<QQuickItem*>(QStringLiteral("addFriendSearchInput"));
+        auto* button = modal->findChild<QQuickItem*>(QStringLiteral("addFriendRequestButton"));
+        QVERIFY(input && button);
+        FriendSearch* search = client.people()->addFriend();
+        const auto resultShown = [&](const QString& myUid) {
+            client.setMyUidForTesting(myUid);
+            input->setProperty("text", QStringLiteral("0900 000 012"));
+            search->search();
+            return QTest::qWaitFor([&] { return search->hasResult(); }, 3000);
+        };
+        QVERIFY(resultShown(QStringLiteral("u-me")));
+        QCOMPARE(search->user()->subtitle(), QStringLiteral("0900000012"));
+        QVERIFY(button->isVisible());
+        QVERIFY(resultShown(QStringLiteral("u-stranger")));
+        QVERIFY(search->foundIsSelf());
+        QVERIFY(!button->isVisible());
+        QVERIFY(!client.people()->sidebar()->hasResult());
+
+        client.ui()->closeAddFriend();
+        client.ui()->openAddFriend();
+        QVERIFY(!search->hasResult());
+        QVERIFY(search->query().isEmpty());
+        client.ui()->closeAddFriend();
+    }
+
+    void testLinkedDevicesParsingAndAextFallback() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request& r) {
+            if (!r.target.contains(QStringLiteral("/api/devices/linked"))) return TestSupport::jsonEnvelope(1);
+            return TestSupport::jsonEnvelope(0, QJsonObject{
+                {"devices", QJsonObject{
+                    {"masterId", QStringLiteral("master-1")},
+                    {"lastUpdateTs", 1735689600000LL},
+                    {"companions", QJsonArray{
+                        QJsonObject{{"id", 42}, {"platform", 2}, {"status", 1}, {"expireTs", 1767225600000LL}},
+                        QJsonObject{{"id", 43}, {"platform", 1}, {"status", 0}, {"expireTs", 1767225600000LL}},
+                        QJsonObject{{"id", 44}, {"platform", 0}, {"status", 2}},
+                    }},
+                }},
+            });
+        });
+
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        QJsonObject info = api.loginInfo(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(info);
+
+        QJsonObject noAextInfo = info;
+        QJsonObject svcMap = noAextInfo.value(QStringLiteral("zpw_service_map_v3")).toObject();
+        svcMap.remove(QStringLiteral("aext"));
+        noAextInfo.insert(QStringLiteral("zpw_service_map_v3"), svcMap);
+        client.apiClient()->session()->setLoginInfoForTesting(noAextInfo);
+        const QStringList aextFallback = client.apiClient()->session()->serviceUrls(QStringLiteral("aext"));
+        QCOMPARE(aextFallback, QStringList{QStringLiteral("https://aextra-wpa.chat.zalo.me")});
+
+        client.apiClient()->session()->setLoginInfoForTesting(info);
+        client.devices()->refresh(false);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/devices/linked")), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(client.devices()->items().size(), 4, 3000);
+
+        const QVariantList devs = client.devices()->items();
+        QCOMPARE(devs.at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("master-1"));
+        QCOMPARE(devs.at(0).toMap().value(QStringLiteral("isCompanion")).toBool(), false);
+        QCOMPARE(devs.at(0).toMap().value(QStringLiteral("platformKind")).toString(), QStringLiteral("mobile"));
+
+        QCOMPARE(devs.at(1).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("42"));
+        QCOMPARE(devs.at(1).toMap().value(QStringLiteral("isCompanion")).toBool(), true);
+        QCOMPARE(devs.at(1).toMap().value(QStringLiteral("platformKind")).toString(), QStringLiteral("pc"));
+        QCOMPARE(devs.at(1).toMap().value(QStringLiteral("statusKind")).toString(), QStringLiteral("active"));
+        QVERIFY(!devs.at(1).toMap().value(QStringLiteral("expireText")).toString().isEmpty());
+
+        QCOMPARE(devs.at(2).toMap().value(QStringLiteral("platformKind")).toString(), QStringLiteral("web"));
+        QCOMPARE(devs.at(2).toMap().value(QStringLiteral("statusKind")).toString(), QStringLiteral("stale"));
+
+        QCOMPARE(devs.at(3).toMap().value(QStringLiteral("platformKind")).toString(), QStringLiteral("mobile"));
+        QCOMPARE(devs.at(3).toMap().value(QStringLiteral("statusKind")).toString(), QStringLiteral("deactivated"));
+
+        client.devices()->refresh(false);
+        QTest::qWait(50);
+        QCOMPARE(api.count(QStringLiteral("/api/devices/linked")), 1);
+
+        client.devices()->refresh(true);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/devices/linked")), 2, 3000);
+    }
+
+    void testSmartUserSearchAndSidebarLookup() {
+        TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friend/profile/get"))) {
+                if (r.target.contains(QStringLiteral("limit"))) {
+                    return TestSupport::jsonEnvelope(312);
+                }
+                return TestSupport::jsonEnvelope(0, QJsonObject{
+                    {"uid", QStringLiteral("u-phone-99")},
+                    {"displayName", QStringLiteral("Fixture Phone User")},
+                    {"avatar", QString()},
+                });
+            }
+            if (r.target.contains(QStringLiteral("/api/friend/search/by-user-name"))) {
+                return TestSupport::jsonEnvelope(0, QJsonObject{
+                    {"uid", QStringLiteral("u-uname-99")},
+                    {"displayName", QStringLiteral("Fixture Username User")},
+                    {"avatar", QString()},
+                });
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("0901234567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("901234567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("(090) 123-4567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("901 234 567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("+84 901 234 567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("+84 0901234567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("84901234567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("0084901234567")), QStringLiteral("84901234567"));
+        QCOMPARE(ZaloSession::normalizePhoneForSearch(QStringLiteral("+1 555 123 4567")), QStringLiteral("15551234567"));
+
+        QVERIFY(client.social()->looksLikePhone(QStringLiteral("0901234567")));
+        QVERIFY(client.social()->looksLikePhone(QStringLiteral("901234567")));
+        QVERIFY(client.social()->looksLikePhone(QStringLiteral("+84 90-123-4567")));
+        QVERIFY(!client.social()->looksLikePhone(QStringLiteral("12345")));
+        QVERIFY(!client.social()->looksLikePhone(QStringLiteral("Nguyen Van A")));
+        QCOMPARE(client.social()->normalizeUsernameQuery(QStringLiteral("  @@alice_dev ")), QStringLiteral("alice_dev"));
+
+        client.setUserForTesting(QStringLiteral("u-fr-1"), QString::fromUtf8("Nguyễn Văn An"), QString());
+        client.setUserForTesting(QStringLiteral("u-fr-hidden"), QString::fromUtf8("Nguyễn Ẩn"), QString());
+        client.setFriendsForTesting(QSet<QString>{QStringLiteral("u-fr-1"), QStringLiteral("u-fr-hidden")});
+        client.setHiddenThreadsForTesting(QSet<QString>{QStringLiteral("u-fr-hidden")});
+        const QVariantList localHits = client.people()->searchLocal(QStringLiteral("nguyen van"));
+        QCOMPARE(localHits.size(), 1);
+        QCOMPARE(localHits.first().toMap().value(QStringLiteral("uid")).toString(), QStringLiteral("u-fr-1"));
+        QCOMPARE(localHits.first().toMap().value(QStringLiteral("isFriend")).toBool(), true);
+
+        FriendSearch* search = client.people()->addFriend();
+        UserLookup* sidebar = client.people()->sidebar();
+        search->setText(QStringLiteral("  @alice_dev "));
+        search->search();
+        QVERIFY(search->busy());
+        QVERIFY(!sidebar->busy());
+        QTRY_VERIFY_WITH_TIMEOUT(search->hasResult(), 3000);
+        QCOMPARE(search->user()->uid(), QStringLiteral("u-uname-99"));
+        QCOMPARE(search->user()->subtitle(), QStringLiteral("@alice_dev"));
+        QVERIFY(!search->foundIsSelf());
+        QVERIFY(!sidebar->hasResult());
+
+        sidebar->find(QStringLiteral("0901 234 567"));
+        QTRY_VERIFY_WITH_TIMEOUT(sidebar->hasResult(), 3000);
+        QCOMPARE(sidebar->user()->uid(), QStringLiteral("u-phone-99"));
+        QCOMPARE(sidebar->user()->name(), QStringLiteral("Fixture Phone User"));
+        QCOMPARE(sidebar->user()->subtitle(), QStringLiteral("0901 234 567"));
+        QCOMPARE(search->user()->uid(), QStringLiteral("u-uname-99"));
+
+        sidebar->find(QStringLiteral("901234567"));
+        QTRY_VERIFY_WITH_TIMEOUT(sidebar->hasResult(), 3000);
+        QCOMPARE(api.count(QStringLiteral("/api/friend/profile/get")), 2);
+        QCOMPARE(sidebar->user()->uid(), QStringLiteral("u-phone-99"));
+
+        sidebar->clear();
+        QVERIFY(!sidebar->hasResult());
+        QVERIFY(sidebar->user()->uid().isEmpty());
+        QVERIFY(search->hasResult());
+    }
+
+    void testFriendSearchPicksPhoneUsernameOrLocalMatches() {
+        int phoneCode = 0;
+        TestSupport::LoopbackApi api([&phoneCode](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friend/profile/get"))) return TestSupport::jsonEnvelope(phoneCode);
+            if (r.target.contains(QStringLiteral("/api/friend/search/by-user-name"))) return TestSupport::jsonEnvelope(216);
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        client.setUserForTesting(QStringLiteral("u-fr-1"), QString::fromUtf8("Nguyễn Văn An"), QString());
+        client.setFriendsForTesting(QSet<QString>{QStringLiteral("u-fr-1")});
+        FriendSearch* search = client.people()->addFriend();
+        const QString byPhone = QStringLiteral("/api/friend/profile/get");
+        const QString byName = QStringLiteral("/api/friend/search/by-user-name");
+        const auto errorFor = [&](const QString& mode, const QString& text) {
+            search->setMode(mode);
+            search->setText(text);
+            search->search();
+            return QTest::qWaitFor([&] { return !search->busy(); }, 3000) ? search->error() : QStringLiteral("timeout");
+        };
+        const QString autoMode = QStringLiteral("auto");
+        const QString phoneMode = QStringLiteral("phone");
+        const QString nameMode = QStringLiteral("username");
+
+        QCOMPARE(errorFor(autoMode, QStringLiteral("  ")), QString::fromUtf8("Nhập tên, số điện thoại hoặc @username để tìm."));
+        QCOMPARE(errorFor(phoneMode, QString()), QString::fromUtf8("Vui lòng nhập số điện thoại để tìm kiếm."));
+        QCOMPARE(errorFor(nameMode, QStringLiteral("@")), QString::fromUtf8("Vui lòng nhập tên người dùng để tìm kiếm."));
+        QCOMPARE(errorFor(phoneMode, QStringLiteral("09012345")), QString::fromUtf8("Số điện thoại không hợp lệ (cần ít nhất 9 số)."));
+        QCOMPARE(errorFor(autoMode, QStringLiteral("nguyen van")), QString());
+        QCOMPARE(search->matches()->count(), 1);
+        QCOMPARE(api.count(byPhone) + api.count(byName), 0);
+
+        const QString noPhone = QString::fromUtf8("Số điện thoại chưa đăng ký Zalo hoặc không cho phép tìm kiếm.");
+        const QString limited = QString::fromUtf8("Bạn đã vượt quá giới hạn tìm kiếm theo số điện thoại trong giờ. Vui lòng thử lại sau.");
+        phoneCode = 216;
+        QCOMPARE(errorFor(autoMode, QStringLiteral("0901234567")), noPhone);
+        phoneCode = 312;
+        QCOMPARE(errorFor(autoMode, QStringLiteral("0901234567")), limited);
+        phoneCode = 313;
+        QCOMPARE(errorFor(phoneMode, QStringLiteral("0901234567")), limited);
+        QCOMPARE(api.count(byName), 0);
+
+        const QString noName = QString::fromUtf8("Không tìm thấy người dùng với tên này.");
+        QCOMPARE(errorFor(autoMode, QStringLiteral("fixture_nobody")), noName);
+        QCOMPARE(errorFor(nameMode, QStringLiteral("nguyen van")), noName);
+        QCOMPARE(api.count(byPhone), 3);
+        QCOMPARE(api.count(byName), 2);
+    }
+
+    void testPeopleFinderDropsStaleReplies() {
+        const auto person = [](const QString& uid) {
+            return TestSupport::jsonEnvelope(0, QJsonObject{{"uid", uid}, {"displayName", QStringLiteral("Fixture User")}, {"avatar", QString()}});
+        };
+        bool hold = true;
+        TestSupport::LoopbackApi api([&hold, person](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/friend/sendreq"))) return QByteArray();
+            if (r.target.contains(QStringLiteral("/api/friend/profile/get"))) return hold ? QByteArray() : person(QStringLiteral("u-new"));
+            return TestSupport::jsonEnvelope(1);
+        });
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+        FriendSearch* search = client.people()->addFriend();
+        UserLookup* sidebar = client.people()->sidebar();
+        const auto searchPhone = [&] {
+            search->setText(QStringLiteral("0901234567"));
+            search->search();
+        };
+
+        searchPhone();
+        QTRY_COMPARE_WITH_TIMEOUT(api.held(), 1, 3000);
+        hold = false;
+        search->reset();
+        QVERIFY(!search->busy());
+        searchPhone();
+        QTRY_VERIFY_WITH_TIMEOUT(search->hasResult(), 3000);
+        api.answerHeld(person(QStringLiteral("u-old")));
+        QTest::qWait(200);
+        QCOMPARE(search->user()->uid(), QStringLiteral("u-new"));
+        hold = true;
+
+        QSignalSpy finished(client.people(), &PeopleFinder::friendRequestFinished);
+        search->sendRequest(QStringLiteral("hello"));
+        QVERIFY(search->requestPending());
+        QTRY_COMPARE_WITH_TIMEOUT(api.held(), 1, 3000);
+        api.answerHeld(TestSupport::jsonEnvelope(0));
+        QTRY_VERIFY_WITH_TIMEOUT(search->requestOk(), 3000);
+        QVERIFY(!search->requestPending());
+        QCOMPARE(search->requestMessage(), QString::fromUtf8("Đã gửi lời mời kết bạn."));
+        QCOMPARE(finished.count(), 1);
+
+        search->sendRequest(QStringLiteral("hello"));
+        sidebar->find(QStringLiteral("0901234567"));
+        QTRY_COMPARE_WITH_TIMEOUT(api.held(), 2, 3000);
+        QSignalSpy searchChanged(search, &UserLookup::changed);
+        QSignalSpy requestChanged(search, &FriendSearch::requestChanged);
+        QSignalSpy sidebarChanged(sidebar, &UserLookup::changed);
+        client.logout();
+        QCOMPARE(searchChanged.count(), 1);
+        QCOMPARE(requestChanged.count(), 1);
+        QCOMPARE(sidebarChanged.count(), 1);
+        QVERIFY(!search->hasResult() && !search->requestPending() && search->query().isEmpty());
+        QVERIFY(search->user()->uid().isEmpty());
+        QVERIFY(!sidebar->busy());
+
+        client.setLoggedInForTesting(true);
+        api.answerHeld(person(QStringLiteral("u-late")));
+        QTest::qWait(200);
+        QVERIFY(!sidebar->hasResult() && sidebar->user()->uid().isEmpty());
+        QVERIFY(!search->requestOk() && search->requestMessage().isEmpty());
+        QCOMPARE(finished.count(), 1);
+    }
+
+    void testPriorityInbox() {
+        bool archiveShouldFail = true;
+        TestSupport::LoopbackApi api([&archiveShouldFail](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/archivedchat/update"))) {
+                return archiveShouldFail ? TestSupport::jsonEnvelope(1)
+                                         : TestSupport::jsonEnvelope(0);
+            }
+            if (r.target.contains(QStringLiteral("/api/setting/update"))) {
+                return TestSupport::jsonEnvelope(0);
+            }
+            return TestSupport::jsonEnvelope(1);
+        });
+
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.apiClient()->session()->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
+
+        ConversationItem conv1;
+        conv1.id = QStringLiteral("u-other-1");
+        conv1.name = QStringLiteral("Other User");
+        conv1.unreadCount = 4;
+        client.conversationModel()->upsertConversation(conv1);
+
+        QCOMPARE(client.splitPriorityInbox(), true);
+        client.archiveConversation(QStringLiteral("u-other-1"), true);
+        QCOMPARE(client.isConversationArchived(QStringLiteral("u-other-1")), true);
+        QCOMPARE(client.conversationModel()->archivedUnreadCount(), 4);
+
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/archivedchat/update")), 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(client.isConversationArchived(QStringLiteral("u-other-1")), false, 3000);
+        QCOMPARE(client.conversationModel()->archivedUnreadCount(), 0);
+
+        archiveShouldFail = false;
+        client.archiveConversation(QStringLiteral("u-other-1"), true);
+        QCOMPARE(client.isConversationArchived(QStringLiteral("u-other-1")), true);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/archivedchat/update")), 2, 3000);
+        QCOMPARE(client.isConversationArchived(QStringLiteral("u-other-1")), true);
+        QCOMPARE(client.conversationModel()->archivedUnreadCount(), 4);
+
+        client.applyServerSettingsForTesting(QJsonObject{{"archivedChatStatus", 0}});
+        QCOMPARE(client.splitPriorityInbox(), false);
+        QCOMPARE(client.conversationModel()->archivedUnreadCount(), 0);
+
+        client.setSplitPriorityInbox(true);
+        QCOMPARE(client.splitPriorityInbox(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(api.count(QStringLiteral("/api/setting/update")), 1, 3000);
+    }
+
+    void testGroupAvatarShowsAtMostFourMembers() {
+        const QVariantMap named{{QStringLiteral("name"), QStringLiteral("Member One")}};
+        const QVariantMap unnamed{{QStringLiteral("name"), QString()}, {QStringLiteral("avatar"), QString()}};
+        const auto shown = [](const QVariantList& members, int memberCount) {
+            Zalos::Core::Paint::AvatarItem avatar;
+            avatar.setMemberCount(memberCount);
+            avatar.setMemberAvatars(members);
+            return avatar.isComposite() ? avatar.shownMembers() : 0;
+        };
+        QCOMPARE(shown({named, unnamed}, 2), 2);
+        QCOMPARE(shown({named, named, named, named, named, named}, 6), 3);
+        QCOMPARE(shown({named, named, named, named, named, named}, 4), 4);
+        QCOMPARE(shown({}, 6), 0);
+    }
+};
+
+int runSocialTests(int argc, char** argv) { return runSuite<TestSystemSocial>(argc, argv); }
+
+#include "test_system_social.moc"

@@ -1,11 +1,10 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
-ApplicationWindow {
+T.ApplicationWindow {
     id: mainWindow
     visible: !ZaloClient.launchHidden
     width: 1040
@@ -17,38 +16,43 @@ ApplicationWindow {
     font.family: Theme.fontFamily
 
     readonly property bool isCompactMode: width < Theme.dp(720)
-    readonly property bool isShortMode: height < Theme.dp(600)
     readonly property bool isChatFocused: isCompactMode && ZaloClient.currentNavigationTab === "messages"
                                           && ZaloClient.currentConversationId !== ""
-    property bool shortcutsHelpOpen: false
-    readonly property bool anyModalOpen: mainWindow.shortcutsHelpOpen
-                                      || ZaloClient.showUserProfileModal
-                                      || ZaloClient.pollDialogId > 0
-                                      || ZaloClient.showSettingsModal
-                                      || ZaloClient.showAddFriendModal
-                                      || ZaloClient.showCreateGroupModal
-                                      || ZaloClient.showForwardModal
-                                      || ZaloClient.showCreatePollModal
-                                      || ZaloClient.groupAdmin.manageOpen
-                                      || ZaloClient.groupAdmin.joinOpen
-                                      || ZaloClient.labels.manageOpen
-                                      || ZaloClient.showBusinessToolsModal
-    readonly property real callBarInset: callOverlayLoader.item && !callOverlayLoader.item.minimized ? callOverlayLoader.item.controlBarHeight : 0
-    function closeTopModal(): void {
-        if (mainWindow.shortcutsHelpOpen) mainWindow.shortcutsHelpOpen = false;
-        else if (ZaloClient.showUserProfileModal) ZaloClient.closeUserProfile();
-        else if (ZaloClient.pollDialogId > 0) ZaloClient.closePollDialog();
-        else if (ZaloClient.showSettingsModal) ZaloClient.closeSettings();
-        else if (ZaloClient.showAddFriendModal) ZaloClient.closeAddFriend();
-        else if (ZaloClient.showCreateGroupModal) ZaloClient.closeCreateGroup();
-        else if (ZaloClient.showForwardModal) ZaloClient.closeForwardModal();
-        else if (ZaloClient.showCreatePollModal) ZaloClient.closeCreatePollModal();
-        else if (ZaloClient.groupAdmin.manageOpen) ZaloClient.groupAdmin.closeManage();
-        else if (ZaloClient.groupAdmin.joinOpen) ZaloClient.groupAdmin.closeJoin();
-        else if (ZaloClient.labels.manageOpen) ZaloClient.labels.manageOpen = false;
-        else if (ZaloClient.showBusinessToolsModal) ZaloClient.closeBusinessTools();
+    readonly property bool anyModalOpen: ZaloClient.ui.anyModalOpen
+    onAnyModalOpenChanged: if (mainWindow.anyModalOpen) UiWindow.dismissMenusRequested()
+    Connections {
+        target: ImageViewerState
+        function onOpenChanged(): void {
+            if (ImageViewerState.open) UiWindow.dismissMenusRequested();
+        }
     }
-    readonly property bool wheelZoomSuppressed: ImageViewerState.open || ZaloClient.appLock.locked
+    readonly property CallStageItem callStage: callOverlayLoader.item as CallStageItem
+    readonly property real callBarInset: mainWindow.callStage ? mainWindow.callStage.barInset : 0
+    function paneHasFocus(pane: Item): bool {
+        let item = mainWindow.activeFocusItem;
+        while (item) {
+            if (item === pane) return true;
+            item = item.parent;
+        }
+        return false;
+    }
+    function cyclePane(): void {
+        const chat = chatAreaLoader.item as ChatArea;
+        if (!chat) return;
+        if (mainWindow.paneHasFocus(chatAreaLoader)) sidebar.focusConversationList();
+        else chat.focusComposer();
+    }
+    Connections {
+        target: ZaloClient.ui
+        function onProfileCloseRequested(): void {
+            if (!(profileOverlay.item && (profileOverlay.item as UserProfileModal).cancelEditing())) ZaloClient.ui.showUserProfileModal = false;
+        }
+        function onPollCloseRequested(): void {
+            if (pollOverlay.item) (pollOverlay.item as PollVoteDialog).requestClose();
+            else ZaloClient.polls.closeDialog();
+        }
+    }
+    readonly property bool wheelZoomSuppressed: ImageViewerState.open || ZaloClient.appLock.locked || ZaloClient.screenshot.previewOpen
     function showScaleNotice(pct: int): void {
         noticeText.text = I18n.t("Tỉ lệ giao diện: %1%", "Interface scale: %1%").arg(pct);
         noticeBox.visible = true;
@@ -57,40 +61,61 @@ ApplicationWindow {
     }
     function applyZoomStep(delta: int): void {
         if (mainWindow.wheelZoomSuppressed) return;
-        const pct = delta === 0 ? ZaloClient.resetInterfaceScale() : ZaloClient.stepInterfaceScale(delta);
+        const pct = delta === 0 ? ZaloClient.settings.resetInterfaceScale() : ZaloClient.settings.stepInterfaceScale(delta);
         mainWindow.showScaleNotice(pct);
     }
-    readonly property bool inActiveCall: !!(ZaloClient.calls && ZaloClient.calls.phase.length > 0 && ZaloClient.calls.phase !== "ended")
+    readonly property bool inActiveCall: !!(ZaloClient.calls.phase !== "" && ZaloClient.calls.phase !== "ended")
     property bool forceQuit: false
     property int preHideVisibility: Window.AutomaticVisibility
     property int preScreenshotVisibility: Window.AutomaticVisibility
     property int lastShownVisibility: Window.Windowed
+    property var startupGeometry: null
 
-    flags: ZaloClient.customWindowFrameActive ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
+    flags: ZaloClient.settings.customWindowFrameActive ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
-    header: WindowTitleBar {
-        window: mainWindow
-        visible: ZaloClient.customWindowFrameActive && mainWindow.visibility !== Window.FullScreen
+    header: Loader {
+        active: ZaloClient.settings.customWindowFrameActive
+        visible: active && mainWindow.visibility !== Window.FullScreen
+        width: mainWindow.width
         height: visible ? implicitHeight : 0
+        sourceComponent: WindowTitleBar {
+            window: mainWindow
+        }
     }
 
     WindowResizeFrame {
-        parent: Overlay.overlay
+        parent: T.Overlay.overlay
         window: mainWindow
-        visible: ZaloClient.customWindowFrameActive
+        visible: ZaloClient.settings.customWindowFrameActive
+    }
+
+    Binding {
+        target: UiWindow
+        property: "anyModalOpen"
+        value: mainWindow.anyModalOpen
+    }
+    Binding {
+        target: UiWindow
+        property: "isChatFocused"
+        value: mainWindow.isChatFocused
     }
 
     Component.onCompleted: {
         UiWindow.window = mainWindow
+        ZaloClient.screenshot.registerWindow(mainWindow)
         I18n.setLanguage(ZaloClient.appLanguage)
-        var geom = ZaloClient.windowGeometry()
-        if (geom.width && geom.width >= minimumWidth) mainWindow.width = geom.width
-        if (geom.height && geom.height >= minimumHeight) mainWindow.height = geom.height
-        if (geom.hasPosition) {
-            mainWindow.x = geom.x
-            mainWindow.y = geom.y
+        mainWindow.startupGeometry = ZaloClient.settings.windowGeometry()
+        if (VariantRoles.roleNumber(mainWindow.startupGeometry, "width") >= mainWindow.minimumWidth)
+            mainWindow.width = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "width"))
+        if (VariantRoles.roleNumber(mainWindow.startupGeometry, "height") >= mainWindow.minimumHeight)
+            mainWindow.height = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "height"))
+        if (VariantRoles.roleBool(mainWindow.startupGeometry, "hasPosition")) {
+            mainWindow.x = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "x"))
+            mainWindow.y = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "y"))
         }
-        if (geom.maximized) mainWindow.visibility = Window.Maximized
+        if (VariantRoles.roleBool(mainWindow.startupGeometry, "maximized"))
+            mainWindow.visibility = Window.Maximized
+        mainWindow.startupGeometry = null
         ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
         mainWindow.ensureLoginWindowHeight()
     }
@@ -98,7 +123,7 @@ ApplicationWindow {
     function ensureLoginWindowHeight(): void {
         if (!loginLoader.active || !loginLoader.item) return;
         if (mainWindow.visibility !== Window.Windowed && mainWindow.visibility !== Window.AutomaticVisibility) return;
-        var needed = loginLoader.item.requiredContentHeight || 0;
+        var needed = (loginLoader.item as LoginView).requiredContentHeight || 0;
         var avail = Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight - 40 : needed;
         var target = Math.min(needed, avail);
         if (target > mainWindow.height) {
@@ -108,9 +133,9 @@ ApplicationWindow {
 
     function recordGeometry(): void {
         if (mainWindow.visibility === Window.Maximized) {
-            ZaloClient.saveWindowGeometry(mainWindow.x, mainWindow.y, mainWindow.width, mainWindow.height, true)
+            ZaloClient.settings.saveWindowGeometry(mainWindow.x, mainWindow.y, mainWindow.width, mainWindow.height, true)
         } else if (mainWindow.visibility === Window.Windowed || mainWindow.visibility === Window.AutomaticVisibility) {
-            ZaloClient.saveWindowGeometry(mainWindow.x, mainWindow.y, mainWindow.width, mainWindow.height, false)
+            ZaloClient.settings.saveWindowGeometry(mainWindow.x, mainWindow.y, mainWindow.width, mainWindow.height, false)
         }
     }
 
@@ -120,8 +145,9 @@ ApplicationWindow {
     onHeightChanged: geomSaveTimer.restart()
     onVisibilityChanged: {
         recordGeometry()
-        if (visibility === Window.Windowed || visibility === Window.Maximized || visibility === Window.FullScreen)
-            lastShownVisibility = visibility
+        const shown = mainWindow.visibility
+        if (shown === Window.Windowed || shown === Window.Maximized || shown === Window.FullScreen)
+            lastShownVisibility = shown
         ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
     }
     onVisibleChanged: {
@@ -199,7 +225,7 @@ ApplicationWindow {
             mainWindow.hideToTray();
         } else {
             mainWindow.recordGeometry();
-            if (callOverlayLoader.item) callOverlayLoader.item.minimized = true;
+            if (mainWindow.callStage) mainWindow.callStage.minimized = true;
             mainWindow.showMinimized();
         }
     }
@@ -212,31 +238,32 @@ ApplicationWindow {
         }
     }
 
-    onClosing: (close) => {
+    onClosing: function(close: CloseEvent) {
         if (mainWindow.forceQuit) return;
         mainWindow.recordGeometry();
         if (mainWindow.inActiveCall) {
             close.accepted = false;
             mainWindow.minimizeOrHideForCall();
-        } else if (ZaloClient.closeToTray && ZaloClient.trayAvailable) {
+        } else if (ZaloClient.settings.closeToTray && ZaloClient.trayAvailable) {
             close.accepted = false;
             mainWindow.hideToTray();
         }
     }
 
     function showAndActivate(): void {
-        if (mainWindow.preHideVisibility === Window.FullScreen) {
+        const minimized = mainWindow.visibility === Window.Minimized;
+        if (!mainWindow.visible && mainWindow.preHideVisibility === Window.FullScreen) {
             mainWindow.showFullScreen();
-        } else if (mainWindow.preHideVisibility === Window.Maximized) {
+        } else if (!mainWindow.visible && mainWindow.preHideVisibility === Window.Maximized) {
             mainWindow.showMaximized();
-        } else if (mainWindow.visibility === Window.Minimized) {
+        } else if (minimized) {
             if (mainWindow.lastShownVisibility === Window.FullScreen)
                 mainWindow.showFullScreen();
             else if (mainWindow.lastShownVisibility === Window.Maximized)
                 mainWindow.showMaximized();
             else
                 mainWindow.showNormal();
-        } else {
+        } else if (!mainWindow.visible) {
             mainWindow.show();
         }
         mainWindow.preHideVisibility = Window.AutomaticVisibility;
@@ -244,93 +271,84 @@ ApplicationWindow {
         mainWindow.requestActivate();
     }
 
-    Rectangle {
-        id: startupSplash
+    Loader {
+        objectName: "startupSplashLoader"
         anchors.fill: parent
-        color: ThemeManager.backgroundColor
-        visible: ZaloClient.isRestoringSession && !ZaloClient.isLoggedIn && !ZaloClient.isOfflineMode
         z: 999
+        active: ZaloClient.isRestoringSession && !ZaloClient.isLoggedIn && !ZaloClient.isOfflineMode
+        sourceComponent: Rectangle {
+            id: startupSplash
+            color: ThemeManager.backgroundColor
 
-        ColumnLayout {
-            anchors.centerIn: parent
-            spacing: 16
+            ColumnLayout {
+                anchors.centerIn: parent
+                spacing: 16
 
-            Image {
-                Layout.alignment: Qt.AlignHCenter
-                source: "qrc:/Zalos/assets/icons/zalos.svg"
-                sourceSize.width: Math.ceil(80 * Screen.devicePixelRatio)
-                sourceSize.height: Math.ceil(80 * Screen.devicePixelRatio)
-                width: 80
-                height: 80
-                smooth: true
-                mipmap: true
+                Image {
+                    Layout.alignment: Qt.AlignHCenter
+                    source: "qrc:/Zalos/assets/icons/zalos.svg"
+                    sourceSize.width: Math.ceil(80 * Screen.devicePixelRatio)
+                    sourceSize.height: Math.ceil(80 * Screen.devicePixelRatio)
+                    width: 80
+                    height: 80
+                    smooth: true
 
-                SequentialAnimation on scale {
-                    running: startupSplash.visible && mainWindow.visible && mainWindow.visibility !== Window.Minimized
-                    loops: Animation.Infinite
-                    PropertyAnimation { to: 1.05; duration: 800; easing.type: Easing.InOutQuad }
-                    PropertyAnimation { to: 1.0; duration: 800; easing.type: Easing.InOutQuad }
-                }
-            }
-
-            Text {
-                Layout.alignment: Qt.AlignHCenter
-                text: "Zalos"
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontDisplay
-                font.weight: Font.DemiBold
-                color: Theme.zaloBlue
-            }
-
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 8
-
-                Row {
-                    spacing: 4
-                    Repeater {
-                        model: 3
-                        Rectangle {
-                            id: splashDot
-                            required property int index
-                            width: 6
-                            height: 6
-                            radius: 3
-                            color: Theme.zaloBlue
-                            SequentialAnimation on y {
-                                running: startupSplash.visible && mainWindow.visible && mainWindow.visibility !== Window.Minimized
-                                loops: Animation.Infinite
-                                PauseAnimation { duration: splashDot.index * 140 }
-                                PropertyAnimation { to: -5; duration: 280; easing.type: Easing.OutQuad }
-                                PropertyAnimation { to: 0; duration: 280; easing.type: Easing.InQuad }
-                                PauseAnimation { duration: (2 - splashDot.index) * 140 }
-                            }
-                        }
+                    SequentialAnimation on scale {
+                        running: startupSplash.visible && mainWindow.visible && mainWindow.visibility !== Window.Minimized
+                        loops: Animation.Infinite
+                        PropertyAnimation { to: 1.05; duration: 800; easing.type: Easing.InOutQuad }
+                        PropertyAnimation { to: 1.0; duration: 800; easing.type: Easing.InOutQuad }
                     }
                 }
 
-                Text {
-                    text: ZaloClient.loginStatusMessage.length > 0 ? ZaloClient.loginStatusMessage
-                                                                 : I18n.t("Đang kết nối tới máy chủ...", "Connecting to server...")
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    color: ThemeManager.secondaryTextColor
+                ZText {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: "Zalos"
+                    font.pixelSize: Theme.fontDisplay
+                    font.weight: Font.DemiBold
+                    color: Theme.zaloBlue
                 }
-            }
 
-            Text {
-                Layout.alignment: Qt.AlignHCenter
-                visible: ZaloClient.hasLoginError
-                text: I18n.t("Đăng nhập bằng tài khoản khác", "Sign in with another account")
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                font.underline: switchAccountMouse.containsMouse
-                color: Theme.zaloBlue
-                MouseArea {
-                    id: switchAccountMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 8
+
+                    Row {
+                        spacing: 4
+                        Repeater {
+                            model: 3
+                            Rectangle {
+                                id: splashDot
+                                required property int index
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: Theme.zaloBlue
+                                SequentialAnimation on y {
+                                    running: startupSplash.visible && mainWindow.visible && mainWindow.visibility !== Window.Minimized
+                                    loops: Animation.Infinite
+                                    PauseAnimation { duration: splashDot.index * 140 }
+                                    PropertyAnimation { to: -5; duration: 280; easing.type: Easing.OutQuad }
+                                    PropertyAnimation { to: 0; duration: 280; easing.type: Easing.InQuad }
+                                    PauseAnimation { duration: (2 - splashDot.index) * 140 }
+                                }
+                            }
+                        }
+                    }
+
+                    ZText {
+                        text: ZaloClient.loginStatusMessage !== "" ? ZaloClient.loginStatusMessage
+                                                                     : I18n.t("Đang kết nối tới máy chủ...", "Connecting to server...")
+                        color: ThemeManager.secondaryTextColor
+                    }
+                }
+
+                ZLinkText {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: ZaloClient.hasLoginError
+                    text: I18n.t("Đăng nhập bằng tài khoản khác", "Sign in with another account")
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.zaloBlue
                     onClicked: ZaloClient.logout()
                 }
             }
@@ -341,7 +359,7 @@ ApplicationWindow {
         id: loginLoader
         active: !ZaloClient.isLoggedIn && !ZaloClient.isRestoringSession && !ZaloClient.isOfflineMode
         anchors.fill: parent
-        source: active ? Qt.resolvedUrl("LoginView.qml") : ""
+        source: active ? Qt.resolvedUrl("auth/LoginView.qml") : ""
         onLoaded: mainWindow.ensureLoginWindowHeight()
     }
 
@@ -353,11 +371,9 @@ ApplicationWindow {
         NavigationRail {
             id: navigationRail
             objectName: "navigationRail"
-            onShortcutsRequested: mainWindow.shortcutsHelpOpen = true
-            onLogoutRequested: {
-                clearMediaOnLogoutCheck.checked = false;
-                logoutConfirmDialog.open();
-            }
+            portraitWindow: mainWindow.height > mainWindow.width
+            onShortcutsRequested: ZaloClient.ui.showShortcutsHelp = true
+            onLogoutRequested: mainWindow.openLogoutDialog()
             visible: !mainWindow.isChatFocused
             Layout.preferredWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
             z: 10
@@ -375,6 +391,7 @@ ApplicationWindow {
             Sidebar {
                 id: sidebar
                 visible: !mainWindow.isCompactMode || ZaloClient.currentConversationId === ""
+                onFocusChatRequested: if (chatAreaLoader.item) (chatAreaLoader.item as ChatArea).focusComposer()
                 Layout.preferredWidth: mainWindow.isCompactMode
                                        ? -1
                                        : Math.max(Theme.dp(260), Math.min(Theme.sidebarWidth, Math.round(mainWindow.width * 0.34)))
@@ -390,16 +407,22 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: Theme.dp(260)
-                source: active ? Qt.resolvedUrl("WelcomeArea.qml") : ""
+                source: active ? Qt.resolvedUrl("auth/WelcomeArea.qml") : ""
             }
 
             Loader {
+                id: chatAreaLoader
                 active: ZaloClient.currentConversationId !== ""
                 visible: active
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumWidth: Theme.dp(260)
-                source: active ? Qt.resolvedUrl("ChatArea.qml") : ""
+                source: active ? Qt.resolvedUrl("chat/ChatArea.qml") : ""
+            }
+            Connections {
+                target: chatAreaLoader.item as ChatArea
+                ignoreUnknownSignals: true
+                function onFocusSidebarRequested(): void { sidebar.focusConversationList(); }
             }
         }
 
@@ -408,15 +431,7 @@ ApplicationWindow {
             visible: active
             Layout.fillWidth: true
             Layout.fillHeight: true
-            source: active ? Qt.resolvedUrl("ContactsView.qml") : ""
-        }
-
-        Loader {
-            active: ZaloClient.currentNavigationTab === "cloud"
-            visible: active
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            source: active ? Qt.resolvedUrl("CloudView.qml") : ""
+            source: active ? Qt.resolvedUrl("sidebar/ContactsView.qml") : ""
         }
 
         Loader {
@@ -424,7 +439,8 @@ ApplicationWindow {
             visible: active
             Layout.fillWidth: true
             Layout.fillHeight: true
-            source: active ? Qt.resolvedUrl("KikiView.qml") : ""
+            Layout.minimumWidth: 0
+            source: active ? Qt.resolvedUrl("modals/KikiView.qml") : ""
         }
     }
 
@@ -435,13 +451,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Esc"
         enabled: mainWindow.anyModalOpen && !ZaloClient.appLock.locked && !ImageViewerState.open
-        onActivated: mainWindow.closeTopModal()
+        onActivated: ZaloClient.ui.closeTopModal()
     }
 
     Shortcut {
         sequences: ZaloClient.shortcuts.keySequences("privacy.antiPeeking")
         enabled: mainWindow.shortcutsLive
-        onActivated: ZaloClient.setAntiPeeking(!ZaloClient.antiPeeking)
+        onActivated: ZaloClient.settings.antiPeeking = !ZaloClient.settings.antiPeeking
     }
     Shortcut {
         sequences: ZaloClient.shortcuts.keySequences("chat.next")
@@ -452,6 +468,16 @@ ApplicationWindow {
         sequences: ZaloClient.shortcuts.keySequences("chat.previous")
         enabled: mainWindow.shortcutsLive
         onActivated: ZaloClient.selectAdjacentConversation(-1)
+    }
+    Shortcut {
+        sequences: ZaloClient.shortcuts.keySequences("chat.nextPane")
+        enabled: mainWindow.shortcutsLive && chatAreaLoader.active
+        onActivated: mainWindow.cyclePane()
+    }
+    Shortcut {
+        sequences: ZaloClient.shortcuts.keySequences("chat.previousPane")
+        enabled: mainWindow.shortcutsLive && chatAreaLoader.active
+        onActivated: mainWindow.cyclePane()
     }
     Repeater {
         model: 5
@@ -467,7 +493,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequences: ZaloClient.shortcuts.keySequences("composer.voice")
-        enabled: mainWindow.shortcutsLive && ZaloClient.currentConversationId.length > 0
+        enabled: mainWindow.shortcutsLive && ZaloClient.currentConversationId !== ""
         onActivated: {
             if (ZaloClient.voiceRecorder.recording) ZaloClient.voiceRecorder.stop();
             else ZaloClient.voiceRecorder.start();
@@ -491,9 +517,14 @@ ApplicationWindow {
         onActivated: ZaloClient.requestScreenshot(false)
     }
     Shortcut {
+        sequences: ZaloClient.shortcuts.keySequences("app.screenshotWindow")
+        enabled: mainWindow.shortcutsLive
+        onActivated: ZaloClient.screenshot.captureZalosWindow()
+    }
+    Shortcut {
         sequences: ZaloClient.shortcuts.keySequences("app.shortcuts")
-        enabled: !ZaloClient.appLock.locked && (mainWindow.shortcutsLive || mainWindow.shortcutsHelpOpen)
-        onActivated: mainWindow.shortcutsHelpOpen = !mainWindow.shortcutsHelpOpen
+        enabled: !ZaloClient.appLock.locked && (mainWindow.shortcutsLive || ZaloClient.ui.showShortcutsHelp)
+        onActivated: ZaloClient.ui.showShortcutsHelp = !ZaloClient.ui.showShortcutsHelp
     }
     Shortcut {
         sequences: ZaloClient.shortcuts.keySequences("app.quit")
@@ -520,7 +551,7 @@ ApplicationWindow {
 
     Connections {
         target: ZaloClient
-        function onNotice(message) {
+        function onNotice(message: string): void {
             noticeText.text = message;
             noticeBox.visible = true;
             noticeTimer.interval = 4000;
@@ -529,72 +560,233 @@ ApplicationWindow {
         function onInterfaceZoomRequested(delta: int): void {
             mainWindow.applyZoomStep(delta);
         }
+        function onFriendRequestArrived(uid: string, name: string, avatar: string, message: string): void {
+            friendToast.senderName = name;
+            friendToast.requestMessage = message;
+            friendToast.visible = true;
+            friendToastTimer.restart();
+        }
     }
 
     Rectangle {
-        id: undoDeleteBar
-        objectName: "undoDeleteBar"
-        visible: ZaloClient.pendingDeleteConversation.length > 0
-        z: 2501
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Theme.dp(24) + mainWindow.callBarInset + (noticeBox.visible ? noticeBox.height + Theme.dp(8) : 0)
-        width: Math.min(parent.width - Theme.dp(32), undoRow.implicitWidth + Theme.dp(24))
-        height: Theme.dp(44)
-        radius: Theme.dp(8)
-        color: ThemeManager.isDarkMode ? "#38404A" : "#E6081B3A"
+        id: friendToast
+        objectName: "friendRequestToast"
+        property string senderName: ""
+        property string requestMessage: ""
+        visible: false
+        z: 2502
+        anchors.right: mainWindow.contentItem.right
+        anchors.rightMargin: Theme.dp(16)
+        anchors.top: mainWindow.contentItem.top
+        anchors.topMargin: Theme.dp(16)
+        width: Math.min(mainWindow.contentItem.width - Theme.dp(32), Theme.dp(360))
+        height: friendToastRow.implicitHeight + Theme.dp(18)
+        radius: Theme.radiusMedium
+        color: ThemeManager.surfaceColor
+        border.color: Theme.zaloBlue
+        border.width: 1
 
         RowLayout {
-            id: undoRow
+            id: friendToastRow
             anchors.fill: parent
+            anchors.leftMargin: Theme.dp(12)
+            anchors.rightMargin: Theme.dp(10)
+            spacing: Theme.dp(10)
+
+            ZIcon {
+                name: "user_add"
+                size: 20
+                color: Theme.zaloBlueTonalText
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.dp(2)
+                ZText {
+                    Layout.fillWidth: true
+                    text: friendToast.senderName !== ""
+                          ? I18n.t("%1 đã gửi lời mời kết bạn", "%1 sent you a friend request").arg(friendToast.senderName)
+                          : I18n.t("Có lời mời kết bạn mới", "New friend request")
+                    font.pixelSize: Theme.fontSmall
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                ZText {
+                    visible: friendToast.requestMessage !== ""
+                    Layout.fillWidth: true
+                    text: friendToast.requestMessage
+                    font.pixelSize: Theme.fontCaption
+                    color: ThemeManager.secondaryTextColor
+                    elide: Text.ElideRight
+                }
+            }
+            ZButton {
+                objectName: "friendToastViewButton"
+                variant: "tonal"
+                text: I18n.t("Xem", "View")
+                onClicked: {
+                    friendToast.visible = false;
+                    friendToastTimer.stop();
+                    ZaloClient.openFriendRequests();
+                }
+            }
+            ZIconButton {
+                iconName: "close"
+                width: Theme.dp(24)
+                height: Theme.dp(24)
+                iconSize: 14
+                tooltip: I18n.t("Đóng", "Close")
+                onClicked: {
+                    friendToast.visible = false;
+                    friendToastTimer.stop();
+                }
+            }
+        }
+        Timer {
+            id: friendToastTimer
+            interval: 6000
+            onTriggered: friendToast.visible = false
+        }
+    }
+
+    component UndoBar: ZSurface {
+        id: undoBar
+        required property real room
+        default property alias content: undoBarRow.data
+        width: Math.min(undoBar.room, undoBarRow.implicitWidth + Theme.dp(24))
+        height: Theme.dp(44)
+        radius: Theme.dp(8)
+
+        RowLayout {
+            id: undoBarRow
+            anchors.fill: undoBar
             anchors.leftMargin: Theme.dp(16)
             anchors.rightMargin: Theme.dp(8)
             spacing: Theme.dp(12)
-            Text {
+        }
+    }
+
+    Column {
+        id: bottomBars
+        readonly property real room: mainWindow.contentItem.width - Theme.dp(32)
+        z: 2501
+        anchors.horizontalCenter: mainWindow.contentItem.horizontalCenter
+        anchors.bottom: mainWindow.contentItem.bottom
+        anchors.bottomMargin: Theme.dp(24) + mainWindow.callBarInset
+        spacing: Theme.dp(8)
+
+        UndoBar {
+            id: undoRecallBar
+            objectName: "undoRecallBar"
+            property int secondsLeft: 3
+            room: bottomBars.room
+            anchors.horizontalCenter: bottomBars.horizontalCenter
+            visible: ZaloClient.removal.pendingRecallMessage !== ""
+            ZText {
                 Layout.fillWidth: true
-                text: I18n.t("Đã xóa hội thoại", "Conversation deleted")
+                text: (mainWindow.width < Theme.dp(520) ? I18n.t("%1 giây", "%1 s")
+                                                        : I18n.t("Tin nhắn sẽ được thu hồi sau %1 giây", "Message will be recalled in %1 s"))
+                      .arg(undoRecallBar.secondsLeft)
                 elide: Text.ElideRight
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                color: "#FFFFFF"
+            }
+            ZButton {
+                objectName: "undoRecallButton"
+                variant: "tonal"
+                text: I18n.t("Hoàn tác", "Undo")
+                onClicked: ZaloClient.removal.undoRecallMessage()
+            }
+            ZButton {
+                objectName: "recallNowButton"
+                variant: "danger"
+                text: I18n.t("Thu hồi ngay", "Recall now")
+                onClicked: ZaloClient.removal.commitPendingRecall()
+            }
+            Timer {
+                interval: 1000
+                repeat: true
+                running: undoRecallBar.visible && undoRecallBar.secondsLeft > 1
+                onTriggered: undoRecallBar.secondsLeft = undoRecallBar.secondsLeft - 1
+            }
+            Connections {
+                target: ZaloClient.removal
+                function onPendingRecallChanged(): void { undoRecallBar.secondsLeft = 3; }
+            }
+        }
+
+        UndoBar {
+            id: undoMessageDeleteBar
+            objectName: "undoMessageDeleteBar"
+            property int secondsLeft: 5
+            room: bottomBars.room
+            anchors.horizontalCenter: bottomBars.horizontalCenter
+            visible: ZaloClient.removal.pendingMessageDeleteCount > 0
+            ZText {
+                Layout.fillWidth: true
+                text: ZaloClient.removal.pendingMessageDeleteCount > 1
+                      ? I18n.t("%1 tin nhắn đã xóa", "%1 messages deleted").arg(ZaloClient.removal.pendingMessageDeleteCount)
+                      : I18n.t("1 tin nhắn đã xóa", "1 message deleted")
+                elide: Text.ElideRight
+            }
+            ZButton {
+                objectName: "undoMessageDeleteButton"
+                variant: "tonal"
+                text: I18n.t("Khôi phục (%1)", "Restore (%1)").arg(undoMessageDeleteBar.secondsLeft)
+                onClicked: ZaloClient.removal.undoDeleteMessages()
+            }
+            Timer {
+                interval: 1000
+                repeat: true
+                running: undoMessageDeleteBar.visible && undoMessageDeleteBar.secondsLeft > 1
+                onTriggered: undoMessageDeleteBar.secondsLeft = undoMessageDeleteBar.secondsLeft - 1
+            }
+            Connections {
+                target: ZaloClient.removal
+                function onPendingMessageDeleteChanged(): void { undoMessageDeleteBar.secondsLeft = 5; }
+            }
+        }
+
+        UndoBar {
+            objectName: "undoDeleteBar"
+            room: bottomBars.room
+            anchors.horizontalCenter: bottomBars.horizontalCenter
+            visible: ZaloClient.removal.pendingDeleteConversation !== ""
+            ZText {
+                Layout.fillWidth: true
+                text: ZaloClient.removal.pendingDeleteCount > 1
+                      ? I18n.t("Đã xóa %1 hội thoại", "%1 conversations deleted").arg(ZaloClient.removal.pendingDeleteCount)
+                      : I18n.t("Đã xóa hội thoại", "Conversation deleted")
+                elide: Text.ElideRight
             }
             ZButton {
                 objectName: "undoDeleteButton"
                 variant: "tonal"
                 text: I18n.t("Hoàn tác", "Undo")
-                onClicked: ZaloClient.undoDeleteConversation()
+                onClicked: ZaloClient.removal.undoDeleteConversation()
             }
         }
-    }
 
-    Rectangle {
-        id: noticeBox
-        objectName: "noticeBox"
-        visible: false
-        z: 2500
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Theme.dp(24) + mainWindow.callBarInset
-        width: Math.min(parent.width - Theme.dp(32), noticeText.implicitWidth + Theme.dp(32))
-        height: noticeText.implicitHeight + Theme.dp(20)
-        radius: Theme.dp(8)
-        color: ThemeManager.isDarkMode ? "#38404A" : "#E6081B3A"
+        ZSurface {
+            id: noticeBox
+            objectName: "noticeBox"
+            visible: false
+            anchors.horizontalCenter: bottomBars.horizontalCenter
+            width: Math.min(bottomBars.room, noticeText.implicitWidth + Theme.dp(32))
+            height: noticeText.implicitHeight + Theme.dp(20)
+            radius: Theme.dp(8)
 
-        Text {
-            id: noticeText
-            objectName: "noticeText"
-            anchors.centerIn: parent
-            width: Math.min(implicitWidth, parent.width - Theme.dp(32))
-            wrapMode: Text.Wrap
-            horizontalAlignment: Text.AlignHCenter
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall
-            color: Theme.textOnColor
-        }
-        Timer {
-            id: noticeTimer
-            interval: 4000
-            onTriggered: noticeBox.visible = false
+            ZText {
+                id: noticeText
+                objectName: "noticeText"
+                anchors.centerIn: noticeBox
+                width: Math.min(implicitWidth, noticeBox.width - Theme.dp(32))
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSmall
+            }
+            Timer {
+                id: noticeTimer
+                interval: 4000
+                onTriggered: noticeBox.visible = false
+            }
         }
     }
 
@@ -602,121 +794,139 @@ ApplicationWindow {
         anchors.fill: parent
         z: 900
     }
-    LazyOverlay { active: ZaloClient.showSettingsModal; source: active ? Qt.resolvedUrl("SettingsModal.qml") : "" }
-    LazyOverlay { z: 920; active: ZaloClient.showUserProfileModal; source: active ? Qt.resolvedUrl("UserProfileModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.showAddFriendModal; source: active ? Qt.resolvedUrl("AddFriendModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.showCreateGroupModal; source: active ? Qt.resolvedUrl("CreateGroupModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.showForwardModal; source: active ? Qt.resolvedUrl("ForwardMessageModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.showCreatePollModal; source: active ? Qt.resolvedUrl("CreatePollModal.qml") : "" }
-    LazyOverlay { z: 905; active: ZaloClient.pollDialogId > 0; source: active ? Qt.resolvedUrl("PollVoteDialog.qml") : "" }
-    LazyOverlay { active: ZaloClient.groupAdmin.manageOpen; source: active ? Qt.resolvedUrl("GroupManageModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.groupAdmin.joinOpen; source: active ? Qt.resolvedUrl("GroupJoinModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.labels.manageOpen; source: active ? Qt.resolvedUrl("LabelManageModal.qml") : "" }
-    LazyOverlay { active: ZaloClient.showBusinessToolsModal; source: active ? Qt.resolvedUrl("BusinessToolsModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showSettingsModal; source: active ? Qt.resolvedUrl("settings/SettingsModal.qml") : "" }
+    LazyOverlay { id: profileOverlay; z: 920; active: ZaloClient.ui.showUserProfileModal; source: active ? Qt.resolvedUrl("modals/UserProfileModal.qml") : "" }
+    LazyOverlay { id: myDocsProfileOverlay; z: 920; active: ZaloClient.ui.showMyDocsProfileModal; source: active ? Qt.resolvedUrl("modals/MyDocsProfileModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showAddFriendModal; source: active ? Qt.resolvedUrl("modals/AddFriendModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showCreateGroupModal; source: active ? Qt.resolvedUrl("modals/CreateGroupModal.qml") : "" }
+    LazyOverlay { z: 905; active: ZaloClient.ui.labelMembersId > 0; source: active ? Qt.resolvedUrl("modals/LabelMembersModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showForwardModal; source: active ? Qt.resolvedUrl("modals/ForwardMessageModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showCreatePollModal; source: active ? Qt.resolvedUrl("modals/CreatePollModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.groupCallPickerId !== ""; source: active ? Qt.resolvedUrl("modals/GroupCallPickerModal.qml") : "" }
+    LazyOverlay { id: pollOverlay; z: 905; active: ZaloClient.polls.dialogId > 0; source: active ? Qt.resolvedUrl("modals/PollVoteDialog.qml") : "" }
+    LazyOverlay { active: ZaloClient.groupAdmin.manageOpen; source: active ? Qt.resolvedUrl("modals/GroupManageModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.groupAdmin.joinOpen; source: active ? Qt.resolvedUrl("modals/GroupJoinModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.labels.manageOpen; source: active ? Qt.resolvedUrl("modals/LabelManageModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showBusinessToolsModal; source: active ? Qt.resolvedUrl("modals/BusinessToolsModal.qml") : "" }
+    LazyOverlay { active: ZaloClient.ui.showBankAccountsModal; source: active ? Qt.resolvedUrl("modals/BankAccountsModal.qml") : "" }
     LazyOverlay {
         id: shortcutsHelpLoader
         z: 930
-        active: mainWindow.shortcutsHelpOpen
-        source: active ? Qt.resolvedUrl("ShortcutsDialog.qml") : ""
+        active: ZaloClient.ui.showShortcutsHelp
+        source: active ? Qt.resolvedUrl("settings/ShortcutsDialog.qml") : ""
     }
     Connections {
         target: UiWindow
-        function onShortcutsRequested(): void { mainWindow.shortcutsHelpOpen = true; }
+        function onShortcutsRequested(): void { ZaloClient.ui.showShortcutsHelp = true; }
     }
     Connections {
         target: shortcutsHelpLoader.item
         ignoreUnknownSignals: true
-        function onCloseRequested(): void { mainWindow.shortcutsHelpOpen = false; }
+        function onCloseRequested(): void { ZaloClient.ui.showShortcutsHelp = false; }
     }
 
     Loader {
         id: appLinkPopupLoader
         active: false
-        source: Qt.resolvedUrl("AppLinkPopup.qml")
+        source: Qt.resolvedUrl("modals/AppLinkPopup.qml")
+    }
+    Connections {
+        target: appLinkPopupLoader.item
+        ignoreUnknownSignals: true
+        function onClosed(): void { appLinkPopupLoader.active = false; }
     }
     Loader {
         id: hiddenPinPopupLoader
         active: false
-        source: Qt.resolvedUrl("HiddenPinPopup.qml")
+        source: Qt.resolvedUrl("chat/HiddenPinPopup.qml")
+    }
+    Connections {
+        target: hiddenPinPopupLoader.item
+        ignoreUnknownSignals: true
+        function onClosed(): void { hiddenPinPopupLoader.active = false; }
     }
     Connections {
         target: ZaloClient
-        function onAppOnlyLinkRequested(url: string, title: string, thumb: string) {
+        function onAppOnlyLinkRequested(url: string, title: string, thumb: string): void {
             appLinkPopupLoader.active = true;
-            appLinkPopupLoader.item.show(url, title, thumb);
+            (appLinkPopupLoader.item as AppLinkPopup).show(url, title, thumb);
         }
-        function onHiddenFlowRequested(flow: string, convId: string, convName: string, bypass: bool) {
+        function onHiddenFlowRequested(flow: string, convId: string, convName: string, bypass: bool): void {
             hiddenPinPopupLoader.active = true;
-            hiddenPinPopupLoader.item.start(flow, convId, convName, bypass);
+            (hiddenPinPopupLoader.item as HiddenPinPopup).start(flow, convId, convName, bypass);
         }
     }
 
     LazyOverlay {
         z: 1500
         active: ImageViewerState.open
-        source: active ? Qt.resolvedUrl("ImageViewer.qml") : ""
+        source: active ? Qt.resolvedUrl("chat/ImageViewer.qml") : ""
+        onActiveChanged: if (!active) ZaloClient.requestMemoryTrim()
+    }
+
+    LazyOverlay {
+        z: 1550
+        active: ZaloClient.screenshot.previewOpen
+        source: active ? Qt.resolvedUrl("modals/ScreenshotPreviewModal.qml") : ""
         onActiveChanged: if (!active) ZaloClient.requestMemoryTrim()
     }
 
     LazyOverlay {
         id: callOverlayLoader
         z: 2000
-        active: !!(ZaloClient.calls && ZaloClient.calls.phase.length > 0)
-        source: active ? Qt.resolvedUrl("CallOverlay.qml") : ""
+        active: !!(ZaloClient.calls.phase !== "")
+        source: active ? Qt.resolvedUrl("call/CallOverlay.qml") : ""
     }
 
     LazyOverlay {
         z: 950
         active: ZaloClient.showSyncPrompt && !ZaloClient.appLock.locked
-        source: active ? Qt.resolvedUrl("SyncPromptDialog.qml") : ""
+        source: active ? Qt.resolvedUrl("modals/SyncPromptDialog.qml") : ""
     }
 
     Connections {
         target: ZaloClient.appLock
         function onLockedChanged(): void {
             if (!ZaloClient.appLock.locked) return;
-            if (appLinkPopupLoader.item && typeof appLinkPopupLoader.item.close === "function") appLinkPopupLoader.item.close();
-            if (hiddenPinPopupLoader.item && typeof hiddenPinPopupLoader.item.close === "function") hiddenPinPopupLoader.item.close();
-            const overlay = mainWindow.overlay;
-            if (overlay) {
-                for (let i = 0; i < overlay.children.length; ++i) {
-                    const ch = overlay.children[i];
-                    if (ch && typeof ch.close === "function") ch.close();
-                }
-            }
+            if (appLinkPopupLoader.item) (appLinkPopupLoader.item as AppLinkPopup).close();
+            if (hiddenPinPopupLoader.item) (hiddenPinPopupLoader.item as HiddenPinPopup).close();
+            ZaloClient.screenshot.closePreview();
         }
     }
 
     LazyOverlay {
         z: 3000
         active: ZaloClient.appLock.locked
-        source: active ? Qt.resolvedUrl("LockScreen.qml") : ""
+        source: active ? Qt.resolvedUrl("auth/LockScreen.qml") : ""
     }
 
-    ZConfirmDialog {
-        id: logoutConfirmDialog
-        objectName: "logoutConfirmDialog"
-        maxWidth: Theme.dp(380)
-        danger: true
-        title: I18n.t("Đăng xuất khỏi Zalos?", "Sign out of Zalos?")
-        okText: I18n.t("Đăng xuất", "Log out")
-        Text {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: I18n.t("Zalos sẽ xóa lịch sử tin nhắn tạm trên máy. Bạn có thể giữ lại các ảnh, video và tệp đã tự lưu để không bị mất khi đăng nhập lại.",
-                         "Zalos will clear temporary message history on this device. You can keep auto-saved photos, videos and files so nothing is lost when you sign back in.")
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontBody
-            color: ThemeManager.textColor
+    property ZConfirmDialog logoutDialogItem: null
+    function openLogoutDialog(): void {
+        if (!mainWindow.logoutDialogItem)
+            mainWindow.logoutDialogItem = logoutDialogComponent.createObject(mainWindow.contentItem, { parent: mainWindow.contentItem }) as ZConfirmDialog;
+        mainWindow.logoutDialogItem.open();
+    }
+    Component {
+        id: logoutDialogComponent
+        ZConfirmDialog {
+            id: logoutConfirmDialog
+            objectName: "logoutConfirmDialog"
+            maxWidth: 380
+            onAboutToShow: clearMediaOnLogoutCheck.checked = false
+            danger: true
+            title: I18n.t("Đăng xuất khỏi Zalos?", "Sign out of Zalos?")
+            message: I18n.t("Zalos sẽ xóa lịch sử tin nhắn tạm trên máy. Bạn có thể giữ lại các ảnh, video và tệp đã tự lưu để không bị mất khi đăng nhập lại.",
+                            "Zalos will clear temporary message history on this device. You can keep auto-saved photos, videos and files so nothing is lost when you sign back in.")
+            okText: I18n.t("Đăng xuất", "Log out")
+            ZCheckBox {
+                id: clearMediaOnLogoutCheck
+                objectName: "clearMediaOnLogoutCheck"
+                Layout.fillWidth: true
+                checked: false
+                text: I18n.t("Xóa ảnh, video và tệp đã tự lưu trên máy", "Delete auto-saved photos, videos and files on this computer")
+                onToggled: function(v: bool) { clearMediaOnLogoutCheck.checked = v; }
+            }
+            onAccepted: ZaloClient.logout(clearMediaOnLogoutCheck.checked)
         }
-        ZCheckBox {
-            id: clearMediaOnLogoutCheck
-            objectName: "clearMediaOnLogoutCheck"
-            Layout.fillWidth: true
-            checked: false
-            text: I18n.t("Xóa ảnh, video và tệp đã tự lưu trên máy", "Delete auto-saved photos, videos and files on this computer")
-            onToggled: (v) => clearMediaOnLogoutCheck.checked = v
-        }
-        onAccepted: ZaloClient.logout(clearMediaOnLogoutCheck.checked)
     }
 }

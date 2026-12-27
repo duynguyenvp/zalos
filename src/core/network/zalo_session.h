@@ -1,5 +1,11 @@
 #pragma once
 
+#include <memory>
+#include <optional>
+
+#include <deque>
+
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -13,13 +19,16 @@
 #include <QTimer>
 
 #include <functional>
+#include "core/offline/pc_backup.h"
+#include "base/timeouts.h"
 
 class QNetworkAccessManager;
 class QNetworkReply;
 class QNetworkRequest;
-class QWebSocket;
 
 namespace Zalos::Core::Network {
+
+class RealtimeSocket;
 
 class SessionCookieJar : public QNetworkCookieJar {
     Q_OBJECT
@@ -33,12 +42,21 @@ class ZaloSession : public QObject {
     Q_OBJECT
 
 public:
-    static constexpr int kApiType = 30;
-    static constexpr int kApiVersion = 695;
-    static QList<QPair<QString, QString>> serverInfoQuery(const QString& imei, bool signAll, int supportMaintenance, int bucketId);
+    static constexpr int kDefaultApiType = 30;
+    static constexpr int kDefaultApiVersion = 695;
+    struct ApiBuild {
+        int type{0};
+        int version{0};
+    };
+    static std::optional<ApiBuild> parseApiBuild(const QString& script, const QString& bundleName);
+    static QStringList chatBundleUrls(const QString& html);
+    int apiType() const { return m_apiType; }
+    int apiVersion() const { return m_apiVersion; }
+    static QList<QPair<QString, QString>> serverInfoQuery(const QString& imei, bool signAll, int supportMaintenance, int bucketId,
+                                                          int apiType = kDefaultApiType, int apiVersion = kDefaultApiVersion);
     void setNextUrgency(int urgency) { m_nextUrgency = urgency; }
     void setPhotoSendExtras(const QString& clientId, const QJsonObject& extras) { m_photoSendExtras.insert(clientId, extras); }
-    static const QString kDefaultUserAgent;
+    static QString defaultUserAgent();
 
     using Callback = std::function<void(bool ok, const QJsonValue& data, const QString& error, int errorCode)>;
     void fetchGifs(const QString& keyword, int offset, Callback cb);
@@ -46,17 +64,29 @@ public:
     explicit ZaloSession(QNetworkAccessManager* nam, SessionCookieJar* jar, QObject* parent = nullptr);
 
     void login(const QString& imei, const QString& userAgent, const QString& language);
+    void requestLoginInfo(quint64 gen);
+    void resolveApiBuild(const std::function<void()>& done);
+    void probeApiBundles(const QStringList& urls, int index, const QString& bundleName, const std::function<void()>& done);
+    void useStoredApiBuild();
+    void fetchPcBackupKey(const QString& owner, std::function<void(Offline::PcBackup::KeyPtr)> done);
+    void enableGroupCalls(std::function<void(bool)> done);
     void reset();
 
     bool isReady() const { return !m_secretKey.isEmpty(); }
     QString uid() const { return m_uid; }
     QString imei() const { return m_imei; }
     QString userAgent() const { return m_userAgent; }
-    QString send2meId() const { return m_loginInfo.value("send2me_id").toString(); }
+    QString send2meId() const { return m_send2meId; }
     QJsonObject loginInfo() const { return m_loginInfo; }
-    QString phonebookVersion() const;
+
+    struct SavedCredentials {
+        QString imei;
+        QString userAgent;
+        QJsonArray cookies;
+    };
 
     bool saveCredentials(const QString& path) const;
+    static bool readCredentials(const QString& path, SavedCredentials* out);
     static bool loadCredentials(const QString& path, SessionCookieJar* jar, QString* imei, QString* userAgent);
     static void importCookies(SessionCookieJar* jar, const QJsonArray& cookies);
 
@@ -71,7 +101,6 @@ public:
     void fetchGroupInfo(const QStringList& groupIds, Callback cb);
     void fetchPinnedConversations(Callback cb);
     void fetchUserInfo(const QStringList& userIds, Callback cb);
-    void fetchGroupHistory(const QString& groupId, int count, Callback cb);
     void fetchLastMessages(const QStringList& threadIds, const QSet<QString>& groupIds, Callback cb);
     void fetchLastSeen(const QStringList& groupIds, const QStringList& userIds, Callback cb);
     void fetchCloudHistory(const QString& threadId, bool isMyCloud, const QString& beforeMsgId, int count,
@@ -84,6 +113,7 @@ public:
     void setUnreadMark(const QString& threadId, bool isGroup, bool unread, Callback cb);
     void deleteConversation(const QString& threadId, bool isGroup, const QJsonObject& lastMsg, Callback cb);
     void setMute(const QString& threadId, bool isGroup, qint64 seconds, Callback cb);
+    static QString normalizePhoneForSearch(const QString& phone);
     void findUserByPhone(const QString& phone, Callback cb);
     void sendFriendRequest(const QString& userId, const QString& message, Callback cb);
     void createGroup(const QString& name, const QStringList& members, Callback cb);
@@ -113,11 +143,17 @@ public:
     void sendSticker(const QString& threadId, bool isGroup, qint64 stickerId, qint64 cateId, int type, Callback cb,
                      const QString& cliMsgId = QString(), qint64 ttl = 0);
     void uploadProfileAvatar(const QString& imagePath, Callback cb);
+    void uploadProductPhoto(const QString& filePath, Callback cb);
     void uploadGroupAvatar(const QString& groupId, const QString& imagePath, Callback cb);
     void searchStickers(const QString& keyword, Callback cb);
     void fetchStickerDetail(qint64 stickerId, Callback cb);
+    void fetchStickerSuggestKeywords(Callback cb);
+    void fetchGiphyCategories(Callback cb);
     void fetchStickerCategories(Callback cb);
     void fetchPersonalStickerList(Callback cb);
+    void fetchStickerCategoryDetail(int cateId, Callback cb);
+    void updatePersonalStickers(int version, const QList<int>& cates, Callback cb);
+    void fetchStickerSuggestions(Callback cb);
     void fetchCategoryStickers(qint64 cateId, Callback cb);
     void searchStickerIds(const QString& keyword, int limit, Callback cb);
 
@@ -133,6 +169,7 @@ public:
     void rejectFriendRequest(const QString& userId, Callback cb);
     void fetchSentFriendRequests(Callback cb);
     void undoFriendRequest(const QString& userId, Callback cb);
+    void fetchFriendRequestStatus(const QString& userId, Callback cb);
     void findUserByUsername(const QString& username, Callback cb);
     void fetchAvatarList(Callback cb);
     void reuseAvatar(const QString& photoId, Callback cb);
@@ -147,12 +184,18 @@ public:
     QString lastSyncV2ReleaseReqId() const { return m_syncV2ReleaseReqId; }
     void sendSyncV2WakeUp(const QString& syncId);
     void fetchAliasList(int page, int count, Callback cb);
+    void logOutServer(Callback cb);
+    void fetchMsgStatus(const QString& threadId, bool isGroup, const QStringList& memberIds, Callback cb);
+    void fetchMiniProfiles(const QStringList& userIds, Callback cb);
+    void fetchFullAvatar(const QString& userId, Callback cb);
+    void setFeedBlocked(const QString& userId, bool blocked, Callback cb);
     void fetchUnreadMarks(Callback cb);
     void fetchNoisedIds(const QStringList& userIds, const QStringList& groupIds, Callback cb);
     void decryptGlobalIds(const QStringList& globalIds, Callback cb);
     void encryptToGlobalIds(const QStringList& ids, Callback cb);
-    QNetworkReply* getWithCookies(const QUrl& url);
+    QNetworkReply* getWithCookies(const QUrl& url, bool manualRedirects = false);
     static bool sendsSessionCookies(const QUrl& url);
+    void preconnect();
 
     void createPoll(const QString& groupId, const QString& question, const QStringList& options,
                     const QVariantMap& settings, Callback cb);
@@ -162,6 +205,7 @@ public:
     void lockPoll(qint64 pollId, Callback cb);
 
     void changeGroupName(const QString& groupId, const QString& newName, Callback cb);
+    void updateGroupInfo(const QString& groupId, const QString& name, const QString& desc, Callback cb);
     void addUserToGroup(const QString& groupId, const QStringList& memberIds, Callback cb);
     void removeUserFromGroup(const QString& groupId, const QString& memberId, Callback cb);
     void leaveGroup(const QString& groupId, bool silent, Callback cb);
@@ -171,6 +215,7 @@ public:
                          const QString& phone, const QString& cliMsgId, Callback cb);
     static int clientMessageType(const QString& msgType);
     void fetchGroupPins(const QString& groupId, qint64 boardVersion, Callback cb);
+    void fetchGroupBoardList(const QString& groupId, Callback cb);
     void createGroupPin(const QString& groupId, const QJsonObject& topic, Callback cb);
     void unpinGroupPins(const QString& groupId, const QJsonArray& topics, qint64 boardVersion, Callback cb);
     void reorderGroupPins(const QString& groupId, const QJsonArray& topics, qint64 boardVersion, Callback cb);
@@ -180,6 +225,12 @@ public:
     void listReminders(const QString& threadId, bool isGroup, Callback cb);
     void removeReminder(const QString& threadId, bool isGroup, const QString& reminderId, Callback cb);
     void createNote(const QString& groupId, const QString& title, bool pin, Callback cb);
+    void editReminder(const QString& threadId, bool isGroup, const QString& reminderId, const QString& title,
+                      const QString& emoji, qint64 startTime, int repeat, Callback cb);
+    void fetchReminderDetail(const QString& reminderId, Callback cb);
+    void fetchReminderResponses(const QString& reminderId, Callback cb);
+    void respondReminder(const QString& groupId, const QString& reminderId, int response, Callback cb);
+    void editNote(const QString& groupId, const QString& topicId, const QString& title, Callback cb);
     void fetchFriendPins(const QString& userId, qint64 version, Callback cb);
     void createFriendPin(const QString& userId, const QJsonObject& topic, qint64 version, Callback cb);
     void unpinFriendPins(const QString& userId, const QJsonArray& topics, qint64 version, Callback cb);
@@ -206,12 +257,11 @@ public:
     void updateQuickMessage(qint64 itemId, const QString& keyword, const QString& title, Callback cb);
     void deleteQuickMessage(qint64 itemId, Callback cb);
     void fetchBizAccount(const QString& fid, Callback cb);
-    void registerCatalog(bool enable, Callback cb);
     void fetchCatalogList(int page, int limit, Callback cb);
     void createCatalog(const QString& name, Callback cb);
-    void updateCatalog(const QString& catalogId, const QString& name, Callback cb);
     void deleteCatalog(const QString& catalogId, Callback cb);
-    void fetchProductCatalogList(const QString& catalogId, int page, int limit, Callback cb);
+    void registerCatalog(bool enable, Callback cb);
+    void fetchProductCatalogList(const QString& catalogId, int page, int limit, const QString& lastProductId, Callback cb);
     void createProductCatalog(const QString& catalogId, const QString& name, const QString& price,
                               const QString& description, const QStringList& photos, Callback cb);
     void updateProductCatalog(const QString& catalogId, const QString& productId, const QString& name,
@@ -258,34 +308,55 @@ public:
     void fetchLinkedDevices(Callback cb);
     void scanUrl(const QString& url, Callback cb);
     void sendReport(const QString& threadId, bool isGroup, int reason, const QString& content, Callback cb);
-    void fetchCloseFriends(Callback cb);
     void upgradeGroupToCommunity(const QString& groupId, Callback cb);
     void fetchBankList(Callback cb);
     void fetchBankAccounts(int page, int limit, Callback cb);
     void createBankAccount(int binBank, const QString& numAccBank, const QString& nameAccBank, Callback cb);
+    void updateBankAccount(int accountId, int binBank, const QString& numAccBank, const QString& nameAccBank, Callback cb);
+    void deleteBankAccount(int accountId, bool isDefault, Callback cb);
     void sendBankCard(const QString& threadId, bool isGroup, int binBank, const QString& numAccBank,
                       const QString& nameAccBank, Callback cb, const QString& cliMsgId = QString());
     void fetchMediaStorePreview(const QString& threadId, bool isSendToMe, int limit, Callback cb);
 
     void connectRealtime();
-    void probeRealtime();
+    void probeRealtime(int pongTimeoutMs = Timeouts::kPongWatchdogMs);
     void disconnectRealtime();
     bool isRealtimeConnected() const { return m_realtimeReady; }
     void requestOldMessages(bool isGroup, const QString& lastMsgId = QString());
     void requestOldReactions(bool isGroup);
     bool canPullQueue(int cmd, int subCmd) const;
-    QList<QPair<int, int>> serverQueues() const { return m_serverQueues; }
 
     static QList<QPair<int, int>> queuesFromAuth(const QJsonObject& auth);
     static QJsonObject globalIdDecryptParams(const QStringList& globalIds);
     static QHash<QString, QString> globalIdMapOf(const QJsonValue& data);
     static bool syncV2AckOf(const QJsonObject& frame, QString* reqId, int* err);
-    static QJsonObject nextPullPage(const QJsonObject& data, int cmd, int subCmd);
+    static QJsonValue extractQueueCursor(const QJsonObject& data, int cmd, int subCmd);
+    static QJsonObject initialPullPayload(const QJsonValue& cursor);
+    static QJsonObject nextPullPage(const QJsonObject& data, int cmd, int subCmd, const QJsonValue& requested = {});
     static QJsonArray readPointsOf(const QJsonObject& data);
+    static QJsonArray officialMessagesOf(const QJsonObject& data);
+    struct MsgStatusEntry {
+        QString uid;
+        QString seenMsgId;
+        QString deliveredMsgId;
+    };
+    static QList<MsgStatusEntry> msgStatusEntriesOf(const QJsonValue& data, const QString& myUid);
+    struct PresenceUpdate {
+        QString userId;
+        qint64 lastOnline{0};
+        int online{-1};
+    };
+    static std::optional<PresenceUpdate> presenceOfAction(const QJsonObject& action);
+    static QPair<QString, QString> seenTargetOf(const QJsonObject& seen, const QString& myUid);
     static bool isFailoverError(int networkError, int httpStatus);
     enum class LoginStep { Unavailable, Failed, Proceed };
     static LoginStep classifyLoginHttp(int httpStatus, bool transportError);
     static LoginStep classifyLoginBody(bool outerEmpty, bool decrypted, int errorCode, bool hasSessionKey);
+    static bool isWsAuthRefusalCode(int code);
+    static int wsFrameErrorCode(const QJsonObject& frame);
+    static int wsReconnectBaseMs(int attempt);
+    static int wsReconnectDelayMs(int attempt, int jitterMs);
+    static int wsAuthCooldownMs(int refusals);
 
 signals:
     void loggedIn();
@@ -293,11 +364,13 @@ signals:
     void loginUnavailable(const QString& reason);
     void realtimeStateChanged(bool connected);
     void realtimeReplaced();
+    void realtimeAuthRefused(int code);
     void messagesReceived(const QJsonArray& messages, bool isGroup, bool isOld);
     void reactionsReceived(const QJsonArray& reactions, bool isGroup, bool live);
     void typingReceived(const QString& threadId, const QString& userId, bool isGroup);
     void seenReceived(const QString& threadId, const QString& msgId, const QString& userId, bool isGroup);
     void deliveredReceived(const QString& threadId, const QString& msgId, bool isGroup);
+    void deliveredTsReceived(const QString& threadId, qint64 ts, bool isGroup);
     void readPointsReceived(const QJsonArray& clearUnreads);
     void friendEventReceived(const QString& action, const QJsonValue& data);
     void voipControlReceived(const QJsonObject& content);
@@ -305,15 +378,38 @@ signals:
     void syncV2RequestAcked(int err);
     void syncV2ReleaseAcked(const QString& reqId);
     void syncV2RequestSent();
-    void controlReceived(const QString& actType, const QString& act, const QJsonValue& data);
+    void controlReceived(const QString& actType, const QString& act, const QJsonValue& data, bool replayed);
+    void friendListChanged();
+    void cloudPushReceived();
+    void presenceReceived(const QString& userId, qint64 lastOnline, int online);
 
 public:
+    QJsonObject productCatalogConfig() const {
+        return m_serverSettings.value(QStringLiteral("features")).toObject().value(QStringLiteral("product_catalog")).toObject();
+    }
+    QJsonObject businessPackageConfig(const QString& feature) const {
+        return m_serverSettings.value(QStringLiteral("features")).toObject().value(QStringLiteral("ba_config")).toObject()
+            .value(QStringLiteral("ba_pkg_config")).toObject().value(feature).toObject();
+    }
     QJsonObject kikiAssistantConfig() const {
         return m_serverSettings.value(QStringLiteral("features")).toObject().value(QStringLiteral("kiki_assistant")).toObject();
     }
+    enum class InAppLinkResult { Ok, Failed, TimedOut };
+    using InAppLinkCallback = std::function<void(InAppLinkResult result, int err, const QString& url)>;
+    static constexpr int kInAppLinkCmd = 701;
+    static QJsonObject inAppLinkPayload(const QString& domain);
+    static bool inAppLinkReplyOf(const QJsonObject& body, QString* reqId, int* err, QString* url);
+    int inAppLinkTimeoutMs() const;
+    bool requestInAppLink(const QString& domain, InAppLinkCallback cb);
+    QString addInAppLinkWaiterForTesting(InAppLinkCallback cb, int timeoutMs) {
+        return addInAppLinkWaiter(std::move(cb), timeoutMs);
+    }
+    int inAppLinkWaiterCountForTesting() const { return m_inAppLinkWaiters.size(); }
+    void setServerSettingsForTesting(const QJsonObject& settings) { m_serverSettings = settings; }
     QStringList serviceUrls(const QString& service) const;
     void setLoginInfoForTesting(const QJsonObject& info) {
         m_loginInfo = info;
+        m_send2meId = info.value(QStringLiteral("send2me_id")).toString();
         if (info.contains(QStringLiteral("zpw_enk"))) m_secretKey = info.value(QStringLiteral("zpw_enk")).toString();
         if (info.contains(QStringLiteral("uid"))) m_uid = info.value(QStringLiteral("uid")).toVariant().toString();
     }
@@ -327,7 +423,8 @@ private:
     void sendApi(const QString& service, const QString& path, bool post, const QJsonObject& params, Callback cb,
                  const QHash<QString, QString>& extraQuery, int hostIndex);
     void pullServerQueues();
-    void handleControls(const QJsonArray& controls);
+    void handleControls(const QJsonArray& controls, bool replayed = false);
+    void handleGroupEvents(const QJsonArray& events, bool replayed);
     void emitReactionArrays(const QJsonObject& data, bool users, bool groups, bool live);
     void emitMessageBuckets(const QJsonObject& data, bool isOld);
     QUrl makeUrl(const QString& base, const QList<QPair<QString, QString>>& query, bool withVersion = true) const;
@@ -335,30 +432,71 @@ private:
     void handleApiReply(QNetworkReply* reply, Callback cb);
     void postMultipartFile(const QString& url, const QJsonObject& params, const QByteArray& content, Callback cb);
     void requestServerInfo(int retryCount = 0, bool signAll = false);
+    QNetworkReply* startPcLoginInfo(int clientVersion, bool manualCookieSave, QByteArray* requestKey);
+    QString avatarUploadBase(bool jpegOk, const Callback& cb);
     QString m_syncV2ReleaseReqId;
     void sendWs(int cmd, int subCmd, QJsonObject data, const QString& reqIdKey = QStringLiteral("req_id"));
     void enqueuePendingWsFrame(int cmd, int subCmd, QJsonObject data, const QString& reqIdKey);
     void scheduleWsReconnect();
+    void onWsAuthRefused(int code);
     void onWsBinary(const QByteArray& frame);
-#ifdef ZALOS_TESTING
+    struct WsInboxEntry {
+        QByteArray frame;
+        bool ready{true};
+        bool preDecoded{false};
+        QJsonObject parsed;
+        QJsonObject jsonData;
+        bool jsonOk{false};
+        QString key;
+    };
+    void handleWsFrame(const WsInboxEntry& entry);
+    bool handleLinkFrame(int cmd, int subCmd, const QJsonObject& parsed);
+    void onWsAuthenticated(const QJsonObject& parsed);
+    void handleSyncV2Frame(int cmd, int subCmd, const QJsonObject& parsed);
+    std::optional<QJsonObject> frameData(const WsInboxEntry& entry, const QJsonObject& parsed) const;
+    void handleDataFrame(int cmd, int subCmd, const QJsonObject& data);
+    bool trackQueue(int cmd, int subCmd, const QJsonObject& data);
+    void rememberQueueCursor(int queueKey, const QJsonValue& cursor);
+    void emitMessages(const QJsonObject& data, bool isGroup, bool isOld);
+    void emitActions(const QJsonArray& actions);
+    void emitDelivered(const QJsonArray& delivereds, bool isGroup);
+    void emitSeen(const QJsonArray& seens);
+    void emitGroupSeen(const QJsonArray& seens);
+    QString addInAppLinkWaiter(InAppLinkCallback cb, int timeoutMs);
+    void handleInAppLinkFrame(const QJsonObject& parsed);
+    QHash<QString, InAppLinkCallback> m_inAppLinkWaiters;
+    void drainWsInbox();
+    void resetWsInbox();
+    std::deque<std::shared_ptr<WsInboxEntry>> m_wsInbox;
+    quint64 m_wsInboxGen{0};
+public:
+    void forgetQueueCursors();
+private:
 public:
     void injectWsBinaryForTesting(const QByteArray& frame) { onWsBinary(frame); }
-    void handleControlsForTesting(const QJsonArray& controls) { handleControls(controls); }
+    int wsAuthRefusalsForTesting() const { return m_wsAuthRefusals; }
+    int wsReconnectRemainingMsForTesting() const { return m_wsReconnectTimer.remainingTime(); }
+    void handleControlsForTesting(const QJsonArray& controls, bool replayed = false) { handleControls(controls, replayed); }
+    QJsonObject earlyFileDoneForTesting(const QString& fileId) const { return m_earlyFileDone.value(fileId); }
     void applyHeadersForTesting(QNetworkRequest& req, bool isPost = false) const { applyHeaders(req, isPost); }
     int pendingWsFrameCountForTesting() const { return m_pendingWsFrames.size(); }
+    QJsonValue queueCursorForTesting(int cmd, int subCmd) const { return m_queueCursors.value((cmd << 8) | subCmd); }
     void enqueuePendingWsFrameForTesting(int cmd, int subCmd, QJsonObject data,
                                          const QString& reqIdKey = QStringLiteral("req_id")) {
         enqueuePendingWsFrame(cmd, subCmd, std::move(data), reqIdKey);
     }
+    void setApiPostObserverForTesting(std::function<void(const QString&, const QJsonObject&)> observer) {
+        m_apiPostObserver = std::move(observer);
+    }
 private:
-#endif
+    std::function<void(const QString&, const QJsonObject&)> m_apiPostObserver;
     struct PendingWsFrame {
         int cmd{0};
         int subCmd{0};
         QJsonObject data;
         QString reqIdKey;
     };
-    enum class UploadKind { Photo, File, Voice, Video };
+    enum class UploadKind { Photo, File, Voice, Video, ProductPhoto };
     void uploadChunks(const QString& threadId, bool isGroup, const QString& filePath, const QString& fileName,
                       UploadKind kind, int width, int height, const QString& caption, Callback cb,
                       const QString& sendClientId = QString(), qint64 ttl = 0);
@@ -369,9 +507,12 @@ private:
     QString m_imei;
     QString m_userAgent;
     QString m_language{"vi"};
+    int m_apiType{kDefaultApiType};
+    int m_apiVersion{kDefaultApiVersion};
     QString m_secretKey;
     QString m_uid;
     QJsonObject m_loginInfo;
+    QString m_send2meId;
     QJsonObject m_serverSettings;
     int m_drSupportMaintenance{-1};
     int m_nextUrgency{0};
@@ -380,7 +521,7 @@ private:
     int m_drBucketId{-1};
     QJsonObject m_extraVer;
 
-    QWebSocket* m_ws{nullptr};
+    RealtimeSocket* m_ws{nullptr};
     QTimer m_pingTimer;
     QTimer m_pongWatchdog;
     QTimer m_wsReconnectTimer;
@@ -390,15 +531,26 @@ private:
     quint64 m_sessionGen{0};
     int m_wsUrlIndex{0};
     int m_wsReconnectAttempts{0};
+    int m_wsAuthRefusals{0};
+    QElapsedTimer m_wsAuthedAt;
     int m_wsRequestId{0};
     QString m_syncV2ReqId;
     QList<QPair<int, int>> m_serverQueues;
     QList<PendingWsFrame> m_pendingWsFrames;
     QHash<int, int> m_pullPages;
+    QHash<int, QJsonValue> m_pullRequested;
+    QHash<int, QJsonValue> m_queueCursors;
+    QSet<int> m_catchUpCmds;
+    bool m_queueCursorsLoaded{false};
+    QTimer m_queueCursorSaveTimer;
     QString m_wsAttempt;
     QHash<QString, int> m_preferredHost;
     QHash<QString, std::function<void(const QJsonObject& fileData)>> m_uploadWaiters;
     QHash<QString, QJsonObject> m_earlyFileDone;
+    void restoreQueueCursors();
+    void saveQueueCursors();
+    void flushQueueCursors();
+    void scheduleQueueCursorSave();
 };
 
 }

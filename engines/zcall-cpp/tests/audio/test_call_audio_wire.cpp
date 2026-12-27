@@ -2,7 +2,7 @@
 #include "options.h"
 #include "wire.h"
 
-#include <QtTest>
+#include <QTest>
 
 using namespace zcall::audio;
 
@@ -47,6 +47,20 @@ private slots:
         QVERIFY(got[6].on);
         QCOMPARE(int(got[7].kind), int(InMessage::Kind::AutoGain));
         QVERIFY(!got[7].on);
+        QCOMPARE(p.pending(), size_t(0));
+    }
+
+    void noiseSuppressionCommandParses() {
+        InParser p;
+        const uint8_t data[] = {'N', 1, 'N', 0};
+        p.feed(data, sizeof data);
+        InMessage m;
+        QVERIFY(p.next(m));
+        QCOMPARE(int(m.kind), int(InMessage::Kind::NoiseSuppression));
+        QVERIFY(m.on);
+        QVERIFY(p.next(m));
+        QCOMPARE(int(m.kind), int(InMessage::Kind::NoiseSuppression));
+        QVERIFY(!m.on);
         QCOMPARE(p.pending(), size_t(0));
     }
 
@@ -156,6 +170,21 @@ private slots:
         QCOMPARE(parseOptions({"--bitrate", "fast"}, bad, &err), 2);
         QCOMPARE(parseOptions({"--nope"}, bad, &err), 2);
         QCOMPARE(parseOptions({"--min-delay"}, bad, &err), 2);
+    }
+
+    void parsesOpusLossByte() {
+        const std::vector<uint8_t> stream{'P', 20, 'P', 0};
+        InParser p;
+        p.feed(stream.data(), stream.size());
+        InMessage m;
+        QVERIFY(p.next(m));
+        QVERIFY(m.kind == InMessage::Kind::Loss);
+        QCOMPARE(int(m.value), 20);
+        QVERIFY(p.next(m));
+        QVERIFY(m.kind == InMessage::Kind::Loss);
+        QCOMPARE(int(m.value), 0);
+        QVERIFY(!p.next(m));
+        QVERIFY(!p.failed());
     }
 };
 

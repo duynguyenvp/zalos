@@ -12,11 +12,13 @@
 
 #include <functional>
 
+#include "session_service.h"
+
 namespace Zalos::Core::Network {
 
 class ZaloSession;
 
-class LabelManager : public QObject {
+class LabelManager : public SessionService {
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QVariantList labels READ labels NOTIFY labelsChanged FINAL)
@@ -28,12 +30,8 @@ class LabelManager : public QObject {
     Q_PROPERTY(bool manageOpen READ manageOpen WRITE setManageOpen NOTIFY manageOpenChanged FINAL)
 
 public:
-    struct Hooks {
-        std::function<ZaloSession*()> session;
+    struct Hooks : ServiceHooks {
         std::function<bool(const QString&)> isGroup;
-        std::function<void(const QString&)> notice;
-        std::function<QString(const QString&, int)> friendlyError;
-        std::function<QString(const QString&, const QString&)> tr;
         std::function<void(const QHash<QString, QVariantMap>&)> apply;
         std::function<void(const QJsonObject&)> persist;
     };
@@ -59,8 +57,10 @@ public:
     void reset();
 
     Q_INVOKABLE void reload();
-    Q_INVOKABLE int labelOf(const QString& convId) const;
+    int labelOf(const QString& convId) const;
     Q_INVOKABLE void assign(const QString& convId, int labelId);
+    Q_INVOKABLE void setMembers(int labelId, const QStringList& convIds);
+    void assignMany(const QStringList& convIds, int labelId);
     Q_INVOKABLE QString create(const QString& text, const QString& color);
     Q_INVOKABLE QString edit(int labelId, const QString& text, const QString& color);
     Q_INVOKABLE void remove(int labelId);
@@ -69,7 +69,6 @@ public:
     static QString encodeConvId(const QString& convId, bool isGroup) { return isGroup ? "g" + convId : convId; }
     static QString decodeConvId(const QString& raw);
     static QJsonArray parseLabelData(const QJsonValue& raw);
-    QJsonArray dataForTesting() const { return m_data; }
     qint64 versionForTesting() const { return m_version; }
     QJsonArray assignedForTesting(const QString& convId, int labelId) const { return withAssignment(convId, labelId); }
     QJsonArray lastSubmittedForTesting() const { return m_lastSubmitted; }
@@ -80,9 +79,6 @@ signals:
     void manageOpenChanged();
 
 private:
-    QString t(const QString& vi, const QString& en) const { return m_hooks.tr ? m_hooks.tr(vi, en) : vi; }
-    void notice(const QString& text) const { if (m_hooks.notice) m_hooks.notice(text); }
-    ZaloSession* session() const { return m_hooks.session ? m_hooks.session() : nullptr; }
     QString validateName(const QString& text, int ignoreId) const;
     QJsonArray withAssignment(const QString& convId, int labelId) const;
     void submit(const QJsonArray& next, const QString& okNotice);

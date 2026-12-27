@@ -31,6 +31,9 @@ class ContactModel : public QAbstractListModel {
     Q_PROPERTY(int friendCount READ friendCount NOTIFY countChanged FINAL)
     Q_PROPERTY(int groupCount READ groupCount NOTIFY countChanged FINAL)
     Q_PROPERTY(int inviteCount READ inviteCount NOTIFY countChanged FINAL)
+    Q_PROPERTY(int oaCount READ oaCount NOTIFY countChanged FINAL)
+    Q_PROPERTY(int strangerCount READ strangerCount NOTIFY countChanged FINAL)
+    Q_PROPERTY(int deletedCount READ deletedCount NOTIFY countChanged FINAL)
 
 public:
     enum Roles {
@@ -56,31 +59,52 @@ public:
     int friendCount() const { return m_friendCount; }
     int groupCount() const { return m_groupCount; }
     int inviteCount() const { return m_inviteCount; }
+    int oaCount() const { return m_oaCount; }
+    int strangerCount() const { return m_strangerCount; }
+    int deletedCount() const { return m_deletedCount; }
 
     Q_INVOKABLE void setCategoryFilter(const QString& category);
     Q_INVOKABLE void setSearchFilter(const QString& query);
-    Q_INVOKABLE void clearAll();
+    void clearAll();
+    QString idAtRow(int row) const;
+    QString nameAtRow(int row) const;
+    QString avatarAtRow(int row) const;
+    bool isPersonAtRow(int row) const;
 
-    void addContact(const ContactItem& item);
     void setContacts(const QVector<ContactItem>& items);
     void setOnlineIds(const QSet<QString>& ids);
+    void setOnline(const QString& id, bool online);
 
 signals:
     void filterChanged();
     void countChanged();
 
 private:
+    struct RankedName {
+        QString name;
+        QString folded;
+        int rank{0};
+        bool tiedWithPrevious{false};
+    };
+
+    bool sameContacts(const QVector<ContactItem>& items) const;
+    void rankNames(const QVector<ContactItem>& items);
+    QVector<ContactItem> sortedByName(const QVector<ContactItem>& items);
     void applyFilter();
     void publishFiltered(QVector<ContactItem> next);
     void recomputeCounts();
 
     QVector<ContactItem> m_allItems;
     QVector<ContactItem> m_filteredItems;
+    QVector<RankedName> m_nameOrder;
     QString m_activeCategory{"friends"};
     QString m_searchQuery{""};
     int m_friendCount{0};
     int m_groupCount{0};
     int m_inviteCount{0};
+    int m_oaCount{0};
+    int m_strangerCount{0};
+    int m_deletedCount{0};
 };
 
 }

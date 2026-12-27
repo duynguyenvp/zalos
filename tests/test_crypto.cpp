@@ -1,4 +1,4 @@
-#include <QtTest>
+#include <QTest>
 #include <QFileInfo>
 #include <QDir>
 #include <QTemporaryDir>
@@ -136,15 +136,6 @@ private slots:
 
         auto msg = DbCross::parseBinNet(tlvPacket.data(), tlvPacket.size());
         QCOMPARE(QString::fromStdString(msg.text), QString("Xin chao Zalo"));
-    }
-
-    void testChunkedResetIvDecryption() {
-        std::vector<uint8_t> key(32, 0x41);
-        std::vector<uint8_t> emptyCt;
-        std::vector<uint8_t> pt;
-        bool ok = DbCross::decryptAes256CbcChunkedResetIv(emptyCt, key, pt);
-        QVERIFY(ok);
-        QVERIFY(pt.empty());
     }
 
     void testZdb4XzContainer() {

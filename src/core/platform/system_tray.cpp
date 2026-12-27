@@ -1,4 +1,5 @@
 #include "system_tray.h"
+#include "fs/file_utils.h"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -16,12 +17,29 @@
 #include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QtEndian>
 #include <atomic>
 
 namespace Zalos::Core::Platform {
 
 namespace {
+
+QDBusMessage hostRegisteredQuery() {
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.StatusNotifierWatcher"),
+        QStringLiteral("/StatusNotifierWatcher"),
+        QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("Get"));
+    msg << QStringLiteral("org.kde.StatusNotifierWatcher")
+        << QStringLiteral("IsStatusNotifierHostRegistered");
+    return msg;
+}
+
 std::atomic<quint64> g_sniSeq{0};
 }
 
@@ -115,6 +133,11 @@ StatusNotifierAdaptor::StatusNotifierAdaptor(SystemTrayController* owner)
     : QDBusAbstractAdaptor(owner), m_owner(owner) {}
 
 SniPixmapList StatusNotifierAdaptor::iconPixmap() const { return m_owner ? m_owner->sniPixmaps() : SniPixmapList{}; }
+QString StatusNotifierAdaptor::iconName() const { return m_owner ? m_owner->sniIconName() : QString(); }
+QString StatusNotifierAdaptor::iconThemePath() const { return m_owner ? m_owner->sniIconThemePath() : QString(); }
+SniPixmapList StatusNotifierAdaptor::overlayIconPixmap() const {
+    return m_owner ? m_owner->sniOverlayPixmaps() : SniPixmapList{};
+}
 SniToolTip StatusNotifierAdaptor::toolTip() const { return m_owner ? m_owner->sniToolTip() : SniToolTip{}; }
 void StatusNotifierAdaptor::Activate(int, int) {
     if (m_owner) m_owner->activateFromHost();
@@ -191,13 +214,7 @@ void SystemTrayController::registerDbusTypes() {
 bool SystemTrayController::isSystemTrayAvailable() {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) return false;
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.StatusNotifierWatcher"),
-        QStringLiteral("/StatusNotifierWatcher"),
-        QStringLiteral("org.freedesktop.DBus.Properties"),
-        QStringLiteral("Get"));
-    msg << QStringLiteral("org.kde.StatusNotifierWatcher")
-        << QStringLiteral("IsStatusNotifierHostRegistered");
+    const QDBusMessage msg = hostRegisteredQuery();
     const QDBusReply<QDBusVariant> reply = bus.call(msg, QDBus::Block, 200);
     return reply.isValid() && reply.value().variant().toBool();
 }
@@ -234,7 +251,7 @@ SystemTrayController::SystemTrayController(QObject* parent)
         refreshIconAndTooltip();
     });
     setupMenu();
-    m_badgeImage = createBadgeImage(0, false);
+    m_badgeImage = createBadgeImage(0, false, false);
     retranslate();
     setupDbus();
 }
@@ -260,13 +277,7 @@ void SystemTrayController::refreshAvailabilityAsync() {
         setAvailable(false);
         return;
     }
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.StatusNotifierWatcher"),
-        QStringLiteral("/StatusNotifierWatcher"),
-        QStringLiteral("org.freedesktop.DBus.Properties"),
-        QStringLiteral("Get"));
-    msg << QStringLiteral("org.kde.StatusNotifierWatcher")
-        << QStringLiteral("IsStatusNotifierHostRegistered");
+    const QDBusMessage msg = hostRegisteredQuery();
     auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 200), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, gen](QDBusPendingCallWatcher* call) {
         call->deleteLater();
@@ -430,6 +441,9 @@ void SystemTrayController::setupMenu() {
     m_antiPeekAction = addAct(true);
     connect(m_antiPeekAction, &QAction::triggered, this, &SystemTrayController::antiPeekingToggled);
 
+    m_hideStrangersAction = addAct(true);
+    connect(m_hideStrangersAction, &QAction::triggered, this, &SystemTrayController::hideStrangersToggled);
+
     m_separator2 = addSep();
 
     m_quitAction = addAct();
@@ -439,6 +453,52 @@ void SystemTrayController::setupMenu() {
 SniPixmapList SystemTrayController::sniPixmaps() const {
     if (m_badgeImage.isNull()) return {};
     return {SniPixmap{m_badgeImage.width(), m_badgeImage.height(), toSniArgb32(m_badgeImage)}};
+}
+
+QString SystemTrayController::sniIconName() const {
+    return m_monochromeIcon && !m_symbolicThemeDir.isEmpty() ? QString::fromLatin1(kSymbolicIconName) : QString();
+}
+
+SniPixmapList SystemTrayController::sniOverlayPixmaps() const {
+    if (m_overlayImage.isNull()) return {};
+    return {SniPixmap{m_overlayImage.width(), m_overlayImage.height(), toSniArgb32(m_overlayImage)}};
+}
+
+namespace {
+
+bool writeIconFile(const QString& path, const QByteArray& data) {
+    QFile current(path);
+    if (current.open(QIODevice::ReadOnly) && current.readAll() == data) return true;
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSaveFile out(path);
+    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    return out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit();
+}
+
+}
+
+QString SystemTrayController::installSymbolicIcon(const QString& baseDir) {
+    if (baseDir.isEmpty()) return {};
+    QFile source(QStringLiteral(":/Zalos/assets/icons/zalos-symbolic.svg"));
+    if (!source.open(QIODevice::ReadOnly)) return {};
+    const QByteArray svg = source.readAll();
+    const QByteArray indexTheme = "[Icon Theme]\nName=Zalos Tray\nComment=Zalos symbolic tray icon\n"
+                                  "Directories=scalable/apps\n\n[scalable/apps]\nSize=16\nMinSize=8\nMaxSize=512\n"
+                                  "Type=Scalable\nContext=Applications\n";
+    const QString themeDir = baseDir + QStringLiteral("/zalos-tray");
+    if (!writeIconFile(themeDir + QStringLiteral("/index.theme"), indexTheme)) return {};
+    if (!writeIconFile(themeDir + QStringLiteral("/scalable/apps/zalos-symbolic.svg"), svg)) return {};
+    if (!writeIconFile(baseDir + QStringLiteral("/zalos-symbolic.svg"), svg)) return {};
+    return baseDir;
+}
+
+bool SystemTrayController::installUserSymbolicIcon() {
+    QFile source(QStringLiteral(":/Zalos/assets/icons/zalos-symbolic.svg"));
+    if (!source.open(QIODevice::ReadOnly)) return false;
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                        + QStringLiteral("/icons/hicolor/scalable/apps");
+    return writeIconFile(dir + QLatin1Char('/') + QString::fromLatin1(kSymbolicIconName) + QStringLiteral(".svg"),
+                         source.readAll());
 }
 
 SniToolTip SystemTrayController::sniToolTip() const {
@@ -635,6 +695,7 @@ void SystemTrayController::retranslate() {
     if (m_settingsAction) m_settingsAction->setText(L(QStringLiteral("Cài đặt"), QStringLiteral("Settings")));
     if (m_notificationsAction) m_notificationsAction->setText(L(QStringLiteral("Thông báo"), QStringLiteral("Notifications")));
     if (m_antiPeekAction) m_antiPeekAction->setText(L(QStringLiteral("Chống nhìn lén"), QStringLiteral("Anti-peeking")));
+    if (m_hideStrangersAction) m_hideStrangersAction->setText(L(QStringLiteral("Ẩn người lạ"), QStringLiteral("Hide strangers")));
     if (m_quitAction) m_quitAction->setText(L(QStringLiteral("Thoát hoàn toàn"), QStringLiteral("Quit")));
     notifyMenuChanged();
     refreshIconAndTooltip();
@@ -650,10 +711,11 @@ void SystemTrayController::setWindowVisible(bool visible) {
     notifyMenuChanged();
 }
 
-void SystemTrayController::setUnreadCount(int count, bool hasMentions) {
-    if (m_unreadCount == count && m_hasMentions == hasMentions) return;
+void SystemTrayController::setUnreadCount(int count, bool hasMentions, bool mutedOnly) {
+    if (m_unreadCount == count && m_hasMentions == hasMentions && m_mutedOnly == mutedOnly) return;
     m_unreadCount = count;
     m_hasMentions = hasMentions;
+    m_mutedOnly = mutedOnly;
     if (syncMarkAllReadAction()) notifyMenuChanged();
     refreshIconAndTooltip();
 
@@ -667,7 +729,8 @@ void SystemTrayController::setUnreadCount(int count, bool hasMentions) {
         properties.insert(QStringLiteral("count"), qint64(m_unreadCount));
         properties.insert(QStringLiteral("count-visible"), m_unreadCount > 0);
         properties.insert(QStringLiteral("urgent"), m_hasMentions);
-        for (const QString& desktopFile : launcherDesktopFiles()) {
+        if (m_launcherDesktopFiles.isEmpty()) m_launcherDesktopFiles = launcherDesktopFiles();
+        for (const QString& desktopFile : std::as_const(m_launcherDesktopFiles)) {
             QDBusMessage copy = signal;
             copy << QStringLiteral("application://") + desktopFile << properties;
             bus.send(copy);
@@ -685,12 +748,15 @@ QStringList SystemTrayController::launcherDesktopFiles() {
         if (!names.contains(name)) names << name;
     };
     add(QGuiApplication::desktopFileName());
-    const QString appImage = qEnvironmentVariable("APPIMAGE").section(QLatin1Char('/'), -1);
+    const QString appImage = Fs::FileUtils::trustedAppImagePath().section(QLatin1Char('/'), -1);
     if (!appImage.isEmpty()) {
+        static const QRegularExpression appImageSuffix(QStringLiteral("\\.AppImage$"), QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression unsafeRun(QStringLiteral("[^A-Za-z0-9._-]+"));
+        static const QRegularExpression edgeDashes(QStringLiteral("^-+|-+$"));
         QString base = appImage;
-        base.remove(QRegularExpression(QStringLiteral("\\.AppImage$"), QRegularExpression::CaseInsensitiveOption));
-        base.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("-"));
-        add(base.remove(QRegularExpression(QStringLiteral("^-+|-+$"))));
+        base.remove(appImageSuffix);
+        base.replace(unsafeRun, QStringLiteral("-"));
+        add(base.remove(edgeDashes));
     }
     add(QStringLiteral("zalos"));
     return names;
@@ -708,6 +774,33 @@ QImage SystemTrayController::dimmedImage(const QImage& source) {
     return out;
 }
 
+QImage SystemTrayController::symbolicIconImage(const QColor& tint) {
+    constexpr int kSize = 64;
+    const QImage mark = QIcon(QStringLiteral(":/Zalos/assets/icons/zalos-symbolic.svg"))
+                            .pixmap(kSize, kSize).toImage().convertToFormat(QImage::Format_ARGB32);
+    if (mark.isNull() || mark.size().isEmpty()) return {};
+    QImage tinted = mark.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&tinted);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(tinted.rect(), tint);
+    painter.end();
+    return tinted;
+}
+
+void SystemTrayController::setIconAppearance(bool monochrome, bool panelDark) {
+    if (m_monochromeIcon == monochrome && m_panelDark == panelDark) return;
+    m_monochromeIcon = monochrome;
+    m_panelDark = panelDark;
+    m_baseImage = QImage();
+    if (monochrome && m_symbolicThemeDir.isEmpty()) {
+        m_symbolicThemeDir = installSymbolicIcon(
+            QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/tray-icons"));
+        installUserSymbolicIcon();
+    }
+    m_lastBadgeCount = -1;
+    refreshIconAndTooltip();
+}
+
 void SystemTrayController::setOffline(bool offline) {
     if (!offline) {
         m_offlineDelay.stop();
@@ -720,12 +813,6 @@ void SystemTrayController::setOffline(bool offline) {
     m_offlineDelay.start();
 }
 
-void SystemTrayController::setHasMentions(bool hasMentions) {
-    if (m_hasMentions == hasMentions) return;
-    m_hasMentions = hasMentions;
-    refreshIconAndTooltip();
-}
-
 void SystemTrayController::setAntiPeeking(bool on) {
     if (m_antiPeekAction && m_antiPeekAction->isChecked() != on) {
         m_antiPeekAction->setChecked(on);
@@ -734,6 +821,13 @@ void SystemTrayController::setAntiPeeking(bool on) {
     if (m_antiPeeking == on) return;
     m_antiPeeking = on;
     refreshIconAndTooltip();
+}
+
+void SystemTrayController::setHideStrangers(bool on) {
+    if (m_hideStrangersAction && m_hideStrangersAction->isChecked() != on) {
+        m_hideStrangersAction->setChecked(on);
+        notifyMenuChanged();
+    }
 }
 
 void SystemTrayController::setNotificationsEnabled(bool on) {
@@ -754,16 +848,27 @@ void SystemTrayController::refreshIconAndTooltip() {
     const QString callKey = (!m_callPhase.isEmpty() && m_callPhase != QLatin1String("ended"))
         ? (m_callPhase == QLatin1String("connected") ? QStringLiteral("connected") : QStringLiteral("active"))
         : QString();
-    if (m_unreadCount != m_lastBadgeCount || m_hasMentions != m_lastBadgeMentions
+    if (m_unreadCount != m_lastBadgeCount || m_hasMentions != m_lastBadgeMentions || m_mutedOnly != m_lastBadgeMutedOnly
         || m_antiPeeking != m_lastBadgeAntiPeeking || callKey != m_lastBadgeCallPhase || m_offline != m_lastBadgeOffline) {
         m_lastBadgeOffline = m_offline;
         m_lastBadgeCount = m_unreadCount;
         m_lastBadgeMentions = m_hasMentions;
+        m_lastBadgeMutedOnly = m_mutedOnly;
         m_lastBadgeAntiPeeking = m_antiPeeking;
         m_lastBadgeCallPhase = callKey;
-        m_badgeImage = createBadgeImage(m_unreadCount, m_hasMentions);
+        const bool hadOverlay = !m_overlayImage.isNull();
+        if (m_monochromeIcon) {
+            m_overlayImage = createBadgeImage(m_unreadCount, m_hasMentions, m_mutedOnly, true);
+            m_badgeImage = m_baseImage;
+        } else {
+            m_badgeImage = createBadgeImage(m_unreadCount, m_hasMentions, m_mutedOnly);
+            m_overlayImage = QImage();
+        }
         if (m_offline) m_badgeImage = dimmedImage(m_badgeImage);
-        if (m_sniAdaptor && m_busObjectsRegistered) emit m_sniAdaptor->NewIcon();
+        if (m_sniAdaptor && m_busObjectsRegistered) {
+            emit m_sniAdaptor->NewIcon();
+            if (hadOverlay || !m_overlayImage.isNull()) emit m_sniAdaptor->NewOverlayIcon();
+        }
     }
     QString tip;
     if (m_offline) tip += L(QStringLiteral("Đang mất kết nối, Zalos sẽ tự kết nối lại\n"),
@@ -790,20 +895,10 @@ void SystemTrayController::refreshIconAndTooltip() {
     }
 }
 
-void SystemTrayController::showMessage(const QString& title, const QString& message) {
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) return;
-    QDBusMessage call = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.Notifications"),
-        QStringLiteral("/org/freedesktop/Notifications"),
-        QStringLiteral("org.freedesktop.Notifications"),
-        QStringLiteral("Notify"));
-    call << QStringLiteral("Zalos") << quint32(0) << QStringLiteral("zalos") << title << message
-         << QStringList{} << QVariantMap{} << qint32(3000);
-    bus.asyncCall(call);
-}
-
-QImage SystemTrayController::createBadgeImage(int count, bool hasMentions) {
+QImage SystemTrayController::createBadgeImage(int count, bool hasMentions, bool mutedOnly, bool overlayOnly) {
+    if (m_baseImage.isNull() && m_monochromeIcon) {
+        m_baseImage = symbolicIconImage(m_panelDark ? QColor(QStringLiteral("#FFFFFF")) : QColor(QStringLiteral("#2E3436")));
+    }
     if (m_baseImage.isNull()) {
         QIcon baseIcon(QStringLiteral(":/Zalos/assets/icons/zalos.svg"));
         QImage base = baseIcon.pixmap(64, 64).toImage().convertToFormat(QImage::Format_ARGB32);
@@ -824,7 +919,10 @@ QImage SystemTrayController::createBadgeImage(int count, bool hasMentions) {
         }
         m_baseImage = base;
     }
+    const bool inCall = !m_callPhase.isEmpty() && m_callPhase != QLatin1String("ended");
+    if (overlayOnly && count <= 0 && !m_antiPeeking && !inCall) return {};
     QImage image = m_baseImage.copy();
+    if (overlayOnly) image.fill(Qt::transparent);
 
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -850,7 +948,7 @@ QImage SystemTrayController::createBadgeImage(int count, bool hasMentions) {
         const int badgeY = badgeBottom - badgeHeight;
         const QRectF badgeRect(badgeX, badgeY, badgeWidth, badgeHeight);
 
-        const QColor badgeColor = hasMentions ? QColor("#DC2626") : QColor("#EF4444");
+        const QColor badgeColor = (hasMentions || !mutedOnly) ? QColor("#EF4444") : QColor("#6B7280");
 
         painter.setBrush(badgeColor);
         painter.setPen(QPen(QColor(15, 23, 42, 230), 2.0));

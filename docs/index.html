@@ -13,10 +13,10 @@
       }
     } catch (_) { }
   </script>
-  <title data-en="Zalos — Lightweight Native Qt6 Client for Zalo on Linux">Zalos — Ứng dụng Zalo Desktop cho Linux (Qt6 Native, siêu nhẹ)</title>
+  <title data-en="Zalos — Lightweight Native Client for Zalo on Linux">Zalos — Ứng dụng Zalo Desktop native cho Linux, siêu nhẹ</title>
   <meta name="description"
-    data-en="Zalos — a high-performance native C++17 &amp; Qt 6.8 QML AOT messaging client for Zalo on Linux (~21–26 MB self-contained packages, ~40–65 MB RAM). Instant startup, 60 FPS graphics, fast Vietnamese search, encrypted phone history sync, 1-1 voice/video calls and group calls (beta), location map previews, screenshot tool, My Documents storage and live zBusiness tools. Free &amp; open-source (AppImage, .deb, RPM, Snap, Nix)."
-    content="Zalos — ứng dụng nhắn tin native viết bằng C++17 &amp; Qt 6.8 QML AOT cho Zalo trên Linux (~21–26 MB đóng gói kèm sẵn Qt 6.8.3 LTS, chỉ ~40–65 MB RAM). Khởi động tức thì, đồ họa 60 FPS mượt mà, tìm kiếm tiếng Việt siêu tốc, đồng bộ lịch sử mã hóa từ điện thoại, gọi thoại/video 1-1 và gọi nhóm (thử nghiệm), xem trước bản đồ vị trí, chụp màn hình, kho My Documents và công cụ zBusiness đầy đủ API. Mã nguồn mở hoàn toàn (AppImage, .deb, RPM, Snap, Nix).">
+    data-en="Zalos — a high-performance native C++20 &amp; Qt 6.12 QML AOT messaging client for Zalo on Linux (~27–37 MB self-contained packages, ~40–65 MB RAM). Instant startup, 60 FPS graphics, fast Vietnamese search, encrypted phone history sync, 1-1 voice/video calls and group video calls, message translation, location map previews, screenshot tool, My Documents storage and live zBusiness tools. Free &amp; open-source (AppImage, .deb, RPM, Arch, Snap, Nix)."
+    content="Zalos — ứng dụng nhắn tin native viết bằng C++20 &amp; Qt 6.12 QML AOT cho Zalo trên Linux (~27–37 MB đóng gói kèm sẵn Qt 6.12.1, chỉ ~40–65 MB RAM). Khởi động tức thì, đồ họa 60 FPS mượt mà, tìm kiếm tiếng Việt siêu tốc, đồng bộ lịch sử mã hóa từ điện thoại, gọi thoại/video 1-1 và gọi video nhóm, dịch tin nhắn, xem trước bản đồ vị trí, chụp màn hình, kho My Documents và công cụ zBusiness trực tiếp. Mã nguồn mở hoàn toàn (AppImage, .deb, RPM, Arch, Snap, Nix).">
   <link rel="canonical" href="https://zalos.pages.dev/">
   <link rel="icon" type="image/svg+xml"
     href="https://raw.githubusercontent.com/cpfriend1721994/zalos/main/assets/icons/zalos.svg">
@@ -248,7 +248,7 @@
 
     @layer layout {
       .container {
-        max-inline-size: 1160px;
+        max-inline-size: 1320px;
         margin-inline: auto;
         padding-inline: 1.5rem;
       }
@@ -466,10 +466,14 @@
         align-items: center;
       }
 
-      @media (min-width: 980px) {
+      @media (min-width: 1160px) {
         .hero-grid {
-          grid-template-columns: 1.05fr 0.95fr;
+          grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
           gap: 3rem;
+        }
+
+        .hero-grid .hero-title {
+          font-size: clamp(2.25rem, 3.2vw, 2.875rem);
         }
       }
 
@@ -495,7 +499,9 @@
       }
 
       .hero-title {
-        font-size: clamp(2.125rem, 4vw, 3.125rem);
+        font-size: clamp(1.375rem, 7.3vw, 2.5rem);
+        max-inline-size: 12em;
+        text-wrap: balance;
         font-weight: 700;
         letter-spacing: -0.035em;
         line-height: 1.12;
@@ -568,16 +574,27 @@
       }
 
       .hero-specs {
-        grid-column: 1 / -1;
         display: flex;
         flex-wrap: wrap;
-        gap: 0.75rem 1.5rem;
+        gap: 1rem 2rem;
         padding-block-start: 1.25rem;
         border-block-start: 1px solid var(--border-hairline);
       }
 
       .spec-item {
         flex: 0 0 auto;
+      }
+
+      @media (min-width: 1160px) {
+        .hero-specs {
+          display: grid;
+          grid-template-columns: repeat(3, auto);
+          justify-content: space-between;
+        }
+
+        .spec-item:last-child {
+          grid-column: 1 / -1;
+        }
       }
 
       .spec-item dt {
@@ -634,44 +651,6 @@
         .app-shot-dark {
           transition: none;
         }
-      }
-
-      .app-titlebar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0.5rem 0.875rem;
-        background: var(--bg-subtle);
-        border-block-end: 1px solid var(--border-hairline);
-        font-family: var(--font-mono);
-        font-size: 0.75rem;
-        color: var(--text-secondary);
-      }
-
-      .titlebar-tags {
-        display: flex;
-        align-items: center;
-        gap: 0.375rem;
-      }
-
-      .titlebar-tag {
-        padding: 0.0625rem 0.375rem;
-        border-radius: 3px;
-        background: var(--bg-surface);
-        border: 1px solid var(--border-hairline);
-        font-size: 0.6875rem;
-      }
-
-      .window-controls {
-        display: flex;
-        gap: 0.375rem;
-      }
-
-      .win-dot {
-        inline-size: 0.625rem;
-        block-size: 0.625rem;
-        border-radius: 50%;
-        border: 1px solid var(--border-strong);
       }
 
       .app-body {
@@ -1203,7 +1182,7 @@
         <img src="https://raw.githubusercontent.com/cpfriend1721994/zalos/main/assets/icons/zalos.svg"
           alt="Biểu tượng Zalos" data-en-alt="Zalos logo" class="brand-logo" width="28" height="28">
         <span>Zalos</span>
-        <span class="version-pill">v1.3.4</span>
+        <span class="version-pill">v1.7.4</span>
       </a>
 
       <nav aria-label="Điều hướng chính" data-en-aria="Main navigation">
@@ -1252,14 +1231,14 @@
         <div>
           <div class="hero-meta">
             <span class="status-dot" aria-hidden="true"></span>
-            <span data-en="High-Performance · Bundled Qt 6.8 LTS · QML AOT">Hiệu năng cao · Qt 6.8 LTS tích hợp · QML AOT</span>
+            <span data-en="Lightweight · High-Performance · Bundled Qt 6.12 · QML AOT">Siêu nhẹ · Hiệu năng cao · Qt 6.12 tích hợp · QML AOT</span>
           </div>
-          <h1 class="hero-title" tabindex="-1" data-en="A lightweight native Qt6 client for Zalo on Linux.">
-            Ứng dụng Zalo Desktop cho Linux — Qt6 Native, siêu nhẹ.
+          <h1 class="hero-title" tabindex="-1" data-en="A native client for Zalo on Linux.">
+            Ứng dụng Zalo Desktop native cho Linux.
           </h1>
           <p class="hero-lead"
-            data-en="<strong>Zalos</strong> is an open-source desktop client built in <strong>C++17 and Qt 6 QML</strong>, with smooth 60 FPS graphics, instant launch, and a tiny 40–65 MB RAM footprint.">
-            <strong>Zalos</strong> là ứng dụng mã nguồn mở xây dựng bằng <strong>C++17 và Qt 6 QML</strong>, với giao diện 60 FPS mượt mà, khởi động tức thì và mức tiêu thụ RAM tối giản chỉ 40–65 MB.
+            data-en="<strong>Zalos</strong> is an open-source desktop client built in <strong>C++20 and Qt 6 QML</strong>, with smooth 60 FPS graphics, instant launch, and a tiny 40–65 MB RAM footprint.">
+            <strong>Zalos</strong> là ứng dụng mã nguồn mở xây dựng bằng <strong>C++20 và Qt 6 QML</strong>, với giao diện 60 FPS mượt mà, khởi động tức thì và mức tiêu thụ RAM tối giản chỉ 40–65 MB.
           </p>
 
           <div class="hero-cta-row">
@@ -1267,56 +1246,45 @@
               <svg aria-hidden="true" viewBox="0 0 24 24">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
               </svg>
-              <span data-en="Download release v1.3.4">Tải bản phát hành v1.3.4</span>
+              <span data-en="Download release v1.7.4">Tải bản phát hành v1.7.4</span>
             </a>
             <a href="#install" class="btn-secondary">
               <span data-en="Installation guide">Hướng dẫn cài đặt</span>
             </a>
           </div>
 
+          <dl class="hero-specs">
+            <div class="spec-item">
+              <dt data-en="RAM usage">Bộ nhớ RAM</dt>
+              <dd>~40–65 MB</dd>
+            </div>
+            <div class="spec-item">
+              <dt data-en="Package size">Dung lượng gói</dt>
+              <dd>~27–37 MB (Qt 6.12)</dd>
+            </div>
+            <div class="spec-item">
+              <dt data-en="Cold launch &amp; FPS">Khởi động &amp; FPS</dt>
+              <dd>&lt; 0.5s · 60 FPS</dd>
+            </div>
+            <div class="spec-item">
+              <dt data-en="Packaging">Đóng gói</dt>
+              <dd>DEB · RPM · Arch · Snap · AppImage · Nix</dd>
+            </div>
+          </dl>
         </div>
 
         <figure class="app-preview" data-shot="light"
           aria-label="Giao diện ứng dụng Zalos trên Linux — chế độ sáng và tối"
           data-en-aria="Zalos app interface on Linux — light and dark themes">
-          <div class="app-titlebar">
-            <div class="titlebar-tags">
-              <span>Zalos</span>
-            </div>
-            <div class="window-controls" aria-hidden="true">
-              <span class="win-dot"></span>
-              <span class="win-dot"></span>
-              <span class="win-dot"></span>
-            </div>
-          </div>
           <div class="app-shot-stack">
-            <img class="app-shot" src="assets/app-ui-light.png" width="1280" height="800" loading="eager"
-              data-en-alt="Zalos in light theme: blue navigation rail on the left with messages, My Documents, contacts, screenshot, Kiki assistant, zBusiness tools and settings; conversation list; and active chat with group/1-1 call controls, PDF attachment, contact card, photo and full composer bar."
-              alt="Zalos ở chế độ sáng: thanh điều hướng xanh bên trái với tin nhắn, My Documents, danh bạ, chụp màn hình, trợ lý Kiki, công cụ zBusiness và cài đặt; danh sách hội thoại; cùng khung chat với nút gọi thoại/video 1-1 và nhóm, tệp PDF, danh thiếp, ảnh chụp và thanh soạn thảo đầy đủ.">
-            <img class="app-shot app-shot-dark" src="assets/app-ui-dark.png" width="1280" height="800" loading="eager"
-              data-en-alt="The same Zalos interface in dark theme: near-black surfaces with light text, navigation rail with all core utilities, group/1-1 call buttons, conversation list and composer bar."
-              alt="Zalos ở chế độ tối: cùng màn hình ứng dụng với giao diện tối, chữ sáng, thanh điều hướng đầy đủ tiện ích cốt lõi, nút gọi nhóm/1-1, danh sách hội thoại và thanh soạn thảo.">
+            <img class="app-shot" src="assets/app-ui-light-vi.webp" data-en-src="assets/app-ui-light-en.webp" width="2080" height="1380" loading="eager"
+              data-en-alt="Zalos in light theme: blue navigation rail on the left, conversation list, a group chat with a photo, a reply, a PDF file and reactions, and the one-row message box at the bottom with tools, emoji and send buttons."
+              alt="Zalos ở chế độ sáng: thanh điều hướng xanh bên trái, danh sách hội thoại, khung chat nhóm với ảnh, tin trả lời, tệp PDF và cảm xúc, cùng thanh soạn tin một hàng ở dưới có nút công cụ, cảm xúc và gửi.">
+            <img class="app-shot app-shot-dark" src="assets/app-ui-dark-vi.webp" data-en-src="assets/app-ui-dark-en.webp" width="2080" height="1380" loading="eager"
+              data-en-alt="The same Zalos layout in dark theme: dark surfaces with light text and the one-row message box at the bottom."
+              alt="Zalos ở chế độ tối: cùng bố cục với nền tối, chữ sáng và thanh soạn tin một hàng ở dưới.">
           </div>
         </figure>
-
-        <dl class="hero-specs">
-          <div class="spec-item">
-            <dt data-en="RAM usage">Bộ nhớ RAM</dt>
-            <dd>~40–65 MB</dd>
-          </div>
-          <div class="spec-item">
-            <dt data-en="Package size">Dung lượng gói</dt>
-            <dd>~21–26 MB (Qt 6.8)</dd>
-          </div>
-          <div class="spec-item">
-            <dt data-en="Cold launch &amp; FPS">Khởi động &amp; FPS</dt>
-            <dd>&lt; 0.5s · 60 FPS</dd>
-          </div>
-          <div class="spec-item">
-            <dt data-en="Packaging">Đóng gói</dt>
-            <dd>deb · RPM · Snap · AppImage · Nix</dd>
-          </div>
-        </dl>
       </div>
     </section>
 
@@ -1328,7 +1296,7 @@
             cho người dùng Linux</h2>
           <p class="section-desc"
             data-en="Beyond a full Zalo desktop experience, Zalos fixes the pain points Linux users know well: heavy resource use, Vietnamese input, privacy and conversation organization.">
-            Không chỉ tái hiện đầy đủ giao thức Zalo trên máy tính, Zalos còn giải quyết triệt để các điểm yếu về tài
+            Không chỉ mang lại trải nghiệm Zalo đầy đủ trên máy tính, Zalos còn giải quyết triệt để các điểm yếu về tài
             nguyên, bộ gõ tiếng Việt, quyền riêng tư và tổ chức hội thoại.
           </p>
         </div>
@@ -1340,8 +1308,8 @@
               <span class="pillar-tag">Engine</span>
             </div>
             <p class="pillar-desc"
-              data-en="Drops the bulky 200+ MB Electron engine in favour of AOT-compiled native C++ &amp; QML on bundled Qt 6.8.3 LTS (~21 MB .deb, ~21 MB RPM, ~26 MB AppImage) with zero system Qt version mismatch and smooth 60 FPS graphics.">
-              Thoát khỏi bộ máy Electron cồng kềnh hàng trăm MB, Zalos biên dịch sẵn C++/QML AOT trên nền Qt 6.8.3 LTS tích hợp (~21 MB .deb, ~21 MB RPM, ~26 MB AppImage) — chạy đồng nhất mọi distro, không phụ thuộc phiên bản Qt hệ thống và mượt 60 FPS.
+              data-en="Drops the bulky 200+ MB Electron engine in favour of AOT-compiled native C++ &amp; QML on bundled Qt 6.12.1 (~27 MB .deb / RPM, ~32 MB .pkg.tar.zst, ~37 MB AppImage) with zero system Qt version mismatch and smooth 60 FPS graphics.">
+              Thoát khỏi bộ máy Electron cồng kềnh hàng trăm MB, Zalos biên dịch sẵn C++/QML AOT trên nền Qt 6.12.1 tích hợp (~27 MB .deb / RPM, ~32 MB .pkg.tar.zst, ~37 MB AppImage) — chạy đồng nhất mọi distro, không phụ thuộc phiên bản Qt hệ thống và mượt 60 FPS.
             </p>
             <ul class="pillar-list" role="list">
               <li
@@ -1376,13 +1344,13 @@
                 cần chờ mạng.
               </li>
               <li
-                data-en="<strong>Instant search:</strong> look up messages and contacts in real time, matching Vietnamese with or without diacritics.">
+                data-en="<strong>Instant search:</strong> look up messages and contacts in real time, matching Vietnamese with or without diacritics, and narrow message search with <code>from:</code>, <code>in:</code>, <code>has:</code>, <code>before:</code> and <code>after:</code>.">
                 <strong>Tìm kiếm siêu tốc:</strong> tra cứu tin nhắn và danh bạ theo thời gian thực, hỗ trợ tiếng Việt
-                có dấu lẫn không dấu.
+                có dấu lẫn không dấu, kèm bộ lọc <code>from:</code>, <code>in:</code>, <code>has:</code>, <code>before:</code>, <code>after:</code>.
               </li>
               <li
-                data-en="<strong>Phone history sync (beta):</strong> streams and decrypts your encrypted mobile backup on background threads without blocking the UI or spiking memory; supports sync v1 and automatic fallback to v2 when v1 is unavailable.">
-                <strong>Đồng bộ lịch sử từ điện thoại (thử nghiệm):</strong> tải và giải mã theo luồng (streaming) bản sao lưu mã hóa ngay trên luồng nền, không gây khựng giao diện hay tốn nhiều RAM; đồng bộ v1 và tự động chuyển sang v2 khi v1 không dùng được.
+                data-en="<strong>Phone history sync:</strong> streams and decrypts your encrypted mobile backup on background threads without blocking the UI or spiking memory; supports sync v1 and automatic fallback to v2 when v1 is unavailable.">
+                <strong>Đồng bộ lịch sử từ điện thoại:</strong> tải và giải mã theo luồng (streaming) bản sao lưu mã hóa ngay trên luồng nền, không gây khựng giao diện hay tốn nhiều RAM; đồng bộ v1 và tự động chuyển sang v2 khi v1 không dùng được.
               </li>
             </ul>
           </article>
@@ -1409,12 +1377,16 @@
                 đang khóa.
               </li>
               <li
+                data-en="<strong>Encrypted sign-in session:</strong> the saved session is encrypted with a key kept in your desktop keyring; without a keyring, Zalos tells you and keeps the file readable only by you.">
+                <strong>Mã hóa phiên đăng nhập:</strong> phiên lưu trên máy được mã hóa bằng khóa cất trong kho khóa của desktop; nếu máy không có kho khóa, Zalos báo cho bạn biết và chỉ tài khoản của bạn đọc được tệp.
+              </li>
+              <li
                 data-en="<strong>PIN-protected hidden chats:</strong> Zalo-standard (unlock via PIN in the search box; no unread counts or notifications leak).">
                 <strong>Ẩn trò chuyện bằng PIN:</strong> chuẩn Zalo (mở bằng mã PIN tại ô tìm kiếm, không lộ số tin chưa
                 đọc hay thông báo hệ thống).
               </li>
               <li
-                data-en="<strong>Presence control:</strong> optionally block Sent receipts and Typing status, and sync privacy settings with the server.">
+                data-en="<strong>Presence control:</strong> optionally block Seen receipts and Typing status, and sync privacy settings with the server.">
                 <strong>Kiểm soát trạng thái:</strong> tùy chọn chặn gửi tín hiệu "Đã xem", chặn trạng thái "Đang
                 nhập..." và đồng bộ cài đặt quyền riêng tư với máy chủ.
               </li>
@@ -1438,13 +1410,17 @@
                 trả lời trích dẫn, chuyển tiếp nhiều hội thoại, gửi tệp GIF động, nhắc tên <code>@All</code>, thêm lựa chọn/chia sẻ bình chọn, thẻ chuyển khoản ngân hàng, thẻ xem trước bản đồ vị trí chuẩn Zalo, hiển thị trọn chiều ngang ảnh rộng và bảng chi tiết cảm xúc.
               </li>
               <li
-                data-en="<strong>My Documents &amp; Screenshot:</strong> instant screenshot tool (<code>Ctrl+Alt+S</code>) via native desktop tools &amp; the system portal and a built-in My Documents browser for saved photos, videos, files and links.">
-                <strong>My Documents &amp; Chụp màn hình:</strong> công cụ chụp màn hình tiện lợi (<code>Ctrl+Alt+S</code>) qua công cụ gốc của desktop &amp; cổng hệ thống và kho My Documents để xem ảnh, video, tệp và liên kết đã lưu.
+                data-en="<strong>Translation &amp; multi-select:</strong> translate messages, captions and links into 12 languages right in the chat (via Google, only after you agree), pick up to 100 messages with <code>Ctrl</code>/<code>Shift</code>+click, and forward or save a whole album at once.">
+                <strong>Dịch &amp; chọn nhiều tin:</strong> dịch tin nhắn, chú thích ảnh và liên kết sang 12 ngôn ngữ ngay trong khung chat (qua Google, chỉ khi bạn đồng ý), chọn tới 100 tin bằng <code>Ctrl</code>/<code>Shift</code>+nhấp, chuyển tiếp hoặc lưu cả album một lần.
               </li>
               <li
-                data-en="<strong>Media, voice &amp; image viewer:</strong> record and play AAC voice notes, animated WebP stickers, reliable large-file transfers and a fast image viewer with 0.25x–8x zoom and annotations.">
-                <strong>Media, Thoại &amp; Trình xem ảnh:</strong> ghi âm và phát tin nhắn thoại AAC, sticker WebP động, tải
-                tệp dung lượng lớn và trình xem ảnh phóng to 0.25x–8x kèm vẽ chú thích.
+                data-en="<strong>My Documents &amp; Screenshot Studio:</strong> capture a screen region (<code>Ctrl+Alt+S</code>), the Zalos window (<code>Ctrl+Shift+S</code>), a Zalos window region or just the chat area with blur redaction, crop and styled frames, plus a built-in My Documents browser.">
+                <strong>My Documents &amp; Chụp màn hình đa năng:</strong> chụp vùng màn hình (<code>Ctrl+Alt+S</code>), riêng cửa sổ Zalos (<code>Ctrl+Shift+S</code>), vùng cửa sổ Zalos hoặc khung chat kèm che mờ thông tin, cắt ảnh, khung đẹp và kho My Documents tích hợp.
+              </li>
+              <li
+                data-en="<strong>Media, voice &amp; image viewer:</strong> record AAC voice notes, pause and drag while listening, animated WebP stickers, reliable large-file transfers and a fast image viewer: scroll to the next picture or video, <code>Ctrl</code>+scroll to zoom, and draw on pictures before sending.">
+                <strong>Media, Thoại &amp; Trình xem ảnh:</strong> ghi âm tin nhắn thoại AAC, tạm dừng và tua khi nghe, sticker WebP động, tải
+                tệp dung lượng lớn và trình xem ảnh nhanh: cuộn để sang ảnh hoặc video kế tiếp, <code>Ctrl</code>+cuộn để phóng to, vẽ lên ảnh trước khi gửi.
               </li>
             </ul>
           </article>
@@ -1460,16 +1436,20 @@
             </p>
             <ul class="pillar-list" role="list">
               <li
-                data-en="<strong>Instant label folders &amp; type filter:</strong> labels load from offline SQLite cache at startup as a vertical folder column above the nav rail, plus conversation filters (All / Groups / Direct / Friends / Strangers) and smart mobile history sync.">
-                <strong>Thư mục nhãn &amp; Lọc hội thoại:</strong> nhãn hội thoại nạp tức thì từ bộ nhớ đệm SQLite thành cột thư mục dọc, bộ lọc phân loại hội thoại (Tất cả / Nhóm / Cá nhân / Bạn bè / Người lạ) và gợi ý đồng bộ lịch sử từ điện thoại thông minh.
+                data-en="<strong>Instant label folders &amp; type filter:</strong> labels load from offline SQLite cache at startup as a vertical folder column above the nav rail, plus conversation filters (All / Groups / Direct / Friends / Strangers), smart mobile history sync and an option to hide strangers from the main list.">
+                <strong>Thư mục nhãn &amp; Lọc hội thoại:</strong> nhãn hội thoại nạp tức thì từ bộ nhớ đệm SQLite thành cột thư mục dọc, bộ lọc phân loại hội thoại (Tất cả / Nhóm / Cá nhân / Bạn bè / Người lạ), gợi ý đồng bộ lịch sử từ điện thoại thông minh và tùy chọn ẩn người lạ khỏi danh sách chính.
               </li>
               <li
-                data-en="<strong>Deep group admin, zBusiness &amp; Kiki:</strong> polls, reminders, pinned announcements, member approvals, co-admin roles, silent group exit, synced zBusiness catalogs &amp; auto-replies, plus built-in Kiki assistant.">
-                <strong>Quản trị nhóm, zBusiness &amp; Kiki:</strong> tạo bình chọn (Poll), nhắc hẹn (Reminder), bảng tin ghim, duyệt thành viên, phân quyền phó nhóm, rời nhóm im lặng, công cụ zBusiness (danh mục, sản phẩm, trả lời tự động) đồng bộ máy chủ và Trợ lý Kiki.
+                data-en="<strong>Deep group admin, zBusiness &amp; Kiki:</strong> polls, reminders, pinned announcements, member approvals, co-admin roles, silent group exit, synced zBusiness catalogs &amp; auto-replies, plus a Kiki assistant shortcut that opens in your browser.">
+                <strong>Quản trị nhóm, zBusiness &amp; Kiki:</strong> tạo bình chọn (Poll), nhắc hẹn (Reminder), bảng tin ghim, duyệt thành viên, phân quyền phó nhóm, rời nhóm im lặng, công cụ zBusiness (danh mục, sản phẩm, trả lời tự động) đồng bộ máy chủ và lối mở Trợ lý Kiki trên trình duyệt.
               </li>
               <li
                 data-en="<strong>Contacts &amp; safety:</strong> 1-click voice/video/chat actions, group invite box, friend recommendations, mutual groups, safe link scan, and linked devices.">
                 <strong>Danh bạ &amp; An toàn:</strong> gọi thoại/video/nhắn tin 1 cú nhấp, quản lý lời mời nhóm, gợi ý kết bạn, nhóm chung, quét link an toàn và thiết bị liên kết.
+              </li>
+              <li
+                data-en="<strong>Notification center:</strong> friend requests, missed calls, unseen reactions and reminders of the open chat in one list, with filter tabs.">
+                <strong>Trung tâm thông báo:</strong> lời mời kết bạn, cuộc gọi nhỡ, cảm xúc chưa xem và nhắc hẹn của hội thoại đang mở trong một danh sách, có thẻ lọc.
               </li>
             </ul>
           </article>
@@ -1491,12 +1471,12 @@
                 Brave, Edge, Vivaldi, Thorium).
               </li>
               <li
-                data-en="<strong>System integration &amp; updates:</strong> <code>Fcitx5</code> / <code>IBus</code> Vietnamese input, bilingual VI/EN switch, optional GPU acceleration with automatic software fallback, and built-in GitHub update check (AppImage SHA-256 self-update + <code>zsync</code>, <code>.deb</code>/<code>.rpm</code> installer).">
-                <strong>Tích hợp hệ thống &amp; Cập nhật:</strong> bộ gõ <code>Fcitx5</code> / <code>IBus</code> mượt mà, chuyển ngôn ngữ Việt/Anh tức thì, tùy chọn tăng tốc phần cứng (GPU) tự quay về phần mềm khi lỗi và kiểm tra/cài đặt cập nhật trực tiếp (AppImage + <code>zsync</code>, <code>.deb</code>/<code>.rpm</code>).
+                data-en="<strong>System integration &amp; updates:</strong> <code>Fcitx5</code> / <code>IBus</code> Vietnamese input, bilingual VI/EN switch, optional GPU acceleration with automatic software fallback, and built-in GitHub update check (APT/DNF/Pacman repos, AppImage SHA-256 self-update + <code>zsync</code>, <code>.deb</code>/<code>.rpm</code> installer).">
+                <strong>Tích hợp hệ thống &amp; Cập nhật:</strong> bộ gõ <code>Fcitx5</code> / <code>IBus</code> mượt mà, chuyển ngôn ngữ Việt/Anh tức thì, tùy chọn tăng tốc phần cứng (GPU) tự quay về phần mềm khi lỗi và kiểm tra/cài đặt cập nhật trực tiếp (kho APT/DNF/Pacman, AppImage + <code>zsync</code>, <code>.deb</code>/<code>.rpm</code>).
               </li>
               <li
-                data-en="<strong>1-1 &amp; Group calls + screen share:</strong> built-in native engine for 1-1 calls with in-call screen sharing, floating PiP minimize mode, tray/device controls, Auto/Manual microphone gain toggle, ring-ping keepalive and automatic P2P/relay network handover, plus multi-participant group calls (beta), OpenH264 video encoding and infrared (IR) camera filtering.">
-                <strong>Gọi thoại, Video 1-1 &amp; Chia sẻ màn hình:</strong> engine gọi thoại tích hợp cho cuộc gọi cá nhân 1-1 kèm chia sẻ màn hình, thu nhỏ nổi PiP để vừa gọi vừa chat, điều khiển qua khay hệ thống, chọn thiết bị &amp; chuyển độ lợi Micro Tự động/Thủ công, giữ kết nối khi đổ chuông lâu và tự chuyển mạng P2P/relay, cùng gọi nhóm (thử nghiệm), mã hóa video OpenH264 và lọc camera hồng ngoại (IR).
+                data-en="<strong>1-1 &amp; Group calls + screen share:</strong> built-in native engine for 1-1 calls with in-call screen sharing, floating PiP minimize mode, tray/device controls, Auto/Manual microphone gain, noise suppression, audio recording saved on your machine, quick reply when declining and automatic P2P/relay network handover, plus group video calls (up to 7 invited members) with Grid and Speaker layouts and screen share, OpenH264 video encoding and infrared (IR) camera filtering.">
+                <strong>Gọi thoại, Video 1-1 &amp; Chia sẻ màn hình:</strong> engine gọi thoại tích hợp cho cuộc gọi cá nhân 1-1 kèm chia sẻ màn hình, thu nhỏ nổi PiP để vừa gọi vừa chat, điều khiển qua khay hệ thống, chọn thiết bị &amp; chuyển độ lợi Micro Tự động/Thủ công, khử tiếng ồn, ghi âm cuộc gọi lưu trên máy, từ chối kèm tin nhắn nhanh và tự chuyển mạng P2P/relay, cùng gọi video nhóm (mời tối đa 7 thành viên) với bố cục Lưới và Người nói, chia sẻ màn hình, mã hóa video OpenH264 và lọc camera hồng ngoại (IR).
               </li>
             </ul>
           </article>
@@ -1510,20 +1490,20 @@
           <span class="section-eyebrow" data-en="Performance">Hiệu năng</span>
           <h2 class="section-title" data-en="High performance &amp; lightweight footprint compared">So sánh hiệu năng &amp; độ nhẹ thực tế</h2>
           <p class="section-desc"
-            data-en="Instead of shipping a whole browser engine (&gt; 200 MB) with dozens of heavy helper processes like the Electron-based Zalo PC, Zalos bundles a lean Qt 6.8.3 LTS QML AOT runtime (~21 MB .deb, ~21 MB RPM, ~26 MB AppImage), sipping only 40–65 MB RAM.">
-            Thay vì đóng gói nguyên một trình duyệt cồng kềnh (&gt; 200 MB) kèm hàng loạt tiến trình phụ như bản Zalo PC, Zalos đóng gói gọn nhẹ Qt 6.8.3 LTS biên dịch QML AOT (~21 MB .deb, ~21 MB RPM, ~26 MB AppImage) và chiếm dụng chỉ 40–65 MB RAM.
+            data-en="Instead of shipping a whole browser engine (&gt; 200 MB) with dozens of heavy helper processes like the Electron-based Zalo PC, Zalos bundles a lean Qt 6.12.1 QML AOT runtime (~27 MB .deb / RPM, ~32 MB .pkg.tar.zst, ~37 MB AppImage), sipping only 40–65 MB RAM.">
+            Thay vì đóng gói nguyên một trình duyệt cồng kềnh (&gt; 200 MB) kèm hàng loạt tiến trình phụ như bản Zalo PC, Zalos đóng gói gọn nhẹ Qt 6.12.1 biên dịch QML AOT (~27 MB .deb / RPM, ~32 MB .pkg.tar.zst, ~37 MB AppImage) và chiếm dụng chỉ 40–65 MB RAM.
           </p>
         </div>
 
         <div class="table-wrap">
           <table class="bench-table">
             <caption class="visually-hidden"
-              data-en="Comparison of technical specs between Zalos Native Qt6 and Electron-based Zalo PC">Bảng so sánh
-              thông số kỹ thuật giữa Zalos Native Qt6 và Zalo PC Electron</caption>
+              data-en="Comparison of technical specs between Zalos and Electron-based Zalo PC">Bảng so sánh
+              thông số kỹ thuật giữa Zalos và Zalo PC Electron</caption>
             <thead>
               <tr>
                 <th scope="col" data-en="Metric">Tiêu chí kỹ thuật</th>
-                <th scope="col" class="col-highlight">Zalos (C++17 / Qt 6 QML)</th>
+                <th scope="col" class="col-highlight">Zalos (C++20 / Qt 6 QML)</th>
                 <th scope="col" data-en="Zalo PC / Web Wrapper (Electron)">Zalo PC / Web Wrapper (Electron)</th>
               </tr>
             </thead>
@@ -1535,7 +1515,7 @@
               </tr>
               <tr>
                 <th scope="row" data-en="Main app size">Kích thước ứng dụng chính</th>
-                <td class="col-highlight mono-val" data-en="~21 MB (.deb) · ~21 MB (.rpm) · ~26 MB (AppImage, incl. Qt 6.8.3)">~21 MB (.deb) · ~21 MB (.rpm) · ~26 MB (AppImage, gồm sẵn Qt 6.8.3)</td>
+                <td class="col-highlight mono-val" data-en="~27 MB (.deb / .rpm) · ~32 MB (.pkg.tar.zst) · ~37 MB (AppImage), incl. Qt 6.12.1">~27 MB (.deb / .rpm) · ~32 MB (.pkg.tar.zst) · ~37 MB (AppImage), gồm sẵn Qt 6.12.1</td>
                 <td class="mono-val" data-en="&gt; 150 – 250 MB (bundled browser)">&gt; 150 – 250 MB (kèm trình duyệt)</td>
               </tr>
               <tr>
@@ -1556,14 +1536,14 @@
               </tr>
               <tr>
                 <th scope="row" data-en="Wayland display &amp; fonts">Hiển thị Wayland &amp; Phông chữ</th>
-                <td class="col-highlight" data-en="Native Wayland/X11, crisp system fonts">Wayland/X11 gốc, phông chữ
+                <td class="col-highlight" data-en="Native Wayland/X11, crisp fonts">Wayland/X11 gốc, phông chữ
                   sắc nét</td>
                 <td data-en="Runs in compatibility mode or needs manual flags">Chạy ở chế độ tương thích hoặc phải cấu
                   hình tay</td>
               </tr>
               <tr>
                 <th scope="row" data-en="Extra privacy features">Tính năng quyền riêng tư bổ sung</th>
-                <td class="col-highlight" data-en="PIN app lock, anti-peek, block Sent/Typing, silent group exit">Khóa
+                <td class="col-highlight" data-en="PIN app lock, anti-peek, block Seen/Typing, silent group exit">Khóa
                   App PIN, Chống nhìn lén, Chặn Đã xem/Đang gõ, Rời nhóm im lặng</td>
                 <td data-en="Not supported">Không hỗ trợ</td>
               </tr>
@@ -1579,9 +1559,9 @@
           <span class="section-eyebrow" data-en="Package distribution">Phân phối gói</span>
           <h2 class="section-title" data-en="Download &amp; install">Tải về &amp; Cài đặt</h2>
           <p class="section-desc"
-            data-en="Every release ships ready-to-install packages for <code>x86_64</code> and <code>aarch64</code> (ARM64), plus <code>armhf</code> and <code>riscv64</code> on Snap, with clean-install checks run locally in containers before each release.">
+            data-en="Every release ships ready-to-install packages for <code>x86_64</code> and <code>aarch64</code> (ARM64), plus <code>armhf</code> on Snap (the <code>riscv64</code> Snap may lag behind), with clean-install checks run locally in containers before each release.">
             Mỗi bản phát hành cung cấp sẵn gói cài đặt cho cả hai kiến trúc <code>x86_64</code> và <code>aarch64</code>
-            (ARM64), cùng <code>armhf</code> và <code>riscv64</code> trên Snap, được kiểm tra cài đặt sạch cục bộ trong container trước mỗi bản phát hành.
+            (ARM64), cùng <code>armhf</code> trên Snap (bản Snap <code>riscv64</code> có thể ra chậm hơn), được kiểm tra cài đặt sạch cục bộ trong container trước mỗi bản phát hành.
           </p>
         </div>
 
@@ -1593,10 +1573,14 @@
                 class="tab-btn">APT Repo</button>
               <button type="button" role="tab" id="tab-dnf" aria-controls="panel-dnf" aria-selected="false"
                 class="tab-btn">DNF Repo</button>
+              <button type="button" role="tab" id="tab-pacman" aria-controls="panel-pacman" aria-selected="false"
+                class="tab-btn">Pacman Repo</button>
               <button type="button" role="tab" id="tab-deb" aria-controls="panel-deb" aria-selected="false"
-                class="tab-btn">.deb</button>
+                class="tab-btn">DEB Package</button>
               <button type="button" role="tab" id="tab-rpm" aria-controls="panel-rpm" aria-selected="false"
-                class="tab-btn">.rpm</button>
+                class="tab-btn">RPM Package</button>
+              <button type="button" role="tab" id="tab-arch" aria-controls="panel-arch" aria-selected="false"
+                class="tab-btn">Arch Package</button>
               <button type="button" role="tab" id="tab-snap" aria-controls="panel-snap" aria-selected="false"
                 class="tab-btn">Snap</button>
               <button type="button" role="tab" id="tab-appimage" aria-controls="panel-appimage" aria-selected="false"
@@ -1609,8 +1593,8 @@
 
             <div id="panel-apt" role="tabpanel" aria-labelledby="tab-apt" class="tab-panel">
               <p
-                data-en="For <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint, Pop!_OS and Zorin OS — automatically detects architecture and receives updates via <code class=&quot;inline-code&quot;>apt upgrade</code>:">
-                Dành cho <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint, Pop!_OS, Zorin OS — tự động nhận kiến trúc và cập nhật qua <code class="inline-code">apt upgrade</code>:</p>
+                data-en="For <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint 22+, Pop!_OS 24.04+ and Zorin OS 18+ — automatically detects architecture and receives updates via <code class=&quot;inline-code&quot;>apt upgrade</code>:">
+                Dành cho <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint 22+, Pop!_OS 24.04+, Zorin OS 18+ — tự động nhận kiến trúc và cập nhật qua <code class="inline-code">apt upgrade</code>:</p>
               <div class="code-block-wrap">
                 <button type="button" class="copy-btn" data-copy-target="code-apt">Sao chép</button>
                 <pre id="code-apt" class="code-pre" tabindex="0"><code>curl -fsSL https://cpfriend1721994.github.io/zalos/zalos.gpg | sudo gpg --dearmor -o /usr/share/keyrings/zalos.gpg
@@ -1646,10 +1630,32 @@ sudo dnf install -y zalos</code></pre>
               </ul>
             </div>
 
+            <div id="panel-pacman" role="tabpanel" aria-labelledby="tab-pacman" class="tab-panel" hidden>
+              <p data-en="For <strong>Arch Linux</strong>, EndeavourOS, CachyOS and Manjaro — GPG-signed repository with updates via <code class=&quot;inline-code&quot;>pacman -Syu</code>:">
+                Dành cho <strong>Arch Linux</strong>, EndeavourOS, CachyOS, Manjaro — kho ký GPG tự cập nhật qua <code class="inline-code">pacman -Syu</code>:
+              </p>
+              <div class="code-block-wrap">
+                <button type="button" class="copy-btn" data-copy-target="code-pacman">Sao chép</button>
+                <pre id="code-pacman" class="code-pre" tabindex="0"><code>curl -fsSL https://cpfriend1721994.github.io/zalos/zalos.gpg -o /tmp/zalos.gpg
+FPR=$(gpg --show-keys --with-colons /tmp/zalos.gpg | awk -F: '/^fpr:/ { print $10; exit }')
+sudo pacman-key --add /tmp/zalos.gpg &amp;&amp; sudo pacman-key --lsign-key "$FPR" &amp;&amp; rm -f /tmp/zalos.gpg
+printf '\n[zalos]\nServer = https://cpfriend1721994.github.io/zalos/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy zalos</code></pre>
+              </div>
+              <ul style="color: var(--text-secondary); margin: 0.75rem 0 0; padding-left: 1.25rem;">
+                <li data-en="<strong>Voice calls:</strong> Ready to use right after installing, no extra audio setup needed.">
+                  <strong>Gọi thoại:</strong> Dùng được luôn sau khi cài, không cần cài thêm thư viện âm thanh.
+                </li>
+                <li data-en="<strong>Video calls (camera):</strong> Install optional OpenH264 once: <code class=&quot;inline-code&quot;>sudo pacman -S openh264</code>.">
+                  <strong>Gọi video (bật camera):</strong> Cài thêm gói OpenH264 tùy chọn: <code class="inline-code">sudo pacman -S openh264</code>.
+                </li>
+              </ul>
+            </div>
+
             <div id="panel-deb" role="tabpanel" aria-labelledby="tab-deb" class="tab-panel" hidden>
               <p
-                data-en="Install a standalone <code class=&quot;inline-code&quot;>.deb</code> file on <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint, Pop!_OS and Zorin OS (auto-detects architecture):">
-                Cài đặt từ file <code class="inline-code">.deb</code> lẻ trên <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint, Pop!_OS, Zorin OS (tự nhận kiến trúc máy):</p>
+                data-en="Install a standalone <code class=&quot;inline-code&quot;>.deb</code> file on <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint 22+, Pop!_OS 24.04+ and Zorin OS 18+ (auto-detects architecture):">
+                Cài đặt từ file <code class="inline-code">.deb</code> lẻ trên <strong>Ubuntu 24.04 LTS+</strong>, Linux Mint 22+, Pop!_OS 24.04+, Zorin OS 18+ (tự nhận kiến trúc máy):</p>
               <div class="code-block-wrap">
                 <button type="button" class="copy-btn" data-copy-target="code-deb">Sao chép</button>
                 <pre id="code-deb" class="code-pre" tabindex="0"><code>ARCH=$(dpkg --print-architecture)
@@ -1687,9 +1693,30 @@ sudo dnf install "$URL"</code></pre>
               </ul>
             </div>
 
+            <div id="panel-arch" role="tabpanel" aria-labelledby="tab-arch" class="tab-panel" hidden>
+              <p data-en="Install a standalone <code class=&quot;inline-code&quot;>.pkg.tar.zst</code> package on <strong>Arch Linux</strong>, EndeavourOS, CachyOS and Manjaro (auto-detects architecture):">
+                Cài đặt từ file <code class="inline-code">.pkg.tar.zst</code> lẻ trên <strong>Arch Linux</strong>, EndeavourOS, CachyOS, Manjaro (tự nhận kiến trúc máy):
+              </p>
+              <div class="code-block-wrap">
+                <button type="button" class="copy-btn" data-copy-target="code-arch">Sao chép</button>
+                <pre id="code-arch" class="code-pre"
+                  tabindex="0"><code>URL=$(curl -fsSL https://api.github.com/repos/cpfriend1721994/zalos/releases/latest | grep -o "https://[^\"]*$(uname -m)\.pkg\.tar\.zst" | head -1)
+curl -fL -o zalos.pkg.tar.zst "$URL"
+sudo pacman -U zalos.pkg.tar.zst</code></pre>
+              </div>
+              <ul style="color: var(--text-secondary); margin: 0.75rem 0 0; padding-left: 1.25rem;">
+                <li data-en="<strong>Voice calls:</strong> Ready to use right after installing, no extra audio setup needed.">
+                  <strong>Gọi thoại:</strong> Dùng được luôn sau khi cài, không cần cài thêm thư viện âm thanh.
+                </li>
+                <li data-en="<strong>Video calls (camera):</strong> Install optional OpenH264 once: <code class=&quot;inline-code&quot;>sudo pacman -S openh264</code>.">
+                  <strong>Gọi video (bật camera):</strong> Cài thêm gói OpenH264 tùy chọn: <code class="inline-code">sudo pacman -S openh264</code>.
+                </li>
+              </ul>
+            </div>
+
             <div id="panel-snap" role="tabpanel" aria-labelledby="tab-snap" class="tab-panel" hidden>
-              <p data-en="Install from the <strong><a href=&quot;https://snapcraft.io/zalos&quot; target=&quot;_blank&quot; rel=&quot;noopener&quot;>Snap Store</a></strong> on Ubuntu and any distro with <code>snapd</code> — supports <code>amd64</code>, <code>arm64</code>, <code>armhf</code>, and <code>riscv64</code> (automatically detects architecture and updates in the background):">
-                Cài đặt từ <strong><a href="https://snapcraft.io/zalos" target="_blank" rel="noopener">Snap Store</a></strong> trên Ubuntu và các bản phân phối có <code>snapd</code> — hỗ trợ <code>amd64</code>, <code>arm64</code>, <code>armhf</code> và <code>riscv64</code> (tự động nhận kiến trúc và cập nhật nền):
+              <p data-en="Install from the <strong><a href=&quot;https://snapcraft.io/zalos&quot; target=&quot;_blank&quot; rel=&quot;noopener&quot;>Snap Store</a></strong> on Ubuntu and any distro with <code>snapd</code> — supports <code>amd64</code>, <code>arm64</code>, <code>armhf</code>, and <code>riscv64</code> (detects architecture and updates in the background; ~110–123 MB because it carries more system libraries):">
+                Cài đặt từ <strong><a href="https://snapcraft.io/zalos" target="_blank" rel="noopener">Snap Store</a></strong> trên Ubuntu và các bản phân phối có <code>snapd</code> — hỗ trợ <code>amd64</code>, <code>arm64</code>, <code>armhf</code> và <code>riscv64</code> (tự động nhận kiến trúc và cập nhật nền; ~110–123 MB vì mang theo nhiều thư viện hệ thống hơn):
               </p>
               <div class="code-block-wrap">
                 <button type="button" class="copy-btn" data-copy-target="code-snap">Sao chép</button>
@@ -1707,8 +1734,8 @@ sudo dnf install "$URL"</code></pre>
 
             <div id="panel-appimage" role="tabpanel" aria-labelledby="tab-appimage" class="tab-panel" hidden>
               <p
-                data-en="A self-contained (~26 MB) portable package for <strong>glibc ≥ 2.35</strong> distros (Ubuntu 22.04+, Debian 12+, Fedora, openSUSE, Arch) — bundles its own Qt 6.8.3 LTS runtime with QML AOT compilation and slim FFmpeg 7.1.5 LGPL playback (zero system Qt packages required):">
-                Gói di động tự chứa (~26 MB) cho các bản phân phối <strong>glibc ≥ 2.35</strong> (Ubuntu 22.04+, Debian 12+, Fedora, openSUSE, Arch) — tích hợp sẵn Qt 6.8.3 LTS biên dịch QML AOT và FFmpeg 7.1.5 LGPL tối giản (không cần Qt trên máy):</p>
+                data-en="A self-contained (~37 MB) portable package for <strong>glibc ≥ 2.35</strong> distros (Ubuntu 22.04+, Debian 12+, Fedora, openSUSE, Arch) — bundles its own Qt 6.12.1 runtime with QML AOT compilation and slim FFmpeg 9.1 LGPL playback (zero system Qt packages required):">
+                Gói di động tự chứa (~37 MB) cho các bản phân phối <strong>glibc ≥ 2.35</strong> (Ubuntu 22.04+, Debian 12+, Fedora, openSUSE, Arch) — tích hợp sẵn Qt 6.12.1 biên dịch QML AOT và FFmpeg 9.1 LGPL tối giản (không cần Qt trên máy):</p>
               <div class="code-block-wrap">
                 <button type="button" class="copy-btn" data-copy-target="code-appimage">Sao chép</button>
                 <pre id="code-appimage" class="code-pre" tabindex="0"><code>ARCH=$(uname -m)
@@ -1721,11 +1748,11 @@ chmod +x Zalos.AppImage
                 <li data-en="<strong>Voice calls:</strong> Ready to use on standard Linux desktops (Ubuntu, Fedora, Mint...). Only stripped-down setups without PulseAudio/PipeWire (e.g. Server/Netinstall builds) need <code class=&quot;inline-code&quot;>libpulse0</code> (Ubuntu/Debian) or <code class=&quot;inline-code&quot;>pulseaudio-libs</code> (Fedora).">
                   <strong>Gọi thoại:</strong> Dùng được luôn trên các bản Linux có giao diện desktop thông thường (Ubuntu, Fedora, Mint...). Chỉ những máy tự cài từ bản tối giản / Server chưa có sẵn hệ thống âm thanh PulseAudio hoặc PipeWire mới cần cài thêm <code class="inline-code">libpulse0</code> (Ubuntu/Debian) hoặc <code class="inline-code">pulseaudio-libs</code> (Fedora).
                 </li>
-                <li data-en="<strong>Video calls (camera):</strong> Install OpenH264: <code class=&quot;inline-code&quot;>sudo apt install libopenh264-7</code> (Ubuntu/Debian) or <code class=&quot;inline-code&quot;>sudo dnf install openh264</code> (Fedora).">
-                  <strong>Gọi video (bật camera):</strong> Cần cài thêm <code class="inline-code">sudo apt install libopenh264-7</code> (Ubuntu/Debian) hoặc <code class="inline-code">sudo dnf install openh264</code> (Fedora).
+                <li data-en="<strong>Video calls (camera):</strong> Install OpenH264: <code class=&quot;inline-code&quot;>sudo apt install libopenh264-7</code> (Ubuntu/Debian), <code class=&quot;inline-code&quot;>sudo dnf install openh264</code> (Fedora), or <code class=&quot;inline-code&quot;>sudo pacman -S openh264</code> (Arch).">
+                  <strong>Gọi video (bật camera):</strong> Cần cài thêm <code class="inline-code">sudo apt install libopenh264-7</code> (Ubuntu/Debian), <code class="inline-code">sudo dnf install openh264</code> (Fedora) hoặc <code class="inline-code">sudo pacman -S openh264</code> (Arch).
                 </li>
-                <li data-en="<strong>Voice messages &amp; videos:</strong> played via Qt 6.8.3's bundled FFmpeg backend out of the box (no separate GStreamer codecs needed). Run <code class=&quot;inline-code&quot;>./Zalos-*.AppImage --check-deps</code> to see what is found.">
-                  <strong>Tin nhắn thoại &amp; video:</strong> phát trực tiếp qua backend FFmpeg tích hợp sẵn trong Qt 6.8.3 (không cần cài thêm codec rời). Chạy <code class="inline-code">./Zalos-*.AppImage --check-deps</code> để xem Zalos tìm thấy gì.
+                <li data-en="<strong>Voice messages &amp; videos:</strong> played via Qt 6.12.1's bundled FFmpeg backend out of the box (no separate GStreamer codecs needed). Run <code class=&quot;inline-code&quot;>./Zalos-*.AppImage --check-deps</code> to see what is found.">
+                  <strong>Tin nhắn thoại &amp; video:</strong> phát trực tiếp qua backend FFmpeg tích hợp sẵn trong Qt 6.12.1 (không cần cài thêm codec rời). Chạy <code class="inline-code">./Zalos-*.AppImage --check-deps</code> để xem Zalos tìm thấy gì.
                 </li>
               </ul>
             </div>
@@ -1796,14 +1823,23 @@ docker compose run --rm package-appimage # Package AppImage into dist/</code></p
               <li data-en="<strong>Storage &amp; sync:</strong> instant offline cache (SQLite + FTS5), server-side shared media/files/links store, label folders on the nav rail, unread filter, block-list sync at startup, and PIN-hidden conversations.">
                 <strong>Lưu trữ &amp; đồng bộ:</strong> bộ nhớ đệm ngoại tuyến tức thì (SQLite + FTS5), kho ảnh/tệp/liên kết chung trên máy chủ, thư mục nhãn trên thanh điều hướng, lọc chưa đọc, đồng bộ danh sách chặn khi mở ứng dụng và ẩn hội thoại bằng mã PIN.
               </li>
+              <li data-en="<strong>Backup:</strong> export and restore your chats as a Zalos backup (.zbak), in the background while you keep chatting.">
+                <strong>Sao lưu:</strong> xuất và khôi phục hội thoại bằng tệp sao lưu Zalos (.zbak), chạy nền trong khi bạn vẫn trò chuyện.
+              </li>
               <li data-en="<strong>Groups &amp; safety:</strong> group admin (member approvals, invite box, Community upgrade), safe link scanning, linked-device viewer and abuse reporting.">
                 <strong>Nhóm &amp; an toàn:</strong> quản trị nhóm (duyệt thành viên, hộp thư mời, nâng cấp Cộng đồng), quét liên kết an toàn, xem thiết bị liên kết và báo cáo vi phạm.
               </li>
-              <li data-en="<strong>Calls &amp; media:</strong> one-to-one voice/video calls with screen sharing, AAC voice notes, screenshot capture (Ctrl+Alt+S), image annotation, Fcitx5 / IBus Vietnamese input, the Kiki assistant and server-synced zBusiness tools (profile, catalogs, auto-replies).">
-                <strong>Gọi &amp; đa phương tiện:</strong> gọi thoại và video 1-1 kèm chia sẻ màn hình, ghi âm/phát thoại AAC, chụp màn hình (Ctrl+Alt+S), vẽ chú thích ảnh, gõ tiếng Việt Fcitx5 / IBus, trợ lý Kiki và công cụ zBusiness đồng bộ máy chủ (hồ sơ, danh mục, trả lời tự động).
+              <li data-en="<strong>Calls &amp; media:</strong> one-to-one voice/video calls and group video calls with screen sharing, AAC voice notes, screenshot capture (Ctrl+Alt+S), image annotation, Fcitx5 / IBus Vietnamese input, a Kiki assistant shortcut and server-synced zBusiness tools (profile, catalogs, auto-replies).">
+                <strong>Gọi &amp; đa phương tiện:</strong> gọi thoại/video 1-1 và gọi video nhóm kèm chia sẻ màn hình, ghi âm/phát thoại AAC, chụp màn hình (Ctrl+Alt+S), vẽ chú thích ảnh, gõ tiếng Việt Fcitx5 / IBus, lối mở trợ lý Kiki và công cụ zBusiness đồng bộ máy chủ (hồ sơ, danh mục, trả lời tự động).
               </li>
               <li data-en="<strong>Quick actions:</strong> one-click voice call, video call or chat from the contacts list; built-in release update check.">
                 <strong>Thao tác nhanh:</strong> gọi thoại, gọi video hoặc nhắn tin chỉ với một cú nhấp trong danh bạ; kiểm tra cập nhật phiên bản mới ngay trong ứng dụng.
+              </li>
+              <li data-en="<strong>Touch screens:</strong> long-press menus, swipe to reply or pin, pinch-zoom images, bottom sheets in narrow windows; mouse behaviour unchanged. Checked with synthetic touch events, not yet on a physical touch screen.">
+                <strong>Màn hình cảm ứng:</strong> menu nhấn giữ, vuốt để trả lời hoặc ghim, chụm để phóng ảnh, menu dạng bảng dưới khi cửa sổ hẹp; hành vi chuột không đổi. Đã kiểm thử bằng sự kiện cảm ứng giả lập, chưa kiểm chứng trên màn hình cảm ứng thật.
+              </li>
+              <li data-en="<strong>Personal QR codes:</strong> show, copy or save your QR code from your profile; open other people's personal QR links to find them.">
+                <strong>Mã QR cá nhân:</strong> hiển thị, sao chép hoặc lưu mã QR của bạn từ hồ sơ; mở liên kết QR của người khác để tìm họ.
               </li>
               <li data-en="<strong>Native file dialogs:</strong> photos, files, avatars, backgrounds and save locations use your desktop's file chooser via the XDG portal (zenity / kdialog as fallback).">
                 <strong>Hộp thoại gốc của desktop:</strong> ảnh, tệp, ảnh đại diện, ảnh nền và nơi lưu mở bằng hộp thoại của desktop qua XDG portal (dự phòng zenity / kdialog).
@@ -1829,8 +1865,11 @@ docker compose run --rm package-appimage # Package AppImage into dist/</code></p
               <li data-en="<strong>Block &quot;Seen&quot; / &quot;Typing&quot;:</strong> stops the app sending read or typing status to the server.">
                 <strong>Chặn &quot;Đã xem&quot; / &quot;Đang nhập&quot;:</strong> ngăn ứng dụng gửi trạng thái đã đọc hoặc đang gõ lên máy chủ.
               </li>
-              <li data-en="<strong>Theme &amp; rendering:</strong> light/dark follows your desktop; software rendering by default, optional GPU acceleration that falls back to software if the driver fails.">
-                <strong>Giao diện &amp; kết xuất:</strong> sáng/tối theo desktop; mặc định kết xuất bằng phần mềm, có thể bật tăng tốc GPU và tự quay về phần mềm khi driver lỗi.
+              <li data-en="<strong>Message translation:</strong> a Zalos extra, not a Zalo feature. The text is sent to Google only after you agree, and the translation shows only on your screen.">
+                <strong>Dịch tin nhắn:</strong> tiện ích riêng của Zalos, không phải tính năng của Zalo. Nội dung chỉ được gửi đến Google sau khi bạn đồng ý, bản dịch chỉ hiện trên máy bạn.
+              </li>
+              <li data-en="<strong>Theme &amp; rendering:</strong> light/dark follows your desktop, custom accent colour and 80–150% interface scale; software rendering by default, optional GPU acceleration (OpenGL or Vulkan) that falls back to software if the driver fails.">
+                <strong>Giao diện &amp; kết xuất:</strong> sáng/tối theo desktop, tự chọn màu nhấn và tỷ lệ giao diện 80–150%; mặc định kết xuất bằng phần mềm, có thể bật tăng tốc GPU (OpenGL hoặc Vulkan) và tự quay về phần mềm khi driver lỗi.
               </li>
             </ul>
           </div>
@@ -1838,17 +1877,20 @@ docker compose run --rm package-appimage # Package AppImage into dist/</code></p
           <div class="scope-box">
             <h3>
               <span style="color: var(--status-warn);" aria-hidden="true">●</span>
-              <span data-en="Beta">Thử nghiệm (Beta)</span>
+              <span data-en="Known limits">Giới hạn đã biết</span>
             </h3>
             <ul>
-              <li data-en="<strong>Phone history sync:</strong> beta (sync v1, with automatic fallback to v2 when v1 is unavailable); needs more real-device testing.">
-                <strong>Đồng bộ lịch sử từ điện thoại:</strong> thử nghiệm (v1, tự động chuyển sang v2 khi v1 không dùng được), cần kiểm chứng thêm trên nhiều thiết bị thật.
+              <li data-en="<strong>Reaction notifications:</strong> shown only while Zalos is running and the window is unfocused; reactions received while Zalos was closed do not notify. Telling the server you saw a reaction is best-effort and not yet verified.">
+                <strong>Thông báo cảm xúc:</strong> chỉ hiện khi Zalos đang chạy và cửa sổ không được focus; cảm xúc nhận khi Zalos đã đóng không có thông báo. Việc báo cho máy chủ rằng bạn đã xem cảm xúc mang tính best-effort và chưa kiểm chứng.
               </li>
-              <li data-en="<strong>Group calls:</strong> group voice/video calls are still beta and need real-call testing (1-1 calls are complete).">
-                <strong>Gọi nhóm:</strong> gọi thoại và video nhóm còn thử nghiệm, cần kiểm chứng trên cuộc gọi thực tế (gọi 1-1 đã hoàn chỉnh).
+              <li data-en="<strong>Read state sync:</strong> read receipts and read points from your phone and other devices work for one-to-one and group chats; Official Accounts and sub-chats are not synced yet.">
+                <strong>Đồng bộ trạng thái đã đọc:</strong> đã đọc và điểm đọc từ điện thoại hoặc thiết bị khác hoạt động cho chat 1-1 và nhóm; Official Account và chat phụ chưa được đồng bộ.
               </li>
-              <li data-en="<strong>Reaction notifications &amp; &quot;seen&quot; sync:</strong> implemented but not yet verified on a live account; server sync is best-effort.">
-                <strong>Thông báo cảm xúc &amp; đồng bộ &quot;đã xem&quot;:</strong> đã triển khai nhưng chưa kiểm chứng trên tài khoản thật; đồng bộ lên máy chủ mang tính best-effort.
+              <li data-en="<strong>Phone history sync:</strong> built from the protocol and tested with synthetic data, not yet verified against live Zalo accounts.">
+                <strong>Đồng bộ lịch sử từ điện thoại:</strong> xây dựng theo giao thức và kiểm thử bằng dữ liệu giả lập, chưa được kiểm chứng với tài khoản Zalo thực tế.
+              </li>
+              <li data-en="<strong>Group calls and Zalo PC backups:</strong> starting a group video call works; receiving one, and exchanging .zl.zip backups with Zalo PC, are not yet verified on live accounts.">
+                <strong>Gọi nhóm và bản sao lưu Zalo PC:</strong> gọi video nhóm đi hoạt động; nhận cuộc gọi nhóm và trao đổi bản sao lưu .zl.zip với Zalo PC chưa được kiểm chứng với tài khoản thực tế.
               </li>
             </ul>
           </div>
@@ -1862,8 +1904,8 @@ docker compose run --rm package-appimage # Package AppImage into dist/</code></p
               <li data-en="<strong>Business profile (zBusiness):</strong> read-only in Zalos; catalogs, products and auto-replies are created, edited and deleted on the server.">
                 <strong>Hồ sơ kinh doanh (zBusiness):</strong> chỉ đọc trong Zalos; danh mục, sản phẩm và trả lời tự động được tạo, sửa, xóa trực tiếp trên máy chủ.
               </li>
-              <li data-en="<strong>Paid zCloud &amp; Personal To-Do:</strong> the paid zCloud vault and PC-only Personal To-Do APIs are not supported (use My Documents and in-chat reminders instead).">
-                <strong>zCloud trả phí &amp; To-Do cá nhân:</strong> kho zCloud trả phí và API To-Do cá nhân chỉ có trên bản PC không được hỗ trợ (dùng My Documents và nhắc hẹn trong hội thoại thay thế).
+              <li data-en="<strong>Paid zCloud &amp; Personal To-Do:</strong> the paid zCloud vault and PC-only Personal To-Do are not supported (use My Documents and in-chat reminders instead).">
+                <strong>zCloud trả phí &amp; To-Do cá nhân:</strong> kho zCloud trả phí và To-Do cá nhân chỉ có trên bản PC không được hỗ trợ (dùng My Documents và nhắc hẹn trong hội thoại thay thế).
               </li>
               <li data-en="<strong>Sign-in with phone number &amp; password:</strong> not supported, because the Zalo Web protocol does not offer it (QR and browser session only).">
                 <strong>Đăng nhập bằng số điện thoại &amp; mật khẩu:</strong> không hỗ trợ, vì giao thức Zalo Web không cung cấp (chỉ QR và phiên trình duyệt).
@@ -1967,6 +2009,8 @@ docker compose run --rm package-appimage # Package AppImage into dist/</code></p
         nodes.push({ el, kind: 'aria', vi: el.getAttribute('aria-label'), en: el.getAttribute('data-en-aria') }));
       document.querySelectorAll('[data-en-alt]').forEach((el) =>
         nodes.push({ el, kind: 'alt', vi: el.getAttribute('alt'), en: el.getAttribute('data-en-alt') }));
+      document.querySelectorAll('[data-en-src]').forEach((el) =>
+        nodes.push({ el, kind: 'src', vi: el.getAttribute('src'), en: el.getAttribute('data-en-src') }));
 
       let current = 'vi';
 
@@ -1978,6 +2022,7 @@ docker compose run --rm package-appimage # Package AppImage into dist/</code></p
           else if (n.kind === 'meta') n.el.setAttribute('content', val);
           else if (n.kind === 'aria') n.el.setAttribute('aria-label', val);
           else if (n.kind === 'alt') n.el.setAttribute('alt', val);
+          else if (n.kind === 'src') { if (n.el.getAttribute('src') !== val) n.el.setAttribute('src', val); }
           else n.el.innerHTML = val;
         });
       }

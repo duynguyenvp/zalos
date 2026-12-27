@@ -2,6 +2,7 @@
 
 #include <QDBusConnection>
 #include <QGuiApplication>
+#include <QUrl>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
@@ -20,10 +21,10 @@ constexpr auto kInterface = "org.freedesktop.Notifications";
 DesktopNotifications::DesktopNotifications(QObject* parent) : QObject(parent) {
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) return;
-    bus.connect(QString(), kPath, kInterface, "ActionInvoked", this, SLOT(onActionInvoked(uint, QString)));
-    bus.connect(QString(), kPath, kInterface, "NotificationReplied", this, SLOT(onReplied(uint, QString)));
-    bus.connect(QString(), kPath, kInterface, "ActivationToken", this, SLOT(onActivationToken(uint, QString)));
-    bus.connect(QString(), kPath, kInterface, "NotificationClosed", this, SLOT(onClosed(uint, uint)));
+    bus.connect(kService, kPath, kInterface, "ActionInvoked", this, SLOT(onActionInvoked(uint, QString)));
+    bus.connect(kService, kPath, kInterface, "NotificationReplied", this, SLOT(onReplied(uint, QString)));
+    bus.connect(kService, kPath, kInterface, "ActivationToken", this, SLOT(onActivationToken(uint, QString)));
+    bus.connect(kService, kPath, kInterface, "NotificationClosed", this, SLOT(onClosed(uint, uint)));
 
     auto* watcher = new QDBusPendingCallWatcher(
         bus.asyncCall(QDBusMessage::createMethodCall(kService, kPath, kInterface, "GetCapabilities")), this);
@@ -44,9 +45,9 @@ QStringList DesktopNotifications::actionList(const Request& request) const {
 }
 
 void DesktopNotifications::show(const QString& key, const Request& request) {
-#ifdef ZALOS_TESTING
-    m_shownKeys.append(key);
-#endif
+    ++m_shownCounts[key];
+    const QString imageHint = request.imagePath.isEmpty() ? QString() : QUrl::fromLocalFile(request.imagePath).toString();
+    m_imageHints.insert(key, imageHint);
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) return;
     QDBusMessage msg = QDBusMessage::createMethodCall(kService, kPath, kInterface, "Notify");
@@ -58,6 +59,7 @@ void DesktopNotifications::show(const QString& key, const Request& request) {
     if (request.inlineReply && !request.replyPlaceholder.isEmpty()) {
         hints["x-kde-reply-placeholder-text"] = request.replyPlaceholder;
     }
+    if (!imageHint.isEmpty()) hints["image-path"] = imageHint;
     const uint replaces = m_ids.value(key, 0);
     const QString body = m_capabilities.contains(QStringLiteral("body-markup"))
         ? request.body.toHtmlEscaped()

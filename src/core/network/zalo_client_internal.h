@@ -1,86 +1,54 @@
 #pragma once
 
 #include "zalo_client.h"
-#include <QJSEngine>
-#include <QJsonDocument>
-#include <QCryptographicHash>
-#include "crypto/db_cross.h"
-#include "sync/mobile_history_sync.h"
-#include "fs/file_utils.h"
-#include "platform/file_picker.h"
-#include "media/media_utils.h"
-#include "call/zcall_engine.h"
-#include "offline/offline_store.h"
-#include "models/text_fold.h"
-#include "network/zalo_api_client.h"
-#include "network/zalo_session.h"
-#include "network/error_catalog.h"
-#include "network/url_policy.h"
-#include "network/message_scheduler.h"
-#include "platform/desktop_notifications.h"
-#include "media/voice_recorder.h"
-#include "platform/app_lock.h"
-#include "platform/shortcut_map.h"
-#include "platform/storage_manager.h"
-#include "platform/system_tray.h"
-#include "platform/render_profile.h"
-#include "platform/window_frame.h"
-#include "platform/multimedia_support.h"
-#include "platform/avatar_image_provider.h"
-#include "platform/app_updater.h"
-#include "qrcodegen.hpp"
-#include <QClipboard>
-#include <QGuiApplication>
-#include <QQuickWindow>
-#include <QScreen>
-#include <QVersionNumber>
-#include <QProcess>
-#include <QAudioOutput>
-#include <QMediaPlayer>
-#include <QPointer>
-#include <QDir>
-#include <QNetworkAccessManager>
-#include <QNetworkInformation>
-#include <QNetworkReply>
-#include <QThreadPool>
-#include <QDesktopServices>
-#include <QSaveFile>
-#include <QRegularExpression>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
-#include <QDateTime>
-#include <QFileInfo>
+#include "base/json_view.h"
+#include "base/media_caption.h"
 #include <QCoreApplication>
-#include <QGuiApplication>
-#include <QUrl>
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
-#include <QDBusReply>
-#include <QDBusVariant>
 #include <QJsonDocument>
-#include <QVariantMap>
-#include <QSettings>
-#include <QFile>
-#include <QTimer>
-#include <QDebug>
-#include <QHostInfo>
-#include <QCryptographicHash>
-#include <QMimeData>
-#include <QImage>
-#include <QScreen>
-#include <QPixmap>
-#include <QStandardPaths>
+#include <QRegularExpression>
+#include <QThreadPool>
 
 #include <algorithm>
-#include <memory>
+#include <functional>
 
 
 namespace Zalos::Core::Network::Detail {
 
-constexpr int kQrLifetimeSeconds = 120;
+inline void runOffThread(std::function<bool()> work, std::function<void(bool)> done) {
+    QThreadPool::globalInstance()->start([work = std::move(work), done = std::move(done)]() {
+        const bool ok = work();
+        QObject* app = QCoreApplication::instance();
+        if (!app) return;
+        QMetaObject::invokeMethod(app, [done, ok]() { done(ok); }, Qt::QueuedConnection);
+    });
+}
+
+bool isGroupCallEndedText(const QString& text);
+bool isGroupCallStartTitle(const QString& title);
+void applyGroupCallCard(Models::MessageItem& item, QString& label, bool ended, bool english,
+                        const QString& callId = QString(), const QString& hostId = QString(), bool video = false);
+bool isProtocolName(const QString& text);
+QString displayServerText(const QString& text);
+QString localizedServerNotice(const QString& text, bool english);
+bool isFriendSystemNoticeText(const QString& text);
+bool isPinSystemNoticeText(const QString& text);
+QJsonObject parseNestedJsonObject(const QJsonValue& raw);
+qint64 groupTopicPollId(const QJsonObject& data);
+void storeDeclaredMediaSize(Models::MessageItem* item, const QJsonObject& params, const char* wKey, const char* hKey);
+QString quoteTypeOf(const QJsonObject& quote);
+bool isJsonLiteral(const QString& s);
+bool isWebUrl(const QString& s);
+bool isVideoUrl(const QString& s);
+bool isImageUrlOrName(const QString& s);
+QString cleanQuoteText(const QString& raw);
+QString quoteCaption(const QString& raw);
+QString firstNonEmpty(std::initializer_list<QString> values);
+void applyRecalled(Models::MessageItem* item, const QString& text, const QString& kind, bool dropExtra = false);
+void mergeSeenUids(QStringList* into, const QJsonArray& from);
+void mergeSeenUids(QStringList* into, const QStringList& from);
+int leadingSpaces(const QString& text);
+QJsonArray composerMentions(const QVariantList& mentionList, int lead, qsizetype length);
+
 
 template <typename Key, typename T>
 void dropOldestIfFull(BoundedHash<Key, T>& c) {
@@ -120,11 +88,10 @@ inline QString reactionEmoji(const QString& icon) {
     for (const auto& r : kReactions) {
         if (icon == QLatin1String(r.icon)) return QString::fromUtf8(r.emoji);
     }
+    for (const QChar ch : icon) {
+        if (ch.unicode() > 127) return icon;
+    }
     return QStringLiteral("•");
-}
-
-inline QString idOf(const QJsonValue& v) {
-    return v.toVariant().toString();
 }
 
 inline QString pickString(const QJsonObject& obj, std::initializer_list<const char*> keys) {
@@ -137,14 +104,16 @@ inline QString pickString(const QJsonObject& obj, std::initializer_list<const ch
 
 inline QString captionOf(const QJsonObject& attach) {
     static const QRegularExpression placeholder(QStringLiteral("^\\[[^\\]]{1,24}\\]$"));
+    QStringList mediaUrls;
+    for (const char* key : {"href", "thumb", "thumbUrl", "hd", "hdUrl", "oriUrl", "normalUrl", "url"}) {
+        const QString u = attach.value(QLatin1String(key)).toString().trimmed();
+        if (!u.isEmpty()) mediaUrls.append(u);
+    }
     for (const char* key : {"title", "description", "caption"}) {
         const QString candidate = attach.value(QLatin1String(key)).toString().trimmed();
         if (candidate.isEmpty() || placeholder.match(candidate).hasMatch()) continue;
-        if (candidate.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
-            || candidate.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)) {
-            continue;
-        }
-        return candidate;
+        const QString clean = Zalos::Core::sanitizeMediaCaption(candidate, mediaUrls);
+        if (!clean.isEmpty()) return clean;
     }
     return {};
 }
@@ -178,6 +147,15 @@ inline QJsonObject unwrapCloudHistoryPayload(const QJsonValue& raw, QJsonArray* 
         for (const QJsonValue& v : obj.value(QLatin1String(key)).toArray()) msgsOut->append(v);
     }
     return obj;
+}
+
+inline QString keepDigits(const QString& raw) {
+    QString out;
+    out.reserve(raw.size());
+    for (const QChar ch : raw) {
+        if (ch.isDigit()) out.append(ch);
+    }
+    return out;
 }
 
 inline QString pickName(const QJsonObject& obj) {
@@ -238,6 +216,32 @@ struct MuteSnapshot {
     QHash<QString, qint64> until;
 };
 
+struct MuteWindow {
+    bool muted{false};
+    qint64 untilMs{0};
+};
+
+inline qint64 normalizeMuteSec(qint64 ts) {
+    return ts > 100000000000LL ? ts / 1000 : ts;
+}
+
+inline MuteWindow muteWindowFor(qint64 duration, qint64 muteMode, qint64 startTime, qint64 systemTime,
+                                qint64 currentTime, qint64 localNowSec) {
+    const bool infinite = duration < 0 || muteMode == 2 || muteMode == 3;
+    if (infinite) return MuteWindow{true, 0};
+    if (duration == 0) return MuteWindow{};
+    const qint64 system = systemTime > 0 ? normalizeMuteSec(systemTime) : 0;
+    const qint64 start = startTime > 0 ? normalizeMuteSec(startTime) : 0;
+    const qint64 current = currentTime > 0 ? normalizeMuteSec(currentTime) : 0;
+    qint64 until = 0;
+    if (current > 0 && system > 0) until = localNowSec + (duration - (current - system));
+    else if (start > 0) until = start + duration;
+    else if (system > 0) until = system + duration;
+    else until = localNowSec + duration;
+    if (until <= localNowSec) return MuteWindow{};
+    return MuteWindow{true, until * 1000};
+}
+
 inline qint64 jsonInt(const QJsonValue& v) {
     return v.toVariant().toLongLong();
 }
@@ -261,27 +265,27 @@ inline QString muteEntryId(const QJsonObject& e) {
     return {};
 }
 
-inline MuteSnapshot parseMuteSnapshot(const QJsonValue& value, qint64 fallbackNowSec) {
+inline MuteSnapshot parseMuteSnapshot(const QJsonValue& value, qint64 localNowSec) {
     const QJsonObject obj = value.isString() ? QJsonDocument::fromJson(value.toString().toUtf8()).object() : value.toObject();
     MuteSnapshot out;
     if (jsonInt(obj.value("error_code")) != 0) return out;
     out.valid = obj.value("chatEntries").isArray() || obj.value("groupChatEntries").isArray();
-    qint64 nowSec = jsonInt(obj.value("systemTime"));
-    if (nowSec > 100000000000LL) nowSec /= 1000;
-    if (nowSec <= 0) nowSec = fallbackNowSec;
+    const qint64 topSystem = jsonInt(obj.value("systemTime"));
+    const qint64 topCurrent = jsonInt(obj.value("currentTime"));
     for (const char* key : {"chatEntries", "groupChatEntries"}) {
         for (const QJsonValue& v : obj.value(key).toArray()) {
             const QJsonObject e = v.toObject();
             const QString id = muteEntryId(e);
             if (id.isEmpty()) continue;
-            const qint64 muteMode = jsonInt(e.value("muteMode"));
-            const qint64 duration = jsonInt(e.value("duration"));
-            qint64 start = jsonInt(e.value("startTime"));
-            if (start > 100000000000LL) start /= 1000;
-            const bool infinite = duration == -1 || muteMode == 2 || muteMode == 3;
-            if (!infinite && (duration == 0 || start + duration < nowSec)) continue;
+            const qint64 entrySystem = jsonInt(e.value("systemTime"));
+            const qint64 entryCurrent = jsonInt(e.value("currentTime"));
+            const MuteWindow window = muteWindowFor(jsonInt(e.value("duration")), jsonInt(e.value("muteMode")),
+                                                    jsonInt(e.value("startTime")),
+                                                    entrySystem > 0 ? entrySystem : topSystem,
+                                                    entryCurrent > 0 ? entryCurrent : topCurrent, localNowSec);
+            if (!window.muted) continue;
             out.muted.insert(id);
-            out.until.insert(id, !infinite && duration > 0 ? (start + duration) * 1000 : 0);
+            out.until.insert(id, window.untilMs);
         }
     }
     return out;
@@ -386,7 +390,8 @@ inline void scanBankJson(const QJsonValue& v, BankCardFields* out, int depth = 0
             }
         }
         if (out->accountHolder.isEmpty()) {
-            for (const char* k : {"nameAccBank", "accountHolder", "holder_name", "accName", "ownerName"}) {
+            for (const char* k : {"nameAccBank", "accountHolder", "holder_name", "holderName", "accountName",
+                                  "bank_account_name", "account_holder_name", "accName", "ownerName"}) {
                 const QString s = o.value(QLatin1String(k)).toString().trimmed();
                 if (!s.isEmpty() && s != QLatin1String("---")) { out->accountHolder = s; break; }
             }
@@ -416,6 +421,36 @@ inline BankCardFields extractBankCardFields(const QJsonValue& root, const QStrin
         if (m.hasMatch()) out.accountNumber = m.captured(0);
     }
     return out;
+}
+
+inline QJsonObject embedBankCardInRaw(QJsonObject raw, const QString& msgId, const QString& cliMsgId,
+                                        const QString& convId, qint64 ts, int binBank,
+                                        const QString& bankName, const QString& accountNumber,
+                                        const QString& accountHolder) {
+    if (raw.isEmpty()) {
+        raw.insert(QStringLiteral("msgId"), msgId);
+        if (!cliMsgId.isEmpty()) raw.insert(QStringLiteral("cliMsgId"), cliMsgId);
+        raw.insert(QStringLiteral("uidFrom"), QStringLiteral("0"));
+        raw.insert(QStringLiteral("idTo"), convId);
+        raw.insert(QStringLiteral("msgType"), QStringLiteral("chat.webcontent"));
+        raw.insert(QStringLiteral("ts"), ts);
+    }
+    QJsonObject contentObj = raw.value(QStringLiteral("content")).toObject();
+    const bool contentWasString = raw.value(QStringLiteral("content")).isString();
+    if (contentObj.isEmpty() && contentWasString) {
+        contentObj = QJsonDocument::fromJson(raw.value(QStringLiteral("content")).toString().toUtf8()).object();
+    }
+    contentObj.insert(QStringLiteral("action"), QStringLiteral("zinstant.bankcard"));
+    contentObj.insert(QStringLiteral("zalosBankCard"), QJsonObject{
+        {QStringLiteral("binBank"), binBank},
+        {QStringLiteral("bankName"), bankName},
+        {QStringLiteral("accountNumber"), accountNumber},
+        {QStringLiteral("accountHolder"), accountHolder}
+    });
+    raw.insert(QStringLiteral("content"), contentWasString
+        ? QJsonValue(QString::fromUtf8(QJsonDocument(contentObj).toJson(QJsonDocument::Compact)))
+        : QJsonValue(contentObj));
+    return raw;
 }
 
 

@@ -39,7 +39,6 @@ public:
     void add(uint32_t seq, double nowMs);
     bool pending() const;
     QVector<QByteArray> build(uint32_t senderSsrc, uint32_t mediaSsrc);
-    bool seenAny() const { return m_top.has_value(); }
     int sent() const { return m_sent; }
 
 private:
@@ -79,6 +78,9 @@ struct NackRequest {
     QVector<uint16_t> seqs;
 };
 
+std::optional<NackRequest> parseNack(const QByteArray& pkt);
+std::optional<double> rrFractionLost(const QByteArray& buf, uint32_t ssrc);
+
 class NackTracker {
 public:
     QVector<NackRequest> note(uint32_t ssrc, uint16_t seq, double now);
@@ -94,6 +96,43 @@ private:
     };
     QVector<NackRequest> due(Stream& st, uint32_t ssrc, double now);
     std::unordered_map<uint32_t, Stream> m_streams;
+};
+
+class RtxBuffer {
+public:
+    RtxBuffer(size_t capacity, double maxAgeMs, int maxPerSec, double minGapMs);
+    void push(uint16_t seq, double nowMs, QByteArray pkt);
+    QVector<QByteArray> take(const QVector<uint16_t>& seqs, double nowMs);
+
+private:
+    struct Slot {
+        bool used{false};
+        uint16_t seq{0};
+        double at{0};
+        double lastResend{-1e18};
+        QByteArray pkt;
+    };
+    Slot* find(uint16_t seq);
+
+    std::vector<Slot> m_slots;
+    size_t m_next{0};
+    double m_maxAgeMs;
+    int m_maxPerSec;
+    double m_minGapMs;
+    double m_windowStart{-1e18};
+    int m_windowCount{0};
+};
+
+inline constexpr int kOpusLossCapPct = 20;
+
+class LossEstimate {
+public:
+    std::optional<int> push(double fraction);
+    int percent() const { return m_sent; }
+
+private:
+    std::optional<double> m_ewma;
+    int m_sent{-1};
 };
 
 class RxStats {
@@ -133,6 +172,7 @@ struct RtcpCounters {
     int reports{0};
     int pli{0};
     int nack{0};
+    int resent{0};
 };
 
 inline constexpr std::size_t kMaxRtcpStreams = 64;
@@ -149,7 +189,6 @@ public:
     QByteArray pli();
 
     uint32_t localSsrc() const { return m_localSsrc; }
-    uint32_t peerSsrc() const { return m_peerSsrc; }
     RtcpCounters& counters() { return m_counters; }
     RxStats& audio() { return primaryStats(false); }
     RxStats& video() { return primaryStats(true); }

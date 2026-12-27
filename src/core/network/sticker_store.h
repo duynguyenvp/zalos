@@ -1,10 +1,12 @@
 #pragma once
 
+#include <QStringList>
 #include <QtQml/qqmlregistration.h>
 
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
@@ -12,11 +14,13 @@
 
 #include <functional>
 
+#include "session_service.h"
+
 namespace Zalos::Core::Network {
 
 class ZaloSession;
 
-class StickerStore : public QObject {
+class StickerStore : public SessionService {
     Q_OBJECT
     QML_ANONYMOUS
     Q_PROPERTY(QVariantList categories READ categories NOTIFY categoriesChanged FINAL)
@@ -26,6 +30,7 @@ class StickerStore : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged FINAL)
     Q_PROPERTY(QString searchQuery READ searchQuery NOTIFY stickersChanged FINAL)
     Q_PROPERTY(QVariantList birthdayStickers READ birthdayStickers NOTIFY birthdayStickersChanged FINAL)
+    Q_PROPERTY(QVariantList helloStickers READ helloStickers NOTIFY helloStickersChanged FINAL)
 
 public:
     static constexpr int kRecentId = -1;
@@ -34,8 +39,7 @@ public:
     static constexpr int kBirthdaySuggestions = 8;
     static constexpr int kExtWebp = 2;
 
-    struct Hooks {
-        std::function<ZaloSession*()> session;
+    struct Hooks : ServiceHooks {
         std::function<void(const QString&, std::function<void(const QByteArray&, const QString&)>)> fetchBytes;
         std::function<void(qint64, qint64, int)> send;
         std::function<QString()> account;
@@ -54,17 +58,29 @@ public:
     bool loading() const { return m_loading > 0; }
     QString searchQuery() const { return m_query; }
     QVariantList birthdayStickers() const { return m_birthday; }
+    QVariantList helloStickers() const { return m_hello; }
 
     QVariantMap info(const QString& stickerId) const { ensureCacheLoaded(); return m_info.value(stickerId); }
     void remember(const QVariantMap& info);
     void setCacheFile(const QString& path);
+    void releaseInfo();
+    int residentInfoCount() const { return int(m_info.size()); }
 
     Q_INVOKABLE void load();
     Q_INVOKABLE void selectCategory(int cateId);
     Q_INVOKABLE void search(const QString& keyword);
     Q_INVOKABLE void send(const QVariantMap& sticker);
     Q_INVOKABLE void loadBirthdayStickers();
+    Q_INVOKABLE void loadHelloStickers();
+    Q_INVOKABLE bool isPersonalCategory(int cateId) const;
+    Q_INVOKABLE void togglePersonalCategory(int cateId);
     void lookup(const QString& keyword, int limit, std::function<void(const QVariantList&)> done);
+    QString suggestKeyword(const QString& draft, const QString& fallback);
+    static QString matchSuggestKeyword(const QString& draft, const QSet<QString>& keywords, int maxWords);
+    void prefetch(const QVariantList& stickers, const std::function<void()>& revised);
+    void resolve(qint64 stickerId, std::function<void(const QVariantMap&)> deliver);
+    void pumpQueue();
+    int revision() const { return m_revision; }
     void reset();
 
     void applyPersonalForTesting(const QJsonObject& data) { applyPersonal(data); }
@@ -76,27 +92,32 @@ signals:
     void stickersChanged();
     void loadingChanged();
     void birthdayStickersChanged();
+    void helloStickersChanged();
 
 private:
-    ZaloSession* session() const { return m_hooks.session ? m_hooks.session() : nullptr; }
     void applyPersonal(const QJsonObject& data);
     void applyCatalog(const QJsonArray& cates);
     void applyCategory(int cateId, const QJsonValue& data);
+    void backfillCategories();
     void setStickers(int cateId, const QVariantList& list, const QString& query = QString());
     void busy(int delta);
     QVariantList recent() const;
-    void saveCache();
+    bool saveCache();
     void ensureCacheLoaded() const;
     void loadCache() const;
 
     Hooks m_hooks;
     QList<int> m_personal;
+    int m_personalVersion{0};
+    QSet<int> m_cateDetailInFlight;
     QHash<int, QVariantMap> m_catalog;
     QList<int> m_catalogOrder;
     QList<int> m_excludedCates;
     QHash<int, QVariantList> m_byCategory;
     mutable QHash<QString, QVariantMap> m_info;
+    mutable QStringList m_infoOrder;
     mutable bool m_cacheLoaded{false};
+    bool m_infoUnsaved{false};
     QVariantList m_stickers;
     int m_current{kRecentId};
     QString m_query;
@@ -109,8 +130,21 @@ private:
     QVariantList m_birthday;
     bool m_birthdayLoading{false};
     bool m_birthdayAttempted{false};
+    QVariantList m_hello;
+    bool m_helloLoading{false};
+    bool m_helloAttempted{false};
     mutable QString m_recentUid;
     mutable QVariantList m_recentCache;
+    QHash<QString, QList<std::function<void(const QVariantMap&)>>> m_waiters;
+    QStringList m_queue;
+    QHash<QString, int> m_attempts;
+    int m_inFlight{0};
+    QSet<QString> m_prefetching;
+    int m_revision{0};
+    QSet<QString> m_suggestKeywords;
+    int m_suggestMaxWords{1};
+    bool m_suggestKeywordsRequested{false};
+    void ensureSuggestKeywords();
 };
 
 }

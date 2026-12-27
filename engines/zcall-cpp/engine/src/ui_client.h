@@ -26,17 +26,21 @@ public:
     void close(const QString& code, const QJsonObject& params = {}) override;
     void notice(const QString& code, const QJsonObject& params = {}) override;
     void clearNotice() override;
+    void setPlainMedia(bool on) override;
     void micVolume(int pct) override;
     void micAutoGain(bool on) override;
+    void noiseSuppressionAvailable(bool available) override;
     void micLevel(int level) override;
     void peer(bool camOff, bool muted, bool sharing) override;
     void setCameraEncode(const QJsonObject& p) override;
     void setScreenEncode(const QJsonObject& p) override;
+    void setNetwork(const QJsonObject& n) override;
     void requestKeyFrame() override;
     void rename(const QString& name) override;
     void members(const QJsonArray& list) override;
     void speaking(uint32_t src, bool on) override;
     void video(const UiVideo& v) override;
+    void extra(const QString& key, const QJsonValue& value) override;
 
 private:
     void setState(const QJsonObject& s);
@@ -55,6 +59,7 @@ private:
     QJsonObject m_pendingBinHead;
     QJsonObject m_state;
     bool m_hasState{false};
+    bool m_plainMedia{false};
     AcceptFn m_accept;
     RejectFn m_reject;
     std::unique_ptr<CallWindow> m_fallback;

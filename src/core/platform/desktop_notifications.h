@@ -20,6 +20,7 @@ public:
         QList<QPair<QString, QString>> actions;
         bool inlineReply = false;
         QString replyPlaceholder;
+        QString imagePath;
         int urgency = 1;
         int timeoutMs = -1;
     };
@@ -33,7 +34,6 @@ public:
 
     QStringList actionList(const Request& request) const;
 
-#ifdef ZALOS_TESTING
     void setCapabilitiesForTesting(const QStringList& caps) { m_capabilities = caps; }
     void registerForTesting(const QString& key, uint id) { remember(key, id); }
     void invokeForTesting(uint id, const QString& action) { onActionInvoked(id, action); }
@@ -41,8 +41,8 @@ public:
     void tokenForTesting(uint id, const QString& token) { onActivationToken(id, token); }
     void closedForTesting(uint id) { onClosed(id, 2); }
     uint idForTesting(const QString& key) const { return m_ids.value(key, 0); }
-    int shownForTesting(const QString& key) const { return m_shownKeys.count(key); }
-#endif
+    int shownForTesting(const QString& key) const { return m_shownCounts.value(key); }
+    QString imageHintForTesting(const QString& key) const { return m_imageHints.value(key); }
 
 signals:
     void actionInvoked(const QString& key, const QString& action, const QString& activationToken);
@@ -62,7 +62,8 @@ private:
     QHash<QString, uint> m_ids;
     QHash<uint, QString> m_keys;
     QHash<uint, QString> m_tokens;
-    QStringList m_shownKeys;
+    QHash<QString, int> m_shownCounts;
+    QHash<QString, QString> m_imageHints;
 };
 
 }

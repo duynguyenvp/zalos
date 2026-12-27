@@ -6,6 +6,8 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <atomic>
+
 namespace Zalos::Core::Call {
 
 class PortalScreenCast : public QObject {
@@ -32,6 +34,12 @@ public:
     static bool parseVideoFormatPod(const void* pod, quint32* formatOut, int* widthOut, int* heightOut);
     static QImage convertVideoBuffer(quint32 spaFormat, int width, int height,
                                      const uchar* data, int stride, int size);
+    static QImage convertVideoBuffer(quint32 spaFormat, int width, int height,
+                                     const uchar* data, int stride, int size, int maxSide, int maxShort);
+    static int downscaleFactor(int width, int height, int maxSide, int maxShort);
+    void setMaxFrameSize(int maxSide, int maxShort);
+    void setMaxFrameRate(int fps);
+    bool admitFrame(qint64 nowMs);
 
     void handleStreamParamChanged(quint32 id, const void* param);
     void handleStreamStateChanged(int state, const char* error);
@@ -67,12 +75,12 @@ private:
     void bindPortalRequest(const QString& path);
     void clearPortalRequest();
 
-    quint64 m_generation{0};
+    std::atomic<quint64> m_generation{0};
     Stage m_stage{Stage::Idle};
     QString m_requestPath;
     QString m_sessionHandle;
     bool m_active{false};
-    bool m_streamingStarted{false};
+    std::atomic<bool> m_streamingStarted{false};
     void* m_pwLoop{nullptr};
     void* m_pwContext{nullptr};
     void* m_pwCore{nullptr};
@@ -81,7 +89,10 @@ private:
     quint32 m_videoFormat{0};
     int m_videoWidth{0};
     int m_videoHeight{0};
-    qint64 m_lastFrameNs{0};
+    qint64 m_nextDueMs{-1};
+    std::atomic<int> m_maxFps{10};
+    std::atomic<int> m_maxSide{0};
+    std::atomic<int> m_maxShort{0};
 };
 
 }

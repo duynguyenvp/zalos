@@ -1,4 +1,5 @@
 #include "app_updater.h"
+#include "fs/file_utils.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -9,7 +10,11 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QSysInfo>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <cstdio>
@@ -36,6 +41,7 @@ QString debArchTag(const QString& cpuArch) {
 bool probeInstalledDpkg() {
     if (QStandardPaths::findExecutable(QStringLiteral("dpkg-query")).isEmpty()) return false;
     QProcess p;
+    p.setProcessEnvironment(Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment()));
     p.start(QStringLiteral("dpkg-query"), {QStringLiteral("-W"), QStringLiteral("-f=${Status}"), QStringLiteral("zalos")});
     if (!p.waitForFinished(1500)) return false;
     return p.exitCode() == 0 && QString::fromUtf8(p.readAllStandardOutput()).contains(QLatin1String("install ok installed"));
@@ -44,6 +50,7 @@ bool probeInstalledDpkg() {
 bool probeInstalledRpm() {
     if (QStandardPaths::findExecutable(QStringLiteral("rpm")).isEmpty()) return false;
     QProcess p;
+    p.setProcessEnvironment(Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment()));
     p.start(QStringLiteral("rpm"), {QStringLiteral("-q"), QStringLiteral("zalos")});
     if (!p.waitForFinished(1500)) return false;
     return p.exitCode() == 0;
@@ -62,15 +69,14 @@ PackageKind detectPackageKind(const QString& appImageEnv,
     return PackageKind::Unknown;
 }
 
-PackageKind detectRuntimePackageKind() {
-    static const PackageKind cached = []() {
-        const QString appImage = qEnvironmentVariable("APPIMAGE");
-        const QString exe = QCoreApplication::applicationFilePath();
-        if (!appImage.trimmed().isEmpty()) return PackageKind::AppImage;
-        if (exe.startsWith(QLatin1String("/nix/store/"))) return PackageKind::Nix;
-        return detectPackageKind(appImage, exe, probeInstalledDpkg(), probeInstalledRpm());
-    }();
-    return cached;
+std::optional<PackageKind> fastRuntimePackageKind() {
+    if (!Fs::FileUtils::trustedAppImagePath().trimmed().isEmpty()) return PackageKind::AppImage;
+    if (QCoreApplication::applicationFilePath().startsWith(QLatin1String("/nix/store/"))) return PackageKind::Nix;
+    return std::nullopt;
+}
+
+PackageKind probeRuntimePackageKind() {
+    return detectPackageKind(QString(), QString(), probeInstalledDpkg(), probeInstalledRpm());
 }
 
 QString packageKindKey(PackageKind kind) {
@@ -138,6 +144,19 @@ QString parseSha256ForFile(const QByteArray& sha256SumsContent, const QString& f
     return QString();
 }
 
+bool isAllowedUpdateUrl(const QUrl& url) {
+    static const QStringList kHosts{
+        QStringLiteral("github.com"),
+        QStringLiteral("api.github.com"),
+        QStringLiteral("objects.githubusercontent.com"),
+        QStringLiteral("release-assets.githubusercontent.com"),
+    };
+    if (!url.isValid() || url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0) return false;
+    if (!url.userName().isEmpty() || !url.password().isEmpty()) return false;
+    if (url.port() != -1 && url.port() != 443) return false;
+    return kHosts.contains(url.host(), Qt::CaseInsensitive);
+}
+
 bool verifyFileSha256(const QString& filePath, const QString& expectedHex) {
     if (expectedHex.size() != 64) return false;
     QFile f(filePath);
@@ -153,7 +172,8 @@ bool verifyFileSha256(const QString& filePath, const QString& expectedHex) {
     return QString::fromLatin1(hash.result().toHex()).compare(expectedHex, Qt::CaseInsensitive) == 0;
 }
 
-bool replaceAppImageFile(const QString& targetPath, const QString& downloadedPath, QString* errorOut) {
+AppImageReplaceResult replaceAppImageFile(const QString& targetPath, const QString& downloadedPath,
+                                          const QString& expectedSha256, QString* errorOut) {
     const QFileInfo targetInfo(targetPath);
     const QString stagedPath = targetPath + QStringLiteral(".new");
     QFile::remove(stagedPath);
@@ -161,12 +181,12 @@ bool replaceAppImageFile(const QString& targetPath, const QString& downloadedPat
     QFile src(downloadedPath);
     if (!src.open(QIODevice::ReadOnly)) {
         if (errorOut) *errorOut = src.errorString();
-        return false;
+        return AppImageReplaceResult::Failed;
     }
     QFile dst(stagedPath);
-    if (!dst.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (!dst.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         if (errorOut) *errorOut = dst.errorString();
-        return false;
+        return AppImageReplaceResult::Failed;
     }
 
     QByteArray buf;
@@ -177,23 +197,29 @@ bool replaceAppImageFile(const QString& targetPath, const QString& downloadedPat
             if (errorOut) *errorOut = src.errorString();
             dst.close();
             QFile::remove(stagedPath);
-            return false;
+            return AppImageReplaceResult::Failed;
         }
         if (n > 0 && dst.write(buf.constData(), n) != n) {
             if (errorOut) *errorOut = dst.errorString();
             dst.close();
             QFile::remove(stagedPath);
-            return false;
+            return AppImageReplaceResult::Failed;
         }
     }
-    if (!dst.flush() || dst.error() != QFileDevice::NoError) {
+    if (!dst.flush() || dst.error() != QFileDevice::NoError || ::fsync(dst.handle()) != 0) {
         if (errorOut) *errorOut = dst.errorString();
         dst.close();
         QFile::remove(stagedPath);
-        return false;
+        return AppImageReplaceResult::Failed;
     }
     dst.close();
     src.close();
+
+    if (!verifyFileSha256(stagedPath, expectedSha256)) {
+        if (errorOut) *errorOut = QStringLiteral("staged update hash mismatch");
+        QFile::remove(stagedPath);
+        return AppImageReplaceResult::HashMismatch;
+    }
 
     QFileDevice::Permissions perms = targetInfo.exists()
         ? targetInfo.permissions()
@@ -207,9 +233,14 @@ bool replaceAppImageFile(const QString& targetPath, const QString& downloadedPat
                     QFile::encodeName(targetPath).constData()) != 0) {
         if (errorOut) *errorOut = QString::fromLocal8Bit(std::strerror(errno));
         QFile::remove(stagedPath);
-        return false;
+        return AppImageReplaceResult::Failed;
     }
-    return true;
+    const int dirFd = ::open(QFile::encodeName(targetInfo.absolutePath()).constData(), O_RDONLY | O_DIRECTORY);
+    if (dirFd >= 0) {
+        ::fsync(dirFd);
+        ::close(dirFd);
+    }
+    return AppImageReplaceResult::Replaced;
 }
 
 QString prepareUpdateDirectory(const QString& baseDir) {

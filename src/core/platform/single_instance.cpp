@@ -6,6 +6,9 @@
 #include <QLocalSocket>
 #include <QLockFile>
 #include <QStandardPaths>
+#include <QUrl>
+
+#include <memory>
 
 #include <unistd.h>
 
@@ -14,6 +17,8 @@ namespace Zalos::Core::Platform {
 namespace {
 
 constexpr int kConnectTimeoutMs = 1500;
+constexpr int kMaxOpenUrls = 8;
+constexpr qint64 kMaxLineBytes = 8192;
 
 }
 
@@ -24,6 +29,7 @@ SingleInstance::SingleInstance(const QString& id, const QString& runtimeDir, QOb
     if (dir.isEmpty()) dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (dir.isEmpty()) dir = QDir::tempPath();
     m_lockPath = dir + QLatin1Char('/') + m_serverName + QStringLiteral(".lock");
+    m_socketPath = dir + QLatin1Char('/') + m_serverName + QStringLiteral(".sock");
 }
 
 SingleInstance::~SingleInstance() { release(); }
@@ -32,11 +38,11 @@ QString SingleInstance::defaultId() {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 }
 
-bool SingleInstance::start() {
+bool SingleInstance::start(const QStringList& openUrls) {
     m_lock = std::make_unique<QLockFile>(m_lockPath);
     m_lock->setStaleLockTime(0);
     if (!m_lock->tryLock(0)) {
-        if (notifyPrimary()) {
+        if (notifyPrimary(openUrls)) {
             m_lock.reset();
             return false;
         }
@@ -64,12 +70,18 @@ void SingleInstance::release() {
     m_primary = false;
 }
 
-bool SingleInstance::notifyPrimary() {
+bool SingleInstance::notifyPrimary(const QStringList& openUrls) {
     QLocalSocket socket;
-    socket.connectToServer(m_serverName);
+    socket.connectToServer(m_socketPath);
     if (!socket.waitForConnected(kConnectTimeoutMs)) return false;
     const QByteArray token = qgetenv("XDG_ACTIVATION_TOKEN");
-    socket.write("activate " + token + '\n');
+    QByteArray payload = "activate " + token + '\n';
+    for (const QString& url : openUrls.mid(0, kMaxOpenUrls)) {
+        const QByteArray encoded = QUrl::toPercentEncoding(url);
+        if (!encoded.isEmpty() && encoded.size() < kMaxLineBytes) payload += "open " + encoded + '\n';
+    }
+    payload += "end\n";
+    socket.write(payload);
     socket.flush();
     socket.waitForBytesWritten(kConnectTimeoutMs);
     socket.waitForReadyRead(kConnectTimeoutMs);
@@ -80,21 +92,29 @@ bool SingleInstance::notifyPrimary() {
 void SingleInstance::listen() {
     m_server = new QLocalServer(this);
     m_server->setSocketOptions(QLocalServer::UserAccessOption);
-    if (!m_server->listen(m_serverName)) {
-        QLocalServer::removeServer(m_serverName);
-        m_server->listen(m_serverName);
+    if (!m_server->listen(m_socketPath)) {
+        QLocalServer::removeServer(m_socketPath);
+        m_server->listen(m_socketPath);
     }
     connect(m_server, &QLocalServer::newConnection, this, [this]() {
         while (QLocalSocket* client = m_server->nextPendingConnection()) {
             connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
-            connect(client, &QLocalSocket::readyRead, client, [this, client]() {
-                if (!client->canReadLine()) return;
-                const QByteArray line = client->readLine().trimmed();
-                if (line == "activate" || line.startsWith("activate ")) {
-                    emit activationRequested(QString::fromUtf8(line.mid(9)));
+            auto opened = std::make_shared<int>(0);
+            connect(client, &QLocalSocket::readyRead, client, [this, client, opened]() {
+                while (client->canReadLine()) {
+                    const QByteArray line = client->readLine(kMaxLineBytes).trimmed();
+                    if (line == "activate" || line.startsWith("activate ")) {
+                        emit activationRequested(QString::fromUtf8(line.mid(9)));
+                    } else if (line.startsWith("open ") && *opened < kMaxOpenUrls) {
+                        ++*opened;
+                        const QString url = QUrl::fromPercentEncoding(line.mid(5));
+                        if (!url.isEmpty()) emit openRequested(url);
+                    } else if (line == "end") {
+                        client->write("ok\n");
+                        client->flush();
+                    }
                 }
-                client->write("ok\n");
-                client->flush();
+                if (client->bytesAvailable() > kMaxLineBytes) client->abort();
             });
         }
     });

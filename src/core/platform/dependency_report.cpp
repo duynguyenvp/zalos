@@ -1,8 +1,10 @@
 #include "dependency_report.h"
 
-#include "call/call_bridge.h"
+#include "call/call_wire.h"
 #include "call/h264_codec.h"
+#include "db/sqlite_db.h"
 #include "multimedia_support.h"
+#include "network/curl_runtime.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -13,13 +15,14 @@
 #include <QMediaFormat>
 #include <QProcess>
 #include <QQmlEngine>
-#include <QSqlDatabase>
 #include <QSslSocket>
 
 #include <cstdio>
 #ifdef __linux__
 #include <dlfcn.h>
 #endif
+
+namespace Db = Zalos::Core::Db;
 
 namespace Zalos::Core::Platform::DependencyReport {
 
@@ -38,8 +41,8 @@ bool pluginPresent(const QStringList& files) {
 
 QStringList missingQmlModules() {
     QQmlEngine engine;
-    const QStringList required{"QtQuick/Controls", "QtQuick/Layouts", "QtQuick/Templates", "QtQuick/Window",
-                               "QtQuick/Shapes", "QtMultimedia", "QtCore"};
+    const QStringList required{"QtQuick/Layouts", "QtQuick/Templates", "QtQuick/Window",
+                               "QtMultimedia"};
     QStringList missing;
     for (const QString& module : required) {
         bool found = false;
@@ -73,7 +76,7 @@ QList<Line> collect() {
     const bool ssl = QSslSocket::supportsSsl();
     out.append({"openssl", ssl ? QSslSocket::sslLibraryVersionString() : QStringLiteral("missing"), true, ssl});
 
-    const bool sqlite = QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"));
+    const bool sqlite = !Db::sqliteVersion().isEmpty() && Db::hasFts5();
     out.append({"sqlite", yesNo(sqlite), true, sqlite});
 
     const QList<QByteArray> formats = QImageReader::supportedImageFormats();
@@ -91,7 +94,7 @@ QList<Line> collect() {
     bool hasMp3 = audio.contains(QMediaFormat::AudioCodec::MP3);
     bool hasH264 = video.contains(QMediaFormat::VideoCodec::H264);
 #ifdef __linux__
-    for (const char* libName : {"libavcodec.so.61", "libavcodec.so.60", "libavcodec.so.59", "libavcodec.so.58"}) {
+    for (const char* libName : {"libavcodec.so.63", "libavcodec.so.61", "libavcodec.so.60", "libavcodec.so.59", "libavcodec.so.58"}) {
         void* handle = dlopen(libName, RTLD_LAZY | RTLD_NOLOAD);
         if (!handle) continue;
         using FindDecFn = const void* (*)(const char*);
@@ -112,12 +115,14 @@ QList<Line> collect() {
 
     auto& h264 = Call::OpenH264::instance();
     out.append({"openh264", h264.available() ? h264.version() : QStringLiteral("missing (") + h264.unavailableReason() + ")"});
+    out.append({"libcurl", Network::Curl::available() ? Network::Curl::version()
+                                                     : QStringLiteral("missing (") + Network::Curl::unavailableReason() + ")"});
 
     out.append({"dbus-session", yesNo(QDBusConnection::sessionBus().isConnected())});
 
-    const QString engine = Call::CallBridge::findEngine();
+    const QString engine = Call::CallWire::findEngine();
     out.append({"call-engine", engine.isEmpty() ? QStringLiteral("missing") : engine});
-    const QString audioEngine = Call::CallBridge::audioEngineFor(engine);
+    const QString audioEngine = Call::CallWire::audioEngineFor(engine);
     if (audioEngine.isEmpty()) {
         out.append({"audio-engine", QStringLiteral("missing")});
     } else {

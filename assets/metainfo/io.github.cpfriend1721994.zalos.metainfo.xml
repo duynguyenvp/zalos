@@ -2,29 +2,31 @@
 <component type="desktop-application">
   <id>io.github.cpfriend1721994.zalos</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT AND BSD-3-Clause AND OFL-1.1</project_license>
+  <project_license>MIT AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0 AND OFL-1.1 AND LGPL-2.1-or-later AND LGPL-3.0-only AND Unicode-3.0</project_license>
   <name>Zalos</name>
   <summary>Ultra-lightweight native Qt6 desktop client for Zalo on Linux</summary>
   <description>
     <p>
-      Zalos is an open-source, ultra-lightweight native Linux messaging client for Zalo built with Qt6 (C++17 and QML).
+      Zalos is an open-source, ultra-lightweight native Linux messaging client for Zalo built with Qt6 (C++20 and QML).
       It delivers a tiny memory footprint (~40-65MB RAM), sub-second cold startup, smooth 60 FPS graphics (software renderer by default, optional GPU acceleration),
-      native Wayland and X11 support, adaptive system theming, and local End-to-End Encryption (E2EE) database synchronization.
+      native Wayland and X11 support, adaptive system theming, and phone history sync into a local message database.
     </p>
     <ul>
-      <li>Native Wayland and Xorg dual-engine support with smooth Client-Side Decorations (CSD).</li>
+      <li>Native Wayland and X11 support with the desktop's own window decorations by default.</li>
       <li>Adaptive Dark/Light theme following GNOME (Adwaita) and KDE (Breeze) desktop settings.</li>
-      <li>Native C++ cryptographic verification for E2EE message history (db-cross-v4).</li>
+      <li>Encrypted phone history sync, offered when group chat histories are empty.</li>
       <li>StatusNotifierItem system tray integration with dynamic unread message badge count.</li>
       <li>Ultra-low resource consumption: starts instantaneously with minimal CPU and RAM usage (~40–65 MB).</li>
-      <li>1-1 and group voice/video calling engine with OpenH264 video encoding.</li>
+      <li>1-1 voice and video calls with OpenH264 video encoding, and group video calls that you start.</li>
       <li>Desktop utilities: screenshot capture (Ctrl+Alt+S), file transfer, location map previews, zBusiness tools, Kiki assistant and My Documents browser.</li>
     </ul>
   </description>
   <launchable type="desktop-id">zalos.desktop</launchable>
   <url type="homepage">https://zalos.pages.dev/</url>
   <url type="bugtracker">https://github.com/cpfriend1721994/zalos/issues</url>
-  <developer_name>Zalos Contributors</developer_name>
+  <developer id="io.github.cpfriend1721994">
+    <name>Zalos Contributors</name>
+  </developer>
   <provides>
     <binary>zalos</binary>
   </provides>
@@ -39,6 +41,148 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.7.4" date="2026-12-25">
+      <description>
+        <p>Zalos no longer keeps redrawing the window while you read older messages, so it uses less processor time and battery.</p>
+        <p>The AppImage no longer leaves a helper of the old run in memory after Zalos restarts or updates itself.</p>
+        <p>Scrolling in the picture viewer now moves to the next or previous picture or video; hold Ctrl to zoom.</p>
+        <p>Voice messages can be paused, and dragging their bar continues from another point.</p>
+      </description>
+    </release>
+    <release version="1.7.3" date="2026-12-25">
+      <description>
+        <p>Hovering or clicking the reactions on a message shows who reacted in a small menu right above them.</p>
+        <p>A whole group of pictures can be forwarded at once, and a waiting picture can be viewed and drawn on before sending.</p>
+        <p>Tags in the caption of a single photo are no longer lost, and open chats use less memory.</p>
+        <p>Settings pages are simpler, and Zalos can open the chat you had open last when it starts.</p>
+        <p>The message box is always one row; its tools sit behind a button on the left or in a row above, as you choose.</p>
+        <p>Pictures that failed to load on a weak network are tried again, and clicking a notification keeps the window size.</p>
+        <p>Messages you send stay in the right place when the computer's clock is slow or fast, and the window keeps its graphics while minimized.</p>
+        <p>Zalos gives memory back after a minute without mouse or keyboard use, also with the window open.</p>
+      </description>
+    </release>
+    <release version="1.7.2" date="2026-12-24">
+      <description>
+        <p>Photo captions, video captions and link messages can be translated from the right-click menu, the same as text messages.</p>
+        <p>Switching back to a conversation you left at the bottom brings you to its newest message.</p>
+        <p>A lost network is noticed sooner while a VPN is on, and the chat list and chats use less memory.</p>
+        <p>Scrolling in chats takes less work, and just-sent messages show their actions right away.</p>
+      </description>
+    </release>
+    <release version="1.7.1" date="2026-12-23">
+      <description>
+        <p>The button that jumps to the newest message stands out more, the pinned message bar is calmer, in-conversation search results stand apart, and saved screenshots and drawn-on photos get the date and time in their file name.</p>
+        <p>Text messages can be translated into 12 languages from the right-click menu, using Google after you agree.</p>
+        <p>All pictures of an album can be saved at once, and saved pictures are JPG files that open in other apps.</p>
+        <p>With hardware acceleration on, graphics memory is released while the window is hidden or minimized, and less video memory is used while it is open.</p>
+      </description>
+    </release>
+    <release version="1.7.0" date="2026-12-21">
+      <description>
+        <p>Optional system SQLite: build with ZALOS_SYSTEM_SQLITE=ON to link the distribution SQLite instead of the bundled copy. Off by default.</p>
+        <p>New flat design: areas of the main window and Settings are told apart by colour instead of separator lines, and the pinned message bar is solid in every theme.</p>
+      </description>
+    </release>
+    <release version="1.6.5" date="2026-12-20">
+      <description>
+        <p>Chat scrolling, message layout, link text and message menus are handled in the app core instead of the interface, so long chats and conversation switching respond with less work.</p>
+      </description>
+    </release>
+    <release version="1.6.4" date="2026-12-19">
+      <description>
+        <p>Offline data is fully written to disk when the app closes, and shutdown always waits for the background sync worker to finish instead of leaving it running in the background.</p>
+      </description>
+    </release>
+    <release version="1.6.3" date="2026-12-18">
+      <description>
+        <p>Lower memory usage in active chats and when idle: formatted message bubbles use lighter StyledText rendering, chat photos avoid duplicate in-memory caching, off-screen message buffering and raw-cache caps are reduced, and background memory trimming also runs when the window is minimized.</p>
+      </description>
+    </release>
+    <release version="1.6.2" date="2026-12-17">
+      <description>
+        <p>Conversation info can delete a chat's history, like Zalo PC, and the group link button moved to the chat header next to search. Storage settings show how much saved media each chat uses and can clear the saved data of several chats at once while keeping their messages.</p>
+      </description>
+    </release>
+    <release version="1.6.1" date="2026-12-16">
+      <description>
+        <p>Smoother chats and lighter memory use: messages confirmed out of order, deletions and edits update only the affected rows, search uses a time index, and tooltips and message parts load only when needed. Fixes data from a previous account showing up after signing out, success notices shown before Zalo confirmed, and screen sharing temporary files. My Documents search ignores accents.</p>
+      </description>
+    </release>
+    <release version="1.6.0" date="2026-12-15">
+      <description>
+        <p>Group management and community improvements, seen-by backup preservation, theme upgrades, and chat performance and layout fixes.</p>
+      </description>
+    </release>
+    <release version="1.5.5" date="2026-12-14">
+      <description>
+        <p>Zalos no longer quits while it downloads photos, voice messages, files or link previews from old or broken servers, and media that could not be saved before is tried once more. Group description changes made on another device show at once with a notice in the chat. New: a label menu on the rail, a Conversation bar settings tab, label icons in the chat list, group description editing, group actions by role, disappearing messages, a profile-style contact card, a profile cover, your QR code with Share, and Add to groups and Share contact card in the chat header. Photos sent together form one collage, group chats in the list show who is typing, and the font picker and the one-line message box hint are fixed. Lower memory at start-up, smoother chat list search, and notification sounds play through the system sound player.</p>
+      </description>
+    </release>
+    <release version="1.5.4" date="2026-12-13">
+      <description>
+        <p>Touch screens: long-press message menus, swipe to reply, swipe chat rows to pin, mute or archive, pinch to zoom images and bottom-sheet menus in narrow windows. Personal QR codes: show, copy, save or share your QR code, and open other people's QR links. Contacts tabs for Official accounts, Strangers and deleted accounts. Forward a message to several chats at once. Recall shows a 3-second undo countdown. Keyboard focus moves between the chat list and the conversation with Left, Escape and Up (#81). The monochrome tray icon is a symbolic Z.</p>
+      </description>
+    </release>
+    <release version="1.5.3" date="2026-12-12">
+      <description>
+        <p>Monochrome tray icon is now a plain Z mark. Section and linked-device icons are round and use the theme accent colour. Opening a conversation with the mouse moves focus to the list, so the arrow keys scroll it.</p>
+      </description>
+    </release>
+    <release version="1.5.2" date="2026-12-11">
+      <description>
+        <p>Adds a monochrome tray icon option that draws the system tray icon in white on dark interfaces and black on light ones, keeping the unread badge. The repository gains a security reporting link, CODEOWNERS and EditorConfig. The desktop entry and store metadata are updated.</p>
+      </description>
+    </release>
+    <release version="1.5.1" date="2026-12-10">
+      <description>
+        <p>Fixes recalls so a message can only be recalled by its own sender in the same conversation, corrects unread counts with phone-only message IDs, rolls back failed backup imports, and keeps group history requests, QR login and login-info errors from stalling. Fixes sound playback freezes and duplicate sounds, interface-scale layout in the emoji picker, pin bar and typing indicator, keyboard access to call controls, and shortcut labels. Moves sound playback, package detection, media copies, avatar encoding and sync metadata decoding off the interface thread, caps several caches, and removes unused code. Raises QML AOT coverage to 99.07 %.</p>
+      </description>
+    </release>
+    <release version="1.5.0" date="2026-12-09">
+      <description>
+        <p>Adds customizable outgoing call ringback with custom audio files and auto-preview (#70), a new-owner picker when leaving a group as owner, a Telegram-style right-click Formatting submenu with a dedicated top formatting bar for 1-row chat, right-click Save bank account on bank cards, 6-provider map selection in Chat settings and location menus, upgraded file cards with separate Download, Open, and Show in folder actions, 2-line long filenames with hover tooltips, and expanded file-type badges, and a two-view Bank accounts modal with flat white-plate bank logos, zoomed QR popup, and 5–7 row list sizing. Improves memory usage, startup/database speed, scrolling smoothness, and QML AOT coverage (98.98%). Fixes the MediaArchive startup SSL crash loop (#69) and async shutdown crashes, birthday updates resetting to 01/01/1970, color emoji on the reaction jump button, newly uploaded mobile photo retries, silent-leave wrapping, read-only left groups, semantic icons across views, wider font selection, Linked devices badge, Navigation bar settings alignment, bank card echo revert/inline holder/width/auto-prefill, and loading/empty-state/media placeholder flashes across views, and first-open conversation draft restoration. Moves the bundled runtime to Qt 6.12.1 LTS with FFmpeg 9.0.2, ships the license notices, and keeps the filter menu aligned after interface scale changes.</p>
+      </description>
+    </release>
+    <release version="1.4.5" date="2026-12-08">
+      <description>
+        <p>Adds a 5% interface scale slider (80%-150%), a dedicated Navigation bar settings tab with four label tag themes, smart name, phone (with or without leading 0), and @username search, 2-way synced Priority/Other inbox with Other unread badge and optimistic archive, Zalos window, chat-area, and screen-region screenshot capture with blur redaction, crop, and styled-frame preview, media viewer retry with disk video thumbnail cache, and friend request desktop notifications and badges. Redesigns Chat settings with visual message box previews and Security settings with linked devices highlighting Zalos. Fixes dark/system theme button and selection contrast, friend-accepted system notices, Received tab layout, photo forward/backup URL and device path leaks, and .ubuntu24.04 .deb update verification.</p>
+      </description>
+    </release>
+    <release version="1.4.4" date="2026-12-07">
+      <description>
+        <p>System theme now gives every button type the desktop palette, and primary buttons use the desktop button colour. Label and conversation filter menus open on hover, share one width that fits long labels at any zoom, and stay inside the window. Group calls show as call cards in chats. Recalled messages, chat status, special notices and the stranger call notice follow the app language. Friend requests show counts per tab and no longer need a Reload button. Message and ringtone pickers have a preview button, and the poll voters view is redesigned. Clear and delete buttons use the filled red style, and send buttons use the filled blue style. Start sync sits beside its description, auto-save switches follow the backup order, storage sections are reordered, the classic message box switch moved to Chat settings, and the default like reaction shows in colour again. Switching contact categories no longer closes the app.</p>
+      </description>
+    </release>
+    <release version="1.4.3" date="2026-12-05">
+      <description>
+        <p>Shows the message and ringtone sound lists in Settings › Notifications again.</p>
+      </description>
+    </release>
+    <release version="1.4.2" date="2026-12-05">
+      <description>
+        <p>Fixes Zalos closing right after launch under Firejail, keeps scheduled messages and the existing database safe during sign-out and PC backup import, stops reclaiming a session opened elsewhere, keeps unread counts and group history loading, applies graphics changes on restart, and fixes the search shortcut on the lock screen, online status in profiles and several small interface issues. Destructive actions now ask for confirmation, reminder dates are checked, and memory from Mark as read is released.</p>
+      </description>
+    </release>
+    <release version="1.4.1" date="2026-12-04">
+      <description>
+        <p>Opens zalo:// and zalo.me links in Zalos, gives every menu the same look and sizes it to its longest item, prints pictures through the system print dialog with a clear message when no printer is set up, and fixes the Add member button in group chats, the blurry GIF icon, the photo viewer toolbars at larger interface sizes, a grey flash when opening a chat in the dark theme and AppImage startup on minimal systems. The System theme card in Settings now previews your desktop's real colours. The Language setting now uses the same buttons as Interface scale, more of the interface is compiled ahead of time for faster responses, and an unused Qt module is dropped from the packages.</p>
+      </description>
+    </release>
+    <release version="1.4.0" date="2026-12-03">
+      <description>
+        <p>Adds a hover reaction bar on messages, scrubs recalled message text and attachments from local storage and backups, drops recalled or expired reply targets before sending, discards aborted media downloads and isolates shared download ownership, folds multi-line chat previews, moves the codebase to Qt 6.8 LTS, C++20 and Snap core26, and bundles Qt 6.11.3, FFmpeg 7.1.6 and libjxl 0.13.0.</p>
+      </description>
+    </release>
+    <release version="1.3.6" date="2026-12-02">
+      <description>
+        <p>Adds right-click actions on message search results, media keys and desktop media widget control for voice messages, Ctrl+Up and Ctrl+Down reply shortcuts, sign-in with the current Zalo Web version and QR flow, and safer retries for interrupted downloads. Fixes welcome buttons overlapping and long labels being cut off at larger interface sizes in Settings, Contacts and Conversation info, and sizes drop-down lists to their text.</p>
+      </description>
+    </release>
+    <release version="1.3.5" date="2026-12-01">
+      <description>
+        <p>Keeps the most recent stickers in the local cache when it is full, and aligns the compact chat layout with the chat list at scaled interface sizes.</p>
+      </description>
+    </release>
     <release version="1.3.4" date="2026-11-30">
       <description>
         <p>Adds an in-app update banner, an optional Zalos window frame, live interface scaling (80% to 150%, with 110% added) without restart, OKLab dark system theme contrast improvements, an auto-saved local media archive and checksum-verified .zbak data export/import, watched video cache management, bundled fcitx5 and GNOME Wayland Qt plugins, Snap launch and autostart fixes, group call fixes, and chat list label and badge fixes.</p>

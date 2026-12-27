@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <memory>
+#include <utility>
 
 namespace Zalos::Core::Sync::V2 {
 
@@ -46,9 +47,11 @@ bool splitFrames(const QByteArray& data, QVector<QByteArrayView>* frames) {
 }
 
 std::optional<QVector<ProtoField>> parseProto(QByteArrayView data) {
+    constexpr qsizetype kMaxProtoFields = 1 << 20;
     QVector<ProtoField> fields;
     int pos = 0;
     while (pos < data.size()) {
+        if (fields.size() >= kMaxProtoFields) return std::nullopt;
         quint64 tag = 0;
         if (!readVarint(data, &pos, &tag)) return std::nullopt;
         ProtoField field;
@@ -96,6 +99,7 @@ ZstdStatus zstdDecompressStreaming(const QByteArray& compressed, unsigned long l
         return ZstdStatus::Error;
     };
     if (!stream) return fail(QByteArrayLiteral("zstd stream allocation failed"));
+    ZSTD_DCtx_setParameter(stream.get(), ZSTD_d_windowLogMax, 26);
     ZSTD_inBuffer in{compressed.constData(), static_cast<size_t>(compressed.size()), 0};
     const unsigned long long initial =
         qMax<unsigned long long>(static_cast<unsigned long long>(compressed.size()) * 4ULL, 64ULL * 1024ULL);
@@ -223,7 +227,9 @@ std::optional<ParsedSyncV2Conversation> parseConversation(QByteArrayView data) {
     return conv;
 }
 
-std::optional<ParsedSyncV2Message> parseMessage(QByteArrayView data) {
+}
+
+std::optional<ParsedSyncV2Message> parseSyncV2Message(QByteArrayView data) {
     const auto fields = parseProto(data);
     if (!fields.has_value()) return std::nullopt;
     ParsedSyncV2Message msg;
@@ -243,9 +249,13 @@ std::optional<ParsedSyncV2Message> parseMessage(QByteArrayView data) {
                     for (const auto& mf : *metaFields) {
                         if (mf.wireType == 2) {
                             if (mf.number == 1) {
-                                if (const auto att = parseAttach(mf.bytes)) msg.attaches.append(*att);
+                                if (msg.attaches.size() < 64) {
+                                    if (const auto att = parseAttach(mf.bytes)) msg.attaches.append(*att);
+                                }
                             } else if (mf.number == 2) {
-                                if (const auto mention = parseMention(mf.bytes)) msg.mentions.append(*mention);
+                                if (msg.mentions.size() < 64) {
+                                    if (const auto mention = parseMention(mf.bytes)) msg.mentions.append(*mention);
+                                }
                             } else if (mf.number == 4) {
                                 if (const auto quote = parseQuote(mf.bytes)) msg.quote = quote;
                             }
@@ -260,29 +270,35 @@ std::optional<ParsedSyncV2Message> parseMessage(QByteArrayView data) {
     return msg;
 }
 
-std::optional<ParsedSyncV2Partition> parsePartition(QByteArrayView data) {
-    const auto fields = parseProto(data);
-    if (!fields.has_value()) return std::nullopt;
-    ParsedSyncV2Partition part;
-    for (const auto& f : *fields) {
-        if (f.number == 1 && f.wireType == 2) part.id = utf8(f.bytes);
-        else if (f.number == 2 && f.wireType == 2) {
-            if (const auto msg = parseMessage(f.bytes)) part.messages.append(*msg);
-        }
-    }
-    return part;
-}
-
-}
-
-bool parseSyncV2Chunk(const QByteArray& data, QVector<ParsedSyncV2Partition>* partitions) {
+bool splitSyncV2Chunk(QByteArrayView data, QVector<SyncV2PartitionView>* partitions) {
     if (!partitions) return false;
     const auto fields = parseProto(data);
     if (!fields.has_value()) return false;
     for (const auto& f : *fields) {
-        if (f.number == 2 && f.wireType == 2) {
-            if (const auto part = parsePartition(f.bytes)) partitions->append(*part);
+        if (f.number != 2 || f.wireType != 2) continue;
+        const auto partFields = parseProto(f.bytes);
+        if (!partFields.has_value()) continue;
+        SyncV2PartitionView part;
+        for (const auto& pf : *partFields) {
+            if (pf.number == 1 && pf.wireType == 2) part.id = utf8(pf.bytes);
+            else if (pf.number == 2 && pf.wireType == 2) part.messages.append(pf.bytes);
         }
+        partitions->append(std::move(part));
+    }
+    return true;
+}
+
+bool parseSyncV2Chunk(const QByteArray& data, QVector<ParsedSyncV2Partition>* partitions) {
+    if (!partitions) return false;
+    QVector<SyncV2PartitionView> views;
+    if (!splitSyncV2Chunk(data, &views)) return false;
+    for (const SyncV2PartitionView& view : std::as_const(views)) {
+        ParsedSyncV2Partition part;
+        part.id = view.id;
+        for (const QByteArrayView bytes : view.messages) {
+            if (const auto msg = parseSyncV2Message(bytes)) part.messages.append(*msg);
+        }
+        partitions->append(std::move(part));
     }
     return true;
 }

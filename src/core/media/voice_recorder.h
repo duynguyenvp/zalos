@@ -32,10 +32,11 @@ public:
     int durationMs() const { return m_durationMs; }
     QString unavailableReason() const { ensurePassiveProbe(); return m_unavailableReason; }
 
-    Q_INVOKABLE void refreshAvailability();
+    void refreshAvailability();
     Q_INVOKABLE bool start();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void cancel();
+    void beginForTesting(const QString& path, int elapsedMs = 0);
 
 signals:
     void availabilityChanged();
@@ -70,5 +71,9 @@ private:
     int m_durationMs{0};
     bool m_recording{false};
 };
+
+enum class VoiceClipAction { Send, Discard };
+
+VoiceClipAction voiceClipAction(int durationMs, const QString& recordedFor, const QString& currentConvId);
 
 }

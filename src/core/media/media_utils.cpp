@@ -1,93 +1,88 @@
 #include "media_utils.h"
 
+#include "fs/file_utils.h"
+
 #include <QImage>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QPainter>
 #include <QBuffer>
-#include <QFileInfo>
-#include <QProcess>
+#include <QColorSpace>
 #include <QDir>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QSet>
 
 namespace Zalos::Core::Media {
 
-bool MediaUtils::generateThumbnailFs(const QString& inputPath, const QString& outputPath, int width, int height, int quality) {
-    if (inputPath.isEmpty() || outputPath.isEmpty() || width <= 0 || height <= 0) {
-        return false;
-    }
-
-    QImageReader reader(inputPath);
-    reader.setAutoTransform(true);
-    QImage image = reader.read();
-    if (image.isNull()) {
-        return false;
-    }
-
-    QImage scaled = image.scaled(width, height, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-
-    QFileInfo outInfo(outputPath);
-    QDir().mkpath(outInfo.absolutePath());
-
-    QString format = outInfo.suffix().toLower();
-    if (format.isEmpty()) format = "jpg";
-
-    QImageWriter writer(outputPath, format.toLatin1());
-    writer.setQuality(quality);
-    return writer.write(scaled);
-}
-
-QByteArray MediaUtils::generateThumbnailBuffer(const QByteArray& inputBuffer, int width, int height, int quality) {
-    if (inputBuffer.isEmpty() || width <= 0 || height <= 0) {
-        return QByteArray();
-    }
-
-    QImage image;
-    if (!image.loadFromData(inputBuffer)) {
-        return QByteArray();
-    }
-
-    QImage scaled = image.scaled(width, height, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-
-    QByteArray outBytes;
-    QBuffer buffer(&outBytes);
-    buffer.open(QIODevice::WriteOnly);
-
-    QImageWriter writer(&buffer, "JPG");
-    writer.setQuality(quality);
-    if (!writer.write(scaled)) {
-        return QByteArray();
-    }
-    return outBytes;
-}
-
-bool MediaUtils::extractVideoThumbnail(const QString& videoPath, const QString& outputPath, qint64 timeOffsetMs) {
-    if (!QFile::exists(videoPath) || outputPath.isEmpty()) {
-        return false;
-    }
-
-    QFileInfo outInfo(outputPath);
-    QDir().mkpath(outInfo.absolutePath());
-
-    double seconds = static_cast<double>(timeOffsetMs) / 1000.0;
-    QStringList args;
-    args << "-y" << "-ss" << QString::number(seconds, 'f', 2)
-         << "-i" << videoPath
-         << "-vframes" << "1"
-         << "-q:v" << "2"
-         << outputPath;
-
-    QProcess proc;
-    proc.start("ffmpeg", args);
-    if (proc.waitForFinished(3000) && proc.exitCode() == 0 && QFile::exists(outputPath)) {
-        return true;
-    }
-
-    QImage placeholder(320, 180, QImage::Format_RGB32);
-    placeholder.fill(QColor("#18191A"));
-    return placeholder.save(outputPath, "JPG");
-}
-
 bool MediaUtils::isJxlSupported() {
     return QImageReader::supportedImageFormats().contains("jxl");
+}
+
+bool MediaUtils::isAllowedImageFormat(const QByteArray& format) {
+    static const QSet<QByteArray> allowed{"jpeg", "png", "gif", "webp", "jxl"};
+    return allowed.contains(format.toLower());
+}
+
+bool MediaUtils::isAllowedImageBytes(const QByteArray& bytes) {
+    QBuffer buffer;
+    buffer.setData(bytes);
+    if (!buffer.open(QIODevice::ReadOnly)) return false;
+    QImageReader reader(&buffer);
+    return reader.canRead() && isAllowedImageFormat(reader.format());
+}
+
+QByteArray MediaUtils::imageFormatOf(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    const QByteArray head = file.read(12);
+    file.close();
+    if (head.startsWith(QByteArrayLiteral("\xFF\x0A")) || head == QByteArray("\x00\x00\x00\x0CJXL \r\n\x87\n", 12)) return "jxl";
+    return QImageReader::imageFormat(path);
+}
+
+bool MediaUtils::transcodeImage(const QString& source, const QString& target) {
+    const QString suffix = QFileInfo(target).suffix().toLower();
+    const bool png = suffix == QLatin1String("png");
+    QImage image;
+    {
+        QImageReader reader(source);
+        reader.setDecideFormatFromContent(true);
+        reader.setAutoTransform(true);
+        image = reader.read();
+    }
+    if (image.isNull()) return false;
+    if (!png && image.hasAlphaChannel()) {
+        QImage flat(image.size(), QImage::Format_RGB32);
+        flat.fill(Qt::white);
+        flat.setColorSpace(image.colorSpace());
+        QPainter painter(&flat);
+        painter.drawImage(0, 0, image);
+        painter.end();
+        image = flat;
+    }
+    QSaveFile out(target);
+    if (!out.open(QIODevice::WriteOnly)) return false;
+    QImageWriter writer(&out, png ? "png" : "jpeg");
+    if (!png) writer.setQuality(95);
+    if (!writer.write(image)) {
+        out.cancelWriting();
+        return false;
+    }
+    return out.commit();
+}
+
+QString MediaUtils::matchPhotoToSuffix(const QString& path) {
+    const QByteArray format = imageFormatOf(path);
+    const QFileInfo info(path);
+    const QString suffix = info.suffix().toLower();
+    const QByteArray wanted = suffix == QLatin1String("jpg") ? QByteArrayLiteral("jpeg") : suffix.toLatin1();
+    if (format.isEmpty() || format == wanted) return path;
+    const bool readable = format == "jxl" || format == "png" || format == "jpeg";
+    if (readable && (wanted == "jpeg" || wanted == "png") && transcodeImage(path, path)) return path;
+    const QString realSuffix = format == "jpeg" ? QStringLiteral("jpg") : QString::fromLatin1(format);
+    const QString kept = Fs::FileUtils::uniqueFilePath(info.absolutePath(), info.completeBaseName() + QLatin1Char('.') + realSuffix);
+    return QFile::rename(path, kept) ? kept : path;
 }
 
 bool MediaUtils::isIrCamera(const QString& deviceLabel) {
@@ -97,20 +92,27 @@ bool MediaUtils::isIrCamera(const QString& deviceLabel) {
         || s.contains("windows hello") || s.contains("ir-camera") || s.contains("ir_camera");
 }
 
-QString MediaUtils::recognizeTextFromImage(const QString& imagePath) {
-    if (!QFile::exists(imagePath)) {
-        return QString();
+QString MediaUtils::timestampedFileName(const QString& fileName, const QDateTime& when) {
+    const QString name = fileName.trimmed().isEmpty() ? QStringLiteral("zalos") : fileName.trimmed();
+    const QString suffix = QFileInfo(name).suffix();
+    const QString base = suffix.isEmpty() ? name : name.left(name.size() - suffix.size() - 1);
+    const QString stamped = base + QLatin1Char('_') + when.toString(QStringLiteral("yyyyMMdd_HHmmss"));
+    return suffix.isEmpty() ? stamped : stamped + QLatin1Char('.') + suffix;
+}
+
+QString MediaUtils::availableTimestampedPath(const QString& dir, const QString& fileName, const QDateTime& when) {
+    const QDir target(dir);
+    const QString stamped = timestampedFileName(fileName, when);
+    QString candidate = target.filePath(stamped);
+    if (!QFileInfo::exists(candidate)) return candidate;
+    const QString suffix = QFileInfo(stamped).suffix();
+    const QString base = suffix.isEmpty() ? stamped : stamped.left(stamped.size() - suffix.size() - 1);
+    for (int n = 2; n < 1000; ++n) {
+        const QString name = base + QLatin1Char('-') + QString::number(n) + (suffix.isEmpty() ? QString() : QLatin1Char('.') + suffix);
+        candidate = target.filePath(name);
+        if (!QFileInfo::exists(candidate)) return candidate;
     }
-    QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR", "/tmp");
-    QString socketPath = runtimeDir + "/zocr.sock";
-    if (QFile::exists(socketPath)) {
-        return QString("[zocr] Processed %1").arg(QFileInfo(imagePath).fileName());
-    }
-    QImage img(imagePath);
-    if (!img.isNull()) {
-        return QString("Trích xuất hình ảnh (%1x%2)").arg(img.width()).arg(img.height());
-    }
-    return QString();
+    return candidate;
 }
 
 }

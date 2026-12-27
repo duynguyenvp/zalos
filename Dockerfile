@@ -5,7 +5,7 @@ FROM docker.io/library/fedora:${FEDORA_VERSION}
 ARG TARGETARCH
 
 LABEL maintainer="Zalos Developers"
-LABEL description="Containerized Qt 6.8.3 LTS development and packaging environment (Fedora 43 base) for Zalos"
+LABEL description="Containerized Qt 6.12.1 development and packaging environment (Fedora 43 base) for Zalos"
 
 ENV QT_QPA_PLATFORM=offscreen
 
@@ -19,6 +19,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     make \
     cmake \
     ninja-build \
+    mold \
     git \
     curl \
     tar \
@@ -51,32 +52,37 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     zlib-ng-compat-devel \
     libzstd-devel \
     pulseaudio-libs \
+    libva \
     libXrandr \
     rpm-build \
     rpmdevtools \
     desktop-file-utils \
     librsvg2-tools \
     xorg-x11-server-Xvfb \
+    dbus-daemon \
+    dejavu-sans-fonts \
+    dejavu-sans-mono-fonts \
+    dejavu-serif-fonts \
     mesa-dri-drivers
 
-RUN pip3 install --no-cache-dir aqtinstall \
+RUN pip3 install --no-cache-dir aqtinstall==3.3.0 \
     && ARCH_EFF="${TARGETARCH:-$(uname -m)}" \
     && if [ "${ARCH_EFF}" = "arm64" ] || [ "${ARCH_EFF}" = "aarch64" ]; then \
-         aqt install-qt linux_arm64 desktop 6.8.3 linux_gcc_arm64 -O /opt/qt \
-           -m qtimageformats qtmultimedia qtshadertools qtwebsockets; \
+         aqt install-qt linux_arm64 desktop 6.12.1 linux_gcc_arm64 -O /opt/qt \
+           -m qtimageformats qtmultimedia qtshadertools; \
        else \
-         aqt install-qt linux desktop 6.8.3 linux_gcc_64 -O /opt/qt \
-           -m qtimageformats qtmultimedia qtshadertools qtwebsockets; \
+         aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O /opt/qt \
+           -m qtimageformats qtmultimedia qtshadertools; \
        fi \
-    && ln -sfn /opt/qt/6.8.3/gcc_* /opt/qt6 \
-    && pip3 uninstall -y aqtinstall || true
+    && ln -sfn /opt/qt/6.12.1/gcc_* /opt/qt6
 
-RUN curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz -o /tmp/ffmpeg.tar.xz \
+RUN curl -fsSL https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz -o /tmp/ffmpeg.tar.xz \
+    && echo "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
     && mkdir -p /tmp/ff-src && tar -xf /tmp/ffmpeg.tar.xz -C /tmp/ff-src --strip-components=1 \
     && cd /tmp/ff-src \
     && ./configure --prefix=/tmp/ff-out \
         --disable-everything --disable-programs --disable-doc \
-        --disable-avdevice --disable-avfilter --disable-postproc \
+        --disable-avdevice --disable-avfilter \
         --disable-x86asm --disable-autodetect --enable-zlib \
         --enable-shared --disable-static --enable-small \
         --enable-swresample --enable-swscale \
@@ -94,32 +100,56 @@ RUN curl -fsSL https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz -o /tmp/ffmpeg.ta
     && if printf '%s\n' "${LDD_CHK}" | grep -qE "not found|undefined symbol"; then printf '%s\n' "${LDD_CHK}" >&2; exit 1; fi \
     && rm -rf /tmp/ffmpeg.tar.xz /tmp/ff-src /tmp/ff-out
 
-RUN pip3 install --no-cache-dir aqtinstall \
-    && aqt install-src linux 6.8.3 --archives qtbase -O /tmp/qt-src \
-    && curl -fsSL https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip -o /tmp/sqlite-amalgamation.zip \
-    && python3 -c "import zipfile,hashlib; z=zipfile.ZipFile('/tmp/sqlite-amalgamation.zip'); c=z.read('sqlite-amalgamation-3540100/sqlite3.c'); assert hashlib.sha3_256(c).hexdigest()=='e2b869d3003b33c942b7dd7063604fbc53553e1b66609570df39b9b7b558ee81', 'sqlite3.c SHA3-256 mismatch'; d='/tmp/qt-src/6.8.3/Src/qtbase/src/3rdparty/sqlite/'; open(d+'sqlite3.c','wb').write(c); open(d+'sqlite3.h','wb').write(z.read('sqlite-amalgamation-3540100/sqlite3.h'))" \
-    && sed -i '/SQLITE_OMIT_COMPLETE/d' /tmp/qt-src/6.8.3/Src/qtbase/src/plugins/sqldrivers/sqlite/CMakeLists.txt \
-    && LD_LIBRARY_PATH=/opt/qt6/lib /opt/qt6/bin/qt-cmake -G Ninja \
-        -S /tmp/qt-src/6.8.3/Src/qtbase/src/plugins/sqldrivers -B /tmp/qsql-build \
-        -DCMAKE_BUILD_TYPE=Release -DFEATURE_system_sqlite=OFF \
-        -DFEATURE_sql_odbc=OFF -DFEATURE_sql_psql=OFF -DFEATURE_sql_mysql=OFF -DFEATURE_sql_ibase=OFF \
-        -DFEATURE_sql_oci=OFF -DFEATURE_sql_db2=OFF -DFEATURE_sql_mimer=OFF \
-    && LD_LIBRARY_PATH=/opt/qt6/lib cmake --build /tmp/qsql-build --parallel "$(nproc)" \
-    && SQLITE_PLUGIN="$(find /tmp/qsql-build -name libqsqlite.so -type f | head -n 1)" \
-    && test -n "${SQLITE_PLUGIN}" \
-    && ! LD_LIBRARY_PATH=/opt/qt6/lib ldd "${SQLITE_PLUGIN}" | grep -q 'libsqlite3\.so' \
-    && strings "${SQLITE_PLUGIN}" | grep -qx '3\.54\.1' \
-    && strings "${SQLITE_PLUGIN}" | grep -q 'ENABLE_FTS5' \
-    && strip --strip-unneeded "${SQLITE_PLUGIN}" \
-    && install -m 0755 "${SQLITE_PLUGIN}" /opt/qt6/plugins/sqldrivers/libqsqlite.so \
-    && pip3 uninstall -y aqtinstall \
-    && rm -rf /tmp/qt-src /tmp/qsql-build /tmp/sqlite-amalgamation.zip
+RUN pip3 uninstall -y aqtinstall
+
+COPY engines/zcall-cpp/third_party/opus /tmp/opus-src
+RUN cmake -G Ninja -S /tmp/opus-src -B /tmp/opus-build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DOPUS_BUILD_SHARED_LIBRARY=OFF \
+        -DOPUS_BUILD_PROGRAMS=OFF \
+        -DOPUS_BUILD_TESTING=OFF \
+        -DOPUS_INSTALL_PKG_CONFIG_MODULE=OFF \
+        -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF \
+        -DOPUS_DRED=OFF \
+        -DOPUS_OSCE=OFF \
+    && cmake --build /tmp/opus-build --parallel "$(nproc)" \
+    && install -D -m 0644 /tmp/opus-build/libopus.a /opt/opus/libopus.a \
+    && rm -rf /tmp/opus-src /tmp/opus-build
+
+COPY packaging/common/build-libjxl.sh /tmp/build-libjxl.sh
+COPY packaging/common/kimageformats-jxl-decode-only.patch /tmp/kimageformats-jxl-decode-only.patch
+RUN curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz -o /tmp/cmake.tar.gz \
+    && echo "5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf  /tmp/cmake.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/cmake331 && tar -xzf /tmp/cmake.tar.gz -C /opt/cmake331 --strip-components=1 \
+    && rm -f /tmp/cmake.tar.gz
+RUN bash /tmp/build-libjxl.sh \
+    && export PATH=/opt/cmake331/bin:$PATH \
+    && curl -fsSL https://download.kde.org/stable/frameworks/6.33/extra-cmake-modules-6.33.0.tar.xz -o /tmp/ecm.tar.xz \
+    && echo "fac715dbed88a9faa8ca0c43d7c2fc83d748707a5038178c472ed469cef6fd12  /tmp/ecm.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/ecm.tar.xz -C /tmp \
+    && cmake -G Ninja -S /tmp/extra-cmake-modules-6.33.0 -B /tmp/ecm-build -DCMAKE_INSTALL_PREFIX=/opt/kde6 -DBUILD_TESTING=OFF -DBUILD_HTML_DOCS=OFF -DBUILD_MAN_DOCS=OFF -DBUILD_QTHELP_DOCS=OFF \
+    && cmake --install /tmp/ecm-build \
+    && curl -fsSL https://download.kde.org/stable/frameworks/6.33/kimageformats-6.33.0.tar.xz -o /tmp/kimageformats.tar.xz \
+    && echo "e6d25e98bf638b709671d1668daf117b6217ea653147f863954edef1f93a1f03  /tmp/kimageformats.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/kimageformats.tar.xz -C /tmp \
+    && patch -d /tmp/kimageformats-6.33.0 -p1 < /tmp/kimageformats-jxl-decode-only.patch \
+    && PKG_CONFIG_PATH=/opt/jxl/lib/pkgconfig:/opt/jxl-deps/lib/pkgconfig cmake -G Ninja -S /tmp/kimageformats-6.33.0 -B /tmp/kif-build -DCMAKE_PREFIX_PATH="/opt/qt6;/opt/kde6" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DKIMAGEFORMATS_JXL=ON -DCMAKE_MODULE_LINKER_FLAGS="-Wl,--gc-sections -Wl,--as-needed" -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--gc-sections -Wl,--as-needed" \
+    && cmake --build /tmp/kif-build --target kimg_jxl --parallel "$(nproc)" \
+    && JXL_PLUGIN="$(find /tmp/kif-build -name kimg_jxl.so -type f | head -n 1)" \
+    && test -n "${JXL_PLUGIN}" \
+    && ! LD_LIBRARY_PATH=/opt/qt6/lib ldd "${JXL_PLUGIN}" | grep -q 'not found' \
+    && install -m 0755 "${JXL_PLUGIN}" /opt/qt6/plugins/imageformats/kimg_jxl.so \
+    && ! LD_LIBRARY_PATH=/opt/qt6/lib ldd "${JXL_PLUGIN}" | grep -q 'libjxl\|lcms' \
+    && ! nm -C "${JXL_PLUGIN}" | grep -q 'JxlEncoder' \
+    && rm -rf /tmp/build-libjxl.sh /opt/jxl /opt/jxl-deps /tmp/ecm.tar.xz /tmp/extra-cmake-modules-6.33.0 /tmp/ecm-build /tmp/kimageformats.tar.xz /tmp/kimageformats-6.33.0 /tmp/kif-build
 
 ENV QT_ROOT=/opt/qt6
 ENV Qt6_DIR=/opt/qt6/lib/cmake/Qt6
 ENV CMAKE_PREFIX_PATH=/opt/qt6
 ENV PATH="/opt/qt6/bin:${PATH}"
 ENV LD_LIBRARY_PATH="/opt/qt6/lib"
+ENV ZALOS_OPUS_PREBUILT_LIB="/opt/opus/libopus.a"
 
 WORKDIR /workspace
 

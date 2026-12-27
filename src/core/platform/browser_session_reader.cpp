@@ -1,4 +1,7 @@
 #include "browser_session_reader.h"
+#include "db/sqlite_db.h"
+#include "fs/file_utils.h"
+#include "base/user_agent.h"
 
 #include <QDBusArgument>
 #include <QDBusConnection>
@@ -8,16 +11,16 @@
 #include <QDBusObjectPath>
 #include <QDBusReply>
 #include <QDBusVariant>
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
-#include <QRandomGenerator>
-#include <QSqlDatabase>
-#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <openssl/evp.h>
+
+namespace Db = Zalos::Core::Db;
 
 namespace Zalos::Core::Platform {
 
@@ -107,8 +110,15 @@ const BrowserDef kBrowsers[] = {
     {"Vivaldi", "vivaldi", "chrome", "Chrome"},
 };
 
-const char* kDefaultUserAgent =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+QString browserUserAgent(const QString& browserRoot) {
+    namespace UserAgent = Zalos::Core::UserAgent;
+    const QDate today = QDate::currentDate();
+    QFile versionFile(browserRoot + QStringLiteral("/Last Version"));
+    const int major = versionFile.open(QIODevice::ReadOnly)
+        ? UserAgent::chromeMajorFromVersionFile(versionFile.read(64), today)
+        : 0;
+    return major > 0 ? UserAgent::chromeLinux(major) : UserAgent::forDate(today);
+}
 
 }
 
@@ -162,6 +172,7 @@ QByteArray BrowserSessionReader::readSafeStorageKey(const QString& appAttr, cons
     if (const QByteArray viaDbus = secretServiceLookup(appAttr); !viaDbus.isEmpty()) return viaDbus;
     {
         QProcess proc;
+        proc.setProcessEnvironment(Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment()));
         proc.start("secret-tool", {"lookup", "application", appAttr});
         if (proc.waitForFinished(1000) && proc.exitCode() == 0) {
             QByteArray out = proc.readAllStandardOutput().trimmed();
@@ -173,6 +184,7 @@ QByteArray BrowserSessionReader::readSafeStorageKey(const QString& appAttr, cons
         return viaDbus;
     {
         QProcess proc;
+        proc.setProcessEnvironment(Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment()));
         proc.start("kwallet-query", {"-f", folderName + " Keys", "-r", folderName + " Safe Storage", "kdewallet"});
         if (proc.waitForFinished(1000) && proc.exitCode() == 0) {
             QByteArray out = proc.readAllStandardOutput().trimmed();
@@ -247,8 +259,6 @@ BrowserSessionResult BrowserSessionReader::readSession() {
                 if (QFile::exists(aux)) QFile::copy(aux, tmpCookie + suffix);
             }
 
-            const QString connName = QStringLiteral("browser_session_probe_%1").arg(QRandomGenerator::global()->generate());
-
             struct RawCookie {
                 QString host;
                 QString name;
@@ -261,26 +271,25 @@ BrowserSessionResult BrowserSessionReader::readSession() {
             int dbVersion = 0;
 
             {
-                QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connName);
-                db.setDatabaseName(tmpCookie);
-                if (db.open()) {
+                Db::Database db = Db::Database::open(tmpCookie, Db::OpenMode::ReadWriteCreate);
+                if (db.isOpen()) {
                     {
-                        QSqlQuery verQuery(db);
-                        if (verQuery.exec("SELECT value FROM meta WHERE key='version'") && verQuery.next()) {
-                            dbVersion = verQuery.value(0).toInt();
+                        Db::Query verQuery(db);
+                        if (verQuery.exec(QStringLiteral("SELECT value FROM meta WHERE key='version'")) && verQuery.next()) {
+                            dbVersion = static_cast<int>(verQuery.int64At(0));
                         }
                     }
                     {
-                        QSqlQuery query(db);
-                        if (query.exec("SELECT host_key, name, value, encrypted_value, path, expires_utc FROM cookies WHERE host_key LIKE '%zalo.me'")) {
+                        Db::Query query(db);
+                        if (query.exec(QStringLiteral("SELECT host_key, name, value, encrypted_value, path, expires_utc FROM cookies WHERE host_key IN ('zalo.me', '.zalo.me') OR host_key LIKE '%.zalo.me'"))) {
                             while (query.next()) {
                                 rawCookies.push_back({
-                                    query.value(0).toString(),
-                                    query.value(1).toString(),
-                                    query.value(2).toString(),
-                                    query.value(3).toByteArray(),
-                                    query.value(4).toString(),
-                                    query.value(5).toLongLong()
+                                    query.textAt(0),
+                                    query.textAt(1),
+                                    query.textAt(2),
+                                    query.blobAt(3),
+                                    query.textAt(4),
+                                    query.int64At(5)
                                 });
                             }
                         }
@@ -288,7 +297,6 @@ BrowserSessionResult BrowserSessionReader::readSession() {
                     db.close();
                 }
             }
-            QSqlDatabase::removeDatabase(connName);
 
             if (rawCookies.isEmpty()) continue;
             sawAnyZalo = true;
@@ -363,7 +371,7 @@ BrowserSessionResult BrowserSessionReader::readSession() {
             result.browser = b.displayName;
             result.cookies = cookieArray;
             result.imei = imei;
-            result.userAgent = kDefaultUserAgent;
+            result.userAgent = browserUserAgent(browserRoot);
             return result;
         }
     }
