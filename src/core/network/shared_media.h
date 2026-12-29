@@ -1,13 +1,13 @@
 #pragma once
 
 #include <QHash>
-#include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
 
 #include <functional>
 
 #include "models/message_model.h"
+#include "models/shared_item.h"
 #include "session_service.h"
 
 namespace Zalos::Core::Network {
@@ -31,21 +31,22 @@ public:
     void reset();
 
     void fetch(const QString& convId);
-    QVariantList items(const QString& convId, const QString& kind, int limit = 60) const;
+    QVector<Models::SharedItem> items(const QString& convId, Models::SharedKind kind, int limit = 60) const;
     void forget(const QString& convId) { m_serverItems.remove(convId); }
     void clear() { m_serverItems.clear(); }
 
-    QVariantList cloudItems(const QString& kind = QStringLiteral("all")) const;
+    QVector<Models::SharedItem> cloudItems(const QString& kind = QStringLiteral("all")) const;
     Q_INVOKABLE QVariantMap cloudSummary() const;
 
 signals:
     void updated(const QString& convId);
 
 private:
-    QVariantList cloudItemsUnkeyed(const QString& kind) const;
+    QVector<Models::SharedItem> openThreadItems(Models::SharedKind kind, int limit) const;
+    QString fallbackTitle(Models::SharedKind kind) const;
 
     Hooks m_hooks;
-    QHash<QString, QHash<QString, QVariantList>> m_serverItems;
+    QHash<QString, QVector<Models::SharedItem>> m_serverItems;
 };
 
 }

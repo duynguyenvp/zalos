@@ -4,6 +4,7 @@
 #include "base/notice_localizer.h"
 #include "base/text_fold.h"
 #include <algorithm>
+#include <utility>
 
 namespace Zalos::Core::Models {
 
@@ -42,7 +43,7 @@ QVariant ConversationModel::data(const QModelIndex& index, int role) const {
         case IsGroupRole: return item.isGroup;
         case LastTsRole: return item.lastTs;
         case IsTypingRole: return item.isTyping;
-        case TypingNameRole: return item.typingName;
+        case TypingNameRole: return denseValue(m_typing, item.id);
         case DraftRole: return denseValue(m_drafts, item.id);
         case MemberAvatarsRole: return denseValue(m_memberAvatars, item.id);
         case HasUnreadMentionRole: return item.hasUnreadMention;
@@ -110,17 +111,14 @@ void ConversationModel::beginBatch() {
 
 void ConversationModel::endBatch() {
     if (m_batchDepth == 0 || --m_batchDepth > 0) return;
-    if (m_filterDirty) {
+    const StringSet touched = std::exchange(m_pendingFilterIds, {});
+    if (m_filterDirty || touched.size() > 1) {
         applyFilter();
-    } else if (!m_pendingFilterIds.empty()) {
-        const StringSet ids = std::move(m_pendingFilterIds);
-        m_pendingFilterIds.clear();
-        constexpr int kMaxIncrementalFilterIds = 16;
-        if (ids.size() > kMaxIncrementalFilterIds) {
-            applyFilter();
-        } else {
-            for (const QString& id : ids) applyFilterFor(id, {}, true);
+        for (const QString& id : touched) {
+            if (const int row = filteredRow(id); row >= 0) emit dataChanged(index(row), index(row));
         }
+    } else if (!touched.empty()) {
+        applyFilterFor(*touched.begin(), {}, true);
     }
     if (m_unreadDirty) emitUnreadChanged();
 }
@@ -173,12 +171,13 @@ bool ConversationModel::passesFilter(const ConversationItem& item, const QString
             return false;
     }
     if (!searching) return true;
-    const QString shownName = !item.name.isEmpty() ? item.name
-                              : (item.isGroup ? QStringLiteral("Nhóm chưa đặt tên Unnamed group")
-                                              : QStringLiteral("Người dùng Zalo Zalo user"));
-    if (containsAllTerms(folded(shownName), terms)) return true;
+    static const QString kFallbackGroupFolded = QStringLiteral("nhom chua dat ten unnamed group");
+    static const QString kFallbackUserFolded = QStringLiteral("nguoi dung zalo zalo user");
+    const QString& foldedName = !item.name.isEmpty() ? item.foldedName
+                                                     : (item.isGroup ? kFallbackGroupFolded : kFallbackUserFolded);
+    if (containsAllTerms(foldedName, terms)) return true;
     if (isHidden) return false;
-    return containsAllTerms(folded(shownName) + QLatin1Char(' ') + folded(item.lastMessage), terms);
+    return containsAllTerms(foldedName + QLatin1Char(' ') + folded(item.lastMessage), terms);
 }
 
 void ConversationModel::applyFilter() {
@@ -187,7 +186,6 @@ void ConversationModel::applyFilter() {
         return;
     }
     m_filterDirty = false;
-    m_pendingFilterIds.clear();
     QVector<int> next;
     next.reserve(m_allItems.size());
 
@@ -247,7 +245,6 @@ QVector<int> diffConversationRoles(const ConversationItem& a, const Conversation
     if (a.isGroup != b.isGroup) roles << ConversationModel::IsGroupRole;
     if (a.lastTs != b.lastTs) roles << ConversationModel::LastTsRole;
     if (a.isTyping != b.isTyping) roles << ConversationModel::IsTypingRole;
-    if (a.typingName != b.typingName) roles << ConversationModel::TypingNameRole;
     if (a.hasUnreadMention != b.hasUnreadMention) roles << ConversationModel::HasUnreadMentionRole;
     if (a.lastMessage != b.lastMessage || a.senderPrefix != b.senderPrefix) roles << ConversationModel::PreviewTextRole;
     return roles;
@@ -309,7 +306,7 @@ void ConversationModel::publishFiltered(QVector<int> next) {
 }
 
 void ConversationModel::applyFilterFor(const QString& convId, const QVector<int>& changedRoles, bool emitAllRoles) {
-    if (m_batchDepth > 0 && !m_resetPending && !m_filterDirty && indexOf(convId) >= 0) {
+    if (m_batchDepth > 0 && !m_resetPending && indexOf(convId) >= 0) {
         m_pendingFilterIds.insert(convId);
         return;
     }
@@ -406,9 +403,9 @@ void ConversationModel::stampFolded(ConversationItem& item) {
 void ConversationModel::stampLabel(ConversationItem& item) const {
     const auto it = m_labels.constFind(item.id);
     if (it == m_labels.cend()) return;
-    item.labelId = it->value("id").toInt();
-    item.tag = it->value("text").toString();
-    item.tagColor = it->value("color").toString();
+    item.labelId = it->id;
+    item.tag = it->text;
+    item.tagColor = it->color;
 }
 
 void ConversationModel::addConversation(const ConversationItem& item) {
@@ -442,12 +439,6 @@ void ConversationModel::setConversations(const QVector<ConversationItem>& items)
         stampFolded(item);
     }
     reindex();
-    if (m_batchDepth > 0 && !m_filteredIndices.isEmpty()) {
-        beginResetModel();
-        m_filteredIndices.clear();
-        m_filteredRow.clear();
-        endResetModel();
-    }
     m_resetPending = true;
     applyFilter();
     emitUnreadChanged();
@@ -547,37 +538,6 @@ void ConversationModel::setMuted(const QString& convId, bool muted) {
         emit dataChanged(idx, idx, {IsMutedRole});
     }
     emitUnreadChanged();
-}
-
-namespace {
-template <typename Fn>
-void patchRows(QVector<ConversationItem>& all, const QVector<int>& filteredIndices, ConversationModel* model,
-               const QList<int>& roles, Fn fn) {
-    QVector<bool> changedAll(all.size(), false);
-    for (int i = 0; i < all.size(); ++i) {
-        ConversationItem& item = all[i];
-        const QString tag = item.tag;
-        const QString tagColor = item.tagColor;
-        const int labelId = item.labelId;
-        const bool online = item.isOnline;
-        const bool typing = item.isTyping;
-        fn(item);
-        changedAll[i] = (tag != item.tag || tagColor != item.tagColor || labelId != item.labelId
-                         || online != item.isOnline || typing != item.isTyping);
-    }
-    int runStart = -1;
-    for (int row = 0; row < filteredIndices.size(); ++row) {
-        if (changedAll[filteredIndices[row]]) {
-            if (runStart < 0) runStart = row;
-        } else if (runStart >= 0) {
-            emit model->dataChanged(model->index(runStart), model->index(row - 1), roles);
-            runStart = -1;
-        }
-    }
-    if (runStart >= 0) {
-        emit model->dataChanged(model->index(runStart), model->index(filteredIndices.size() - 1), roles);
-    }
-}
 }
 
 void ConversationModel::setTag(const QString& convId, const QString& tag, const QString& color) {
@@ -762,20 +722,50 @@ bool ConversationModel::isStranger(const QString& convId) const {
 }
 
 void ConversationModel::applyLabels(const QHash<QString, QVariantMap>& labels) {
-    m_labels = labels;
-    patchRows(m_allItems, m_filteredIndices, this, {TagRole, TagColorRole, LabelIdRole}, [&](ConversationItem& item) {
-        const QVariantMap l = labels.value(item.id);
-        item.labelId = l.value("id").toInt();
-        item.tag = l.value("text").toString();
-        item.tagColor = l.value("color").toString();
-    });
+    m_labels.clear();
+    m_labels.reserve(labels.size());
+    for (auto it = labels.cbegin(); it != labels.cend(); ++it) {
+        m_labels.insert(it.key(), LabelInfo{
+            it->value(QStringLiteral("id")).toInt(),
+            it->value(QStringLiteral("text")).toString(),
+            it->value(QStringLiteral("color")).toString(),
+        });
+    }
+    QVector<bool> changedAll(m_allItems.size(), false);
+    for (int i = 0; i < m_allItems.size(); ++i) {
+        ConversationItem& item = m_allItems[i];
+        const auto it = m_labels.constFind(item.id);
+        const int nextId = it != m_labels.cend() ? it->id : 0;
+        const QString nextTag = it != m_labels.cend() ? it->text : QString();
+        const QString nextColor = it != m_labels.cend() ? it->color : QString();
+        if (item.labelId != nextId || item.tag != nextTag || item.tagColor != nextColor) {
+            item.labelId = nextId;
+            item.tag = nextTag;
+            item.tagColor = nextColor;
+            changedAll[i] = true;
+        }
+    }
+    const QList<int> roles{TagRole, TagColorRole, LabelIdRole};
+    forEachMarkedRun(
+        m_filteredIndices.size(), [&](int row) { return changedAll.at(m_filteredIndices.at(row)); },
+        [&](int first, int last) { emit dataChanged(index(first), index(last), roles); });
     if (m_labelFilter > 0) applyFilter();
 }
 
 void ConversationModel::setOnlineIds(const QSet<QString>& ids) {
-    patchRows(m_allItems, m_filteredIndices, this, {IsOnlineRole}, [&](ConversationItem& item) {
-        item.isOnline = !item.isGroup && ids.contains(item.id);
-    });
+    QVector<bool> changedAll(m_allItems.size(), false);
+    for (int i = 0; i < m_allItems.size(); ++i) {
+        ConversationItem& item = m_allItems[i];
+        const bool online = !item.isGroup && ids.contains(item.id);
+        if (item.isOnline != online) {
+            item.isOnline = online;
+            changedAll[i] = true;
+        }
+    }
+    const QList<int> roles{IsOnlineRole};
+    forEachMarkedRun(
+        m_filteredIndices.size(), [&](int row) { return changedAll.at(m_filteredIndices.at(row)); },
+        [&](int first, int last) { emit dataChanged(index(first), index(last), roles); });
 }
 
 void ConversationModel::setOnline(const QString& convId, bool online) {
@@ -788,10 +778,13 @@ void ConversationModel::setOnline(const QString& convId, bool online) {
 
 void ConversationModel::setTyping(const QString& convId, bool typing, const QString& typingName) {
     const int i = indexOf(convId);
+    if (i < 0) return;
     const QString name = typing ? typingName : QString();
-    if (i < 0 || (m_allItems[i].isTyping == typing && m_allItems[i].typingName == name)) return;
+    const QString currentName = denseValue(m_typing, convId);
+    if (m_allItems[i].isTyping == typing && currentName == name) return;
     m_allItems[i].isTyping = typing;
-    m_allItems[i].typingName = name;
+    if (name.isEmpty()) m_typing.erase(convId);
+    else m_typing.insert_or_assign(convId, name);
     const int row = filteredRow(convId);
     if (row < 0) return;
     emit dataChanged(index(row), index(row), {IsTypingRole, TypingNameRole});
@@ -857,6 +850,7 @@ void ConversationModel::setMemberAvatars(const QString& convId, const QVariantLi
     else m_memberAvatars.insert_or_assign(convId, members);
     const int row = filteredRow(convId);
     if (row >= 0) emit dataChanged(index(row), index(row), {MemberAvatarsRole});
+    emit memberAvatarsChanged(convId);
 }
 
 void ConversationModel::clearDrafts() {
@@ -947,6 +941,9 @@ void ConversationModel::removeConversation(const QString& convId) {
         reindex();
     }
     m_pendingFilterIds.erase(convId);
+    m_typing.erase(convId);
+    m_drafts.erase(convId);
+    m_memberAvatars.erase(convId);
     emitUnreadChanged();
 }
 
@@ -998,6 +995,7 @@ void ConversationModel::clearAll() {
     m_filteredRow.clear();
     m_foldCache.clear();
     m_drafts.clear();
+    m_typing.clear();
     m_memberAvatars.clear();
     m_hiddenIds.clear();
     m_hiddenPinReveal = false;

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -27,17 +26,21 @@ Rectangle {
         tooltipDelay: 0
     }
 
+    component SlideButton: ZButton {
+        id: slideButton
+        required property int slot
+        objectName: "welcomeSlideButton" + slideButton.slot
+        visible: slideButton.text !== ""
+        variant: "tonal"
+        iconName: root.slideButtonIcon(slideButton.slot)
+        text: root.slideButtonText(slideButton.slot)
+        onClicked: root.runSlideButton(slideButton.slot)
+    }
+
     ShortcutLayout {
         id: shortcutLayout
     }
     readonly property list<string> emptyKeyParts: []
-    readonly property int discoverCount: (root.slideButtonText(0) !== "" ? 1 : 0)
-                                       + (root.slideButtonText(1) !== "" ? 1 : 0)
-                                       + (root.slideButtonText(2) !== "" ? 1 : 0)
-    readonly property int discoverCols: root.computeDiscoverCols()
-    readonly property int discoverRowCount: root.discoverCount > 0
-                                          ? Math.ceil(root.discoverCount / Math.max(1, root.discoverCols))
-                                          : 0
 
     function shortcutText(command: string): string {
         return ZaloClient.shortcuts.primaryText(command);
@@ -54,19 +57,6 @@ Rectangle {
         return shortcutLayout.chipsFor(keys);
     }
 
-    function computeDiscoverCols(): int {
-        const count = root.discoverCount;
-        if (count <= 1) return count;
-        const spacing = Theme.dp(8);
-        const maxW = mainCol.width;
-        const w0 = measure0.implicitWidth;
-        const w1 = measure1.implicitWidth;
-        const w2 = measure2.implicitWidth;
-        if (count === 2) return (w0 + spacing + w1 <= maxW) ? 2 : 1;
-        if (w0 + w1 + w2 + 2 * spacing <= maxW) return 3;
-        if (Math.max(w0, w2) + w1 + spacing <= maxW) return 2;
-        return 1;
-    }
     function slideButtonText(slot: int): string {
         switch (root.currentSlide) {
         case 0: return slot === 0 ? I18n.t("Nhạc chuông cuộc gọi", "Call ringtones") : "";
@@ -151,8 +141,8 @@ Rectangle {
         clip: true
         interactive: contentHeight > height
 
-        T.ScrollBar.vertical: ZScrollBar {
-            policy: T.ScrollBar.AsNeeded
+        ZScroll.vertical: ZScrollBar {
+            policy: ZScroll.AsNeeded
         }
 
         ColumnLayout {
@@ -288,69 +278,23 @@ Rectangle {
                 color: ThemeManager.secondaryTextColor
             }
 
-            RowLayout {
+            PageDotsItem {
+                objectName: "welcomeDots"
                 Layout.alignment: Qt.AlignHCenter
-                spacing: 8
-
-                Repeater {
-                    model: root.totalSlides
-                    Rectangle {
-                        id: slideDot
-                        required property int index
-                        Layout.preferredWidth: 7
-                        Layout.preferredHeight: 7
-                        radius: 3.5
-                        color: index === root.currentSlide ? Theme.zaloBlue : (ThemeManager.dividerColor)
-
-                        MouseArea {
-                            anchors.fill: parent
-                            anchors.margins: -4
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.currentSlide = slideDot.index
-                        }
-                    }
-                }
+                count: root.totalSlides
+                current: root.currentSlide
+                onChosen: function(index: int): void { root.currentSlide = index; }
             }
 
-            ColumnLayout {
+            CenteredFlowItem {
                 objectName: "welcomeDiscover"
-                Layout.alignment: Qt.AlignHCenter
-                Layout.maximumWidth: mainCol.width
+                Layout.fillWidth: true
+                Layout.minimumHeight: firstSlideButton.implicitHeight
                 spacing: Theme.dp(8)
 
-                Repeater {
-                    model: root.discoverRowCount
-                    delegate: RowLayout {
-                        id: discoverRow
-                        required property int index
-                        readonly property int cols: Math.max(1, root.discoverCols)
-                        readonly property int startSlot: discoverRow.index * discoverRow.cols
-                        readonly property int itemCount: Math.max(0, Math.min(discoverRow.cols, root.discoverCount - discoverRow.startSlot))
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: Theme.dp(8)
-
-                        Repeater {
-                            model: discoverRow.itemCount
-                            delegate: ZButton {
-                                id: discoverBtn
-                                required property int index
-                                readonly property int slot: discoverRow.startSlot + discoverBtn.index
-                                objectName: "welcomeSlideButton" + discoverBtn.slot
-                                variant: "tonal"
-                                iconName: root.slideButtonIcon(discoverBtn.slot)
-                                text: root.slideButtonText(discoverBtn.slot)
-                                onClicked: root.runSlideButton(discoverBtn.slot)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Item {
-                visible: false
-                ZButton { id: measure0; text: root.slideButtonText(0); iconName: root.slideButtonIcon(0) }
-                ZButton { id: measure1; text: root.slideButtonText(1); iconName: root.slideButtonIcon(1) }
-                ZButton { id: measure2; text: root.slideButtonText(2); iconName: root.slideButtonIcon(2) }
+                SlideButton { id: firstSlideButton; slot: 0 }
+                SlideButton { slot: 1 }
+                SlideButton { slot: 2 }
             }
         }
     }

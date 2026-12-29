@@ -1,10 +1,21 @@
 #include "views/bank_views.h"
 
+#include "base/text_fold.h"
+#include "network/bank_accounts.h"
 #include "network/qr_encoder.h"
 #include "platform/qr_image_provider.h"
 #include "network/vietqr.h"
 
+#include <QRegularExpression>
+
 namespace Zalos::Core::Views {
+
+namespace {
+
+constexpr int kMinAccountDigits = 6;
+constexpr int kMaxAccountDigits = 19;
+
+}
 
 QrCodeView::QrCodeView(QObject* parent) : QObject(parent) {}
 
@@ -96,6 +107,7 @@ void BankHintsView::refresh() {
         ? Network::BankCatalog::findHints(m_text, m_directory->banks())
         : QList<Network::BankCatalog::BankHint>{};
     m_hints.resize(this, hints.size());
+    m_hints.shrink(8);
     for (qsizetype i = 0; i < hints.size(); ++i) m_hints[i]->apply(hints.at(i));
     emit changed();
 }
@@ -134,6 +146,7 @@ void BankSearchView::setLimit(int limit) {
 void BankSearchView::refresh() {
     const QVariantList rows = m_directory ? m_directory->search(m_query, m_limit) : QVariantList{};
     m_rows.resize(this, rows.size());
+    m_rows.shrink(16);
     for (qsizetype i = 0; i < rows.size(); ++i) m_rows[i]->apply(rows.at(i).toMap());
     emit changed();
 }
@@ -164,6 +177,144 @@ void BankAccountListView::apply(const QVariantList& accounts) {
 
 void BankAccountListView::shrinkPools() {
     m_accounts.shrink();
+}
+
+BankAccountDraft::BankAccountDraft(QObject* parent) : QObject(parent) {}
+
+void BankAccountDraft::setAccounts(Network::BankAccounts* accounts) {
+    if (m_accounts == accounts) return;
+    if (m_accounts) disconnect(m_accounts->list(), nullptr, this, nullptr);
+    m_accounts = accounts;
+    if (m_accounts) connect(m_accounts->list(), &BankAccountListView::changed, this, &BankAccountDraft::changed);
+    emit changed();
+}
+
+void BankAccountDraft::setDirectory(Network::BankDirectory* directory) {
+    if (m_directory == directory) return;
+    if (m_directory) disconnect(m_directory, nullptr, this, nullptr);
+    m_directory = directory;
+    if (m_directory) connect(m_directory, &Network::BankDirectory::changed, this, &BankAccountDraft::onDirectoryChanged);
+    onDirectoryChanged();
+}
+
+void BankAccountDraft::onDirectoryChanged() {
+    if (m_fields.bin <= 0 && !m_fields.hintText.isEmpty()) readHints();
+    publishRefill();
+}
+
+void BankAccountDraft::publishRefill() {
+    emit changed();
+    emit refilled();
+}
+
+QList<Network::BankCatalog::BankHint> BankAccountDraft::hintsIn(const QString& text) const {
+    return m_directory ? Network::BankCatalog::findHints(text, m_directory->banks()) : QList<Network::BankCatalog::BankHint>{};
+}
+
+void BankAccountDraft::applyHint(const Network::BankCatalog::BankHint& hint) {
+    if (hint.bin > 0) {
+        m_fields.bin = hint.bin;
+        m_fields.bankName = hint.bankName;
+    }
+    m_fields.number = hint.accountNumber;
+    if (!hint.holderName.isEmpty()) m_fields.holder = hint.holderName;
+    m_fields.hintFound = true;
+    m_fields.hintMissed = false;
+    m_fields.hintBank = hint.bankName;
+    m_fields.hintNumber = hint.accountNumber;
+}
+
+void BankAccountDraft::readHints() {
+    const QList<Network::BankCatalog::BankHint> hints = hintsIn(m_fields.hintText);
+    m_fields.hintFound = false;
+    m_fields.hintMissed = !m_fields.hintText.trimmed().isEmpty();
+    if (!hints.isEmpty()) applyHint(hints.first());
+}
+
+void BankAccountDraft::setPasteText(const QString& text) {
+    if (m_fields.pasteText == text) return;
+    m_fields.pasteText = text;
+    m_fields.hintText = text;
+    readHints();
+    publishRefill();
+}
+
+void BankAccountDraft::setBankQuery(const QString& query) {
+    if (m_fields.bankQuery == query) return;
+    static const QRegularExpression sixDigits(QStringLiteral("\\d{6}"));
+    const QList<Network::BankCatalog::BankHint> hints = query.contains(sixDigits) ? hintsIn(query) : QList<Network::BankCatalog::BankHint>{};
+    m_fields.bankQuery = hints.isEmpty() ? query : QString();
+    if (!hints.isEmpty()) applyHint(hints.first());
+    publishRefill();
+}
+
+void BankAccountDraft::setNumber(const QString& number) {
+    if (m_fields.number == number) return;
+    m_fields.number = number;
+    emit changed();
+}
+
+void BankAccountDraft::setHolder(const QString& holder) {
+    if (m_fields.holder == holder) return;
+    m_fields.holder = holder;
+    emit changed();
+}
+
+int BankAccountDraft::qrBin() const {
+    return m_fields.number.size() >= kMinAccountDigits ? m_fields.bin : 0;
+}
+
+bool BankAccountDraft::duplicate() const {
+    return m_accounts && qrBin() > 0 && m_accounts->contains(m_fields.bin, m_fields.number, m_fields.accountId);
+}
+
+bool BankAccountDraft::canSave() const {
+    return qrBin() > 0 && m_fields.number.size() <= kMaxAccountDigits && !m_fields.holder.isEmpty() && !duplicate();
+}
+
+void BankAccountDraft::clear() {
+    m_fields = {};
+    publishRefill();
+}
+
+void BankAccountDraft::prefill(const QString& text) {
+    m_fields = {};
+    m_fields.pasteText = flattenLineBreaks(text);
+    m_fields.hintText = text;
+    readHints();
+    publishRefill();
+}
+
+void BankAccountDraft::edit(BankAccountView* account) {
+    m_fields = {};
+    if (account) {
+        m_fields.accountId = account->accountId();
+        m_fields.bin = account->bin();
+        m_fields.bankName = account->bankName();
+        m_fields.number = account->numAccBank();
+        m_fields.holder = account->nameAccBank();
+    }
+    publishRefill();
+}
+
+void BankAccountDraft::selectBank(int bin, const QString& name) {
+    m_fields.bin = bin;
+    m_fields.bankName = name;
+    m_fields.bankQuery.clear();
+    publishRefill();
+}
+
+void BankAccountDraft::clearBank() {
+    m_fields.bin = 0;
+    m_fields.bankName.clear();
+    emit changed();
+}
+
+bool BankAccountDraft::submit() {
+    if (!m_accounts || !canSave()) return false;
+    if (editing()) m_accounts->update(m_fields.accountId, m_fields.bin, m_fields.number, m_fields.holder);
+    else m_accounts->create(m_fields.bin, m_fields.number, m_fields.holder);
+    return true;
 }
 
 }

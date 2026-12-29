@@ -6,12 +6,12 @@ Zalos is released under the MIT License (see `LICENSE`). The packages (`.deb`, `
 
 | Component | Version | License | Shipped as | Copyright / source |
 | :--- | :--- | :--- | :--- | :--- |
-| Qt (QtBase, QtDeclarative, QtMultimedia, QtImageFormats, QtSvg, QtWayland, QtShaderTools) | 6.12.1 | LGPL-3.0-only | `usr/lib/zalos/qt6/` (`LICENSE.Qt-LGPLv3`) | Copyright (C) The Qt Company Ltd. and other contributors. Source: https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/ |
-| FFmpeg (libavcodec, libavformat, libavutil, libswresample, libswscale; slim LGPL build) | 9.1 | LGPL-2.1-or-later | `usr/lib/zalos/qt6/lib/` | Copyright (c) the FFmpeg developers. Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz |
+| Qt (QtBase, QtDeclarative, QtImageFormats, QtSvg, QtWayland) | 6.12.1 | LGPL-3.0-only | `usr/lib/zalos/qt6/` (`LICENSE.Qt-LGPLv3`) | Copyright (C) The Qt Company Ltd. and other contributors. Source: https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/ |
+| FFmpeg (libavcodec, libavformat, libavutil, libswresample, libswscale; slim LGPL build, loaded lazily via `dlopen`) | 9.1 | LGPL-2.1-or-later | `usr/lib/zalos/qt6/lib/` | Copyright (c) the FFmpeg developers. Source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz |
+| miniaudio | 0.11.26 | MIT-0 / Public Domain | `usr/bin/zalos` (header-only, bundled in `third_party/miniaudio/`) | Copyright (c) David Reid (`mackron/miniaudio`) |
 | ICU (libicuuc, libicui18n, libicudata) | 73 (as shipped in Qt 6.12.1) | ICU License / Unicode-3.0 | `usr/lib/zalos/qt6/lib/` | Copyright (c) 2016 and later Unicode, Inc. and others |
-| libva, libva-drm | 2.20.0 | MIT | `usr/lib/zalos/qt6/lib/` | Copyright (c) the libva project authors |
 | libxcb, xcb-util modules (cursor, icccm, image, keysyms, randr, render, render-util, shape, shm, sync, util, xfixes) and libXext | 1.15 (Ubuntu 24.04 builder) | MIT | `usr/lib/zalos/qt6/lib/` | Copyright (C) the X Consortium and the XCB project authors |
-| GLib 2.90.3 (libglib-2.0, libgobject-2.0, libgio-2.0, libgmodule-2.0, libgthread-2.0; x86_64 packages only) | 2.90.3 | LGPL-2.1-or-later | `usr/lib/zalos/qt6/lib/` | Copyright (C) the GLib team and contributors. Source: https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz |
+| GLib 2.90.3 (libglib-2.0, libgthread-2.0; x86_64 packages only) | 2.90.3 | LGPL-2.1-or-later | `usr/lib/zalos/qt6/lib/` | Copyright (C) the GLib team and contributors. Source: https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz |
 | SQLite (amalgamation in `third_party/sqlite/`, pinned by `VERSION`) | 3.55.0 | Public domain | `usr/bin/zalos` (static) | https://www.sqlite.org/copyright.html |
 | PCRE2 (inside Qt Core, Qt-bundled) | 10.49 | BSD-3-Clause with PCRE2 exception; BSD-2-Clause (JIT) | `usr/lib/zalos/qt6/lib/libQt6Core.so.6` | Copyright (c) 1997-2024 University of Cambridge and contributors |
 | libwebp (inside `libqwebp.so`, Qt-bundled) | Qt 6.12.1 build | BSD-3-Clause | `usr/lib/zalos/qt6/plugins/imageformats/` | Copyright (c) Google Inc. |
@@ -24,7 +24,7 @@ Zalos is released under the MIT License (see `LICENSE`). The packages (`.deb`, `
 | Opus (static in `zalos-call-audio`) | 1.6.1 | BSD-3-Clause | `usr/libexec/zalos/zalos-call-audio` | Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, and others (`licenses/opus-COPYING.txt`) |
 | Zalos call engine (`zcall-cpp`) | in this repository | BSD-3-Clause | `usr/libexec/zalos/zalos-call`, `zalos-call-audio` | Copyright (c) 2024-now doandat943 and Việt Nam Linux Family (`zcall-cpp.LICENSE`) |
 | Noto Sans (variable font) | 2.015 | OFL-1.1 | `usr/share/zalos/fonts/NotoSans-VF.ttf` | Copyright 2022 The Noto Project Authors |
-| Noto Sans, Noto Sans CJK, Noto Sans Thai, Noto Sans Lao, Noto Sans Khmer (letter outlines of the language icons) | — | OFL-1.1 | `usr/bin/zalos` (in `ZIcon.qml`) | Copyright 2022 The Noto Project Authors; Copyright 2014-2021 Adobe (Noto Sans CJK) |
+| Noto Sans, Noto Sans CJK, Noto Sans Thai, Noto Sans Lao, Noto Sans Khmer (letter outlines of the language icons) | — | OFL-1.1 | `usr/bin/zalos` (in `src/core/platform/icon_paths.cpp`) | Copyright 2022 The Noto Project Authors; Copyright 2014-2021 Adobe (Noto Sans CJK) |
 | Twemoji Mozilla (COLR v0 emoji font, Twemoji emoji art) | Twemoji 17.0.3 (`jdecked/twemoji`), COLR built with `mozilla/twemoji-colr` 0.7.0 tooling; modified by Zalos: joined emoji also match without U+FE0F | CC-BY-4.0 (art); Apache-2.0 (font build code) | `usr/share/zalos/fonts/TwemojiMozilla.ttf`, `usr/share/zalos/fonts/TwemojiMozilla-CC-BY-4.0.txt` | Copyright 2014–2021 Twitter; 2022–present Jason Sofonia & Justine De Caires (`jdecked/twemoji` LICENSE) |
 | mimalloc | 3.7.3 | MIT | `usr/bin/zalos` (static, bundled in `third_party/mimalloc/`) | Copyright (c) 2018-2026 Microsoft Corporation, Daan Leijen (`third_party/mimalloc/LICENSE`) |
 | yyjson | 0.13.0 | MIT | `usr/bin/zalos` (static, bundled in `third_party/yyjson/`) | Copyright (c) 2020 YaoYuan `<ibireme@gmail.com>` (`third_party/yyjson/LICENSE`) |
@@ -38,10 +38,9 @@ These libraries are loaded from the host at run time. They are not in the packag
 
 - FreeType (`libfreetype.so.6`; FTL or GPL-2.0-only, at your option)
 - zlib (`libz.so.1`; zlib license)
-- bzip2 (`libbz2.so.1`) and libdrm (`libdrm.so.2`) for the FFmpeg and Multimedia libraries
-- OpenSSL (`libssl`, `libcrypto`; Apache-2.0), used by the TLS backend and the FFmpeg stubs
+- OpenSSL (`libssl`, `libcrypto`; Apache-2.0), used by crypto and the Qt TLS backend
 - libcurl (`libcurl.so.4`; curl license, MIT-style), loaded at run time to download pictures, files and link previews; the Snap ships Ubuntu's `libcurl4t64`
-- GLib (`libglib-2.0.so.0`; LGPL-2.1-or-later; aarch64 packages only, x86_64 packages ship GLib 2.90.3), Mesa / libGL / libEGL, libxkbcommon, PulseAudio, fontconfig, D-Bus, Wayland client libraries
+- GLib (`libglib-2.0.so.0`; LGPL-2.1-or-later; aarch64 packages only, x86_64 packages ship GLib 2.90.3), Mesa / libGL / libEGL, libxkbcommon, PulseAudio / ALSA (loaded dynamically by `miniaudio` and `zalos-call-audio`), fontconfig, D-Bus, Wayland client libraries
 - OpenH264 (`libopenh264`; Cisco BSD-2-Clause binary, loaded only when the user installs it)
 
 ## LGPL components: source and replacement

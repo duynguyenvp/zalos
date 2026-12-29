@@ -1,0 +1,22 @@
+#include "../portal_request.h"
+
+namespace Zalos::Core::Platform::PortalRequest {
+
+QString objectPath(const QString& token) {
+    Q_UNUSED(token);
+    return {};
+}
+
+void listen(const QString& path, QObject* receiver, const char* slot) {
+    Q_UNUSED(path);
+    Q_UNUSED(receiver);
+    Q_UNUSED(slot);
+}
+
+void unlisten(const QString& path, QObject* receiver, const char* slot) {
+    Q_UNUSED(path);
+    Q_UNUSED(receiver);
+    Q_UNUSED(slot);
+}
+
+}

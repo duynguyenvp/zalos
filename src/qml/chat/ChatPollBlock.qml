@@ -197,72 +197,21 @@ ColumnLayout {
 
             Repeater {
                 model: root.loaded ? Math.min(3, root.optionCount) : 0
-                delegate: Rectangle {
+                delegate: ZPollOptionRow {
                     id: optRow
                     required property int index
                     readonly property PollOptionView option: root.poll.options[optRow.index]
-                    readonly property bool picked: draft.revision >= 0 && draft.isSelected(optRow.option.optionId)
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Theme.dp(36)
-                    radius: Theme.dp(8)
-                    color: ThemeManager.inputFillColor
-                    border.color: optRow.picked ? Theme.zaloBlue : ThemeManager.inputFillColor
-                    border.width: 1
-                    clip: true
-
-                    Rectangle {
-                        visible: !root.hideResults
-                        width: optRow.width * optRow.option.weight
-                        height: optRow.height
-                        radius: Theme.dp(8)
-                        color: Theme.zaloBlueLight
-                    }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.dp(10)
-                        anchors.rightMargin: Theme.dp(10)
-                        spacing: Theme.dp(6)
-
-                        ZText {
-                            Layout.fillWidth: true
-                            text: optRow.option.content
-                            elide: Text.ElideRight
-                        }
-                        ZIcon {
-                            visible: optRow.picked
-                            name: "check"
-                            size: 14
-                            color: Theme.zaloBlue
-                        }
-                        Row {
-                            visible: !root.hideResults && !root.anonymous
-                            spacing: -6
-                            Repeater {
-                                model: optRow.option.preview
-                                delegate: ZAvatar {
-                                    required property PollVoterView modelData
-                                    size: 20
-                                    avatarUrl: modelData.avatar
-                                    name: modelData.name
-                                }
-                            }
-                        }
-                        ZText {
-                            visible: !root.hideResults
-                            text: optRow.option.votes
-                            font.pixelSize: Theme.fontSmall
-                            color: ThemeManager.secondaryTextColor
-                        }
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        enabled: root.canPick
-                        hoverEnabled: true
-                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: draft.toggle(optRow.option.optionId)
-                    }
+                    objectName: "pollCardOption"
+                    compact: true
+                    enabled: root.canPick
+                    text: optRow.option.content
+                    checked: draft.revision >= 0 && draft.isSelected(optRow.option.optionId)
+                    showResult: !root.hideResults
+                    anonymous: root.anonymous
+                    weight: optRow.option.weight
+                    votes: optRow.option.votes
+                    faces: optRow.option.preview
+                    onClicked: draft.toggle(optRow.option.optionId)
                 }
             }
 

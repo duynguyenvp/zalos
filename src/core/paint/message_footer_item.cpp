@@ -12,7 +12,7 @@ using Platform::ThemeManager;
 
 namespace {
 
-constexpr int kSpacing = 6;
+constexpr int kFooterSpacing = 6;
 constexpr int kMaxSeenDiscs = 4;
 
 QFont footerFont() {
@@ -29,7 +29,7 @@ MessageFooterItem::Metrics MessageFooterItem::metricsOf(const Content& content) 
     Metrics metrics;
     bool placed = false;
     const auto place = [&](qreal partWidth, qreal partHeight) {
-        const qreal left = placed ? metrics.size.width() + kSpacing : 0.0;
+        const qreal left = placed ? metrics.size.width() + kFooterSpacing : 0.0;
         placed = true;
         metrics.size = QSizeF(left + partWidth, qMax(metrics.size.height(), partHeight));
         return left;
@@ -76,19 +76,16 @@ void MessageFooterItem::setTimeHovered(bool hovered) {
 }
 
 void MessageFooterItem::trackHover(QHoverEvent* event) {
-    const bool overTime = event->position().x() < m_metrics.timeWidth;
-    event->setAccepted(overTime);
-    setTimeHovered(overTime);
+    setTimeHovered(event->position().x() < m_metrics.timeWidth);
+    event->ignore();
 }
 
 void MessageFooterItem::hoverEnterEvent(QHoverEvent* event) {
     trackHover(event);
-    event->ignore();
 }
 
 void MessageFooterItem::hoverMoveEvent(QHoverEvent* event) {
     trackHover(event);
-    event->ignore();
 }
 
 void MessageFooterItem::hoverLeaveEvent(QHoverEvent* event) {

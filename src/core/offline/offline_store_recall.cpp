@@ -13,6 +13,10 @@ constexpr int kMaxTombstones = 10000;
 }
 
 void StoreInternal::pruneTombstones(const Db::Database& db) {
+    Db::Query count(db);
+    if (!count.exec(QStringLiteral("SELECT COUNT(*) FROM message_tombstones;")) || !count.next()) return;
+    if (count.int64At(0) <= kMaxTombstones) return;
+    count.finish();
     Db::Query q(db);
     q.prepare(QStringLiteral("DELETE FROM message_tombstones WHERE rowid IN (SELECT rowid FROM message_tombstones "
               "ORDER BY ts DESC LIMIT -1 OFFSET :cap);"));
@@ -49,47 +53,51 @@ bool endSavepoint(const Db::Database& db, const char* name, bool ok) {
 
 bool deleteMessagesChunked(const Db::Database& db, const QString& convId, const QString& lastMsgId) {
     const bool bounded = !lastMsgId.isEmpty();
+    const qint64 lastTs = bounded ? messageTsOn(db, lastMsgId, nullptr) : 0;
     if (bounded) {
         bool numeric = false;
         lastMsgId.toLongLong(&numeric);
         if (!numeric) return false;
     }
     const QString bound = bounded
-        ? QStringLiteral(" AND id NOT GLOB '*[^0-9]*' AND length(id) > 0 AND CAST(id AS INTEGER) <= CAST(:last AS INTEGER)")
+        ? QStringLiteral(" AND ((id NOT GLOB '*[^0-9]*' AND length(id) > 0 AND CAST(id AS INTEGER) <= CAST(:last AS INTEGER)) "
+                         "OR (instr(id, '_') > 0 AND ts <= :last_ts))")
         : QString();
     const QString selectSql = QStringLiteral("SELECT rowid, id FROM messages WHERE conv_id = :conv%1 LIMIT %2;")
                                   .arg(bound).arg(kDeleteChunkRows);
     for (;;) {
-        QVector<std::pair<qint64, QString>> batch;
+        QVector<qint64> rowids;
+        QStringList ids;
         {
             Db::Query read(db);
             if (!read.prepare(selectSql)) return false;
             read.bindValue(QStringLiteral(":conv"), convId);
-            if (bounded) read.bindValue(QStringLiteral(":last"), lastMsgId);
+            if (bounded) {
+                read.bindValue(QStringLiteral(":last"), lastMsgId);
+                read.bindValue(QStringLiteral(":last_ts"), lastTs);
+            }
             if (!read.exec()) return false;
-            while (read.next()) batch.append({read.int64At(0), read.textAt(1)});
+            while (read.next()) {
+                rowids.append(read.int64At(0));
+                ids.append(read.textAt(1));
+            }
         }
-        if (batch.isEmpty()) return true;
+        if (rowids.isEmpty()) return true;
         Db::Query savepoint(db);
         if (!savepoint.exec(QStringLiteral("SAVEPOINT offline_delete_chunk;"))) return false;
-        bool ok = true;
-        {
-            Db::Query reactions(db);
-            Db::Query unread(db);
+        bool ok = execInChunks(db, QStringLiteral("DELETE FROM reaction_events WHERE msg_id IN ("),
+                               QStringLiteral(");"), ids)
+                  && execInChunks(db, QStringLiteral("DELETE FROM unread_reactions WHERE conv_id = ? AND msg_id IN ("),
+                                  QStringLiteral(");"), ids, convId);
+        if (ok) {
+            QStringList marks;
+            marks.reserve(rowids.size());
+            for (qsizetype i = 0; i < rowids.size(); ++i) marks.append(QStringLiteral("?"));
             Db::Query remove(db);
-            ok = reactions.prepare(QStringLiteral("DELETE FROM reaction_events WHERE msg_id = :id;"))
-                 && unread.prepare(QStringLiteral("DELETE FROM unread_reactions WHERE conv_id = :conv AND msg_id = :id;"))
-                 && remove.prepare(QStringLiteral("DELETE FROM messages WHERE rowid = :rowid;"));
-            for (const auto& [rowid, id] : batch) {
-                if (!ok) break;
-                reactions.bindValue(QStringLiteral(":id"), id);
-                ok = reactions.exec();
-                if (!ok) break;
-                unread.bindValue(QStringLiteral(":conv"), convId);
-                unread.bindValue(QStringLiteral(":id"), id);
-                ok = unread.exec();
-                if (!ok) break;
-                remove.bindValue(QStringLiteral(":rowid"), rowid);
+            ok = remove.prepare(QStringLiteral("DELETE FROM messages WHERE rowid IN (%1);")
+                                    .arg(marks.join(QLatin1Char(','))));
+            if (ok) {
+                for (qsizetype i = 0; i < rowids.size(); ++i) remove.bindInt64(static_cast<int>(i + 1), rowids.at(i));
                 ok = remove.exec();
             }
         }
@@ -129,6 +137,17 @@ bool ZaloOfflineStore::deleteMessagesUpToAt(const QString& dbPath, const QString
     bool ok = deleteMessagesChunked(conn.db(), convId, lastMsgId);
     if (wholeConversation) ok = deleteConversationRows(conn.db(), convId) && ok;
     return ok;
+}
+
+bool ZaloOfflineStore::dropEmptyConversation(const QString& convId) {
+    if (!m_db.isOpen() || convId.isEmpty()) return false;
+    BatchScope batch(this);
+    Db::Query left(m_db);
+    if (!left.prepare(QStringLiteral("SELECT 1 FROM messages WHERE conv_id = ?1 AND id NOT GLOB 'sys-*' LIMIT 1;"))) return false;
+    bindNullableText(left, 1, convId);
+    if (!left.exec() || left.next()) return false;
+    left.finish();
+    return deleteConversationRows(m_db, convId);
 }
 
 QVector<QPair<QString, QString>> ZaloOfflineStore::purgeExpired(qint64 now) {
@@ -230,7 +249,8 @@ void ZaloOfflineStore::upsertTombstone(const QString& convId, const QString& msg
     q.bindValue(QStringLiteral(":t"), text.isNull() ? QStringLiteral("") : text);
     q.bindValue(QStringLiteral(":ts"), ts > 0 ? ts : QDateTime::currentMSecsSinceEpoch());
     q.exec();
-    pruneTombstones(m_db);
+    static constexpr int kPruneEveryInserts = 64;
+    if (++m_tombstoneInserts % kPruneEveryInserts == 0) pruneTombstones(m_db);
 }
 
 bool ZaloOfflineStore::recordRecall(const QString& convId, const QString& msgId, const QString& kind,

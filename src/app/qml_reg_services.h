@@ -11,10 +11,24 @@
 #include "network/people_finder.h"
 #include "network/quick_messages.h"
 #include "platform/app_lock.h"
+#include "platform/lazy_popup.h"
 #include "platform/shortcut_map.h"
 #include "platform/storage_manager.h"
+#include "platform/window_state_keeper.h"
 
 namespace Zalos::QmlSingletons {
+
+struct LazyPopupForeign {
+    Q_GADGET
+    QML_FOREIGN(Zalos::Core::Platform::LazyPopup)
+    QML_NAMED_ELEMENT(LazyPopup)
+};
+
+struct WindowStateKeeperForeign {
+    Q_GADGET
+    QML_FOREIGN(Zalos::Core::Platform::WindowStateKeeper)
+    QML_NAMED_ELEMENT(WindowStateKeeper)
+};
 
 struct HiddenChatsForeign {
     Q_GADGET

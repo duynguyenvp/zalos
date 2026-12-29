@@ -1,15 +1,14 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZDialog {
     id: root
     objectName: "labelMembersDialog"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     anchors.centerIn: parent
-    width: Math.min(Theme.dp(420), T.Overlay.overlay.width - Theme.dp(32))
+    width: Math.min(Theme.dp(420), ZOverlay.overlay.width - Theme.dp(32))
     title: I18n.t("Hội thoại trong thẻ “%1”", "Chats in “%1”").arg(root.labelName)
     contentSpacing: Theme.dp(10)
     onClosed: ZaloClient.ui.closeLabelMembers()

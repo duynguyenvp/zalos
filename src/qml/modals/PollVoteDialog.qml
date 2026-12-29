@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -59,7 +58,7 @@ Item {
         ZaloClient.polls.submitDraft(root.pollId, draft);
     }
     function requestClose(): void {
-        if (root.hasChange && root.canVote) discardConfirm.open();
+        if (root.hasChange && root.canVote) root.openDiscardConfirm();
         else ZaloClient.polls.closeDialog();
     }
     readonly property string statusBadge: root.lockReason === "closed" ? I18n.t("Đã đóng", "Closed")
@@ -228,130 +227,50 @@ Item {
 
                     Repeater {
                         model: root.poll.options
-                        delegate: Rectangle {
+                        delegate: ZPollOptionRow {
                             id: optRow
                             required property PollOptionView modelData
-                            readonly property int optionId: optRow.modelData.optionId
-                            readonly property bool voted: optRow.modelData.voted
-                            readonly property real weight: optRow.modelData.weight
-                            readonly property bool chosen: draft.revision >= 0 && draft.isSelected(optRow.optionId)
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Theme.dp(42)
-                            radius: Theme.dp(8)
-                            color: ThemeManager.inputFillColor
-                            border.color: optRow.chosen ? Theme.zaloBlue : ThemeManager.inputFillColor
-                            border.width: 1
-                            clip: true
-
-                            Rectangle {
-                                visible: !root.hideResults
-                                width: optRow.width * optRow.weight
-                                height: optRow.height
-                                radius: Theme.dp(8)
-                                color: Theme.zaloBlueLight
-                            }
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                spacing: 8
-
-                                ZCheckBox {
-                                    visible: root.canVote && root.multi
-                                    checked: optRow.chosen
-                                    onToggled: draft.toggle(optRow.optionId)
-                                }
-                                ZRadio {
-                                    visible: root.canVote && !root.multi
-                                    checked: optRow.chosen
-                                    onClicked: draft.toggle(optRow.optionId)
-                                }
-                                ZText {
-                                    Layout.fillWidth: true
-                                    text: optRow.modelData.content
-                                    elide: Text.ElideRight
-                                }
-                                ZIcon {
-                                    visible: !root.canVote && optRow.voted
-                                    name: "check"
-                                    size: 14
-                                    color: Theme.zaloBlue
-                                }
-                                Row {
-                                    visible: !root.hideResults && !root.anonymous
-                                    spacing: -6
-                                    Repeater {
-                                        model: optRow.modelData.preview
-                                        delegate: ZAvatar {
-                                            required property PollVoterView modelData
-                                            size: 20
-                                            avatarUrl: modelData.avatar
-                                            name: modelData.name
-                                        }
-                                    }
-                                }
-                                ZText {
-                                    visible: !root.hideResults
-                                    text: optRow.modelData.votes + " · " + optRow.modelData.percent + "%"
-                                    font.pixelSize: Theme.fontSmall
-                                    color: ThemeManager.secondaryTextColor
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                z: -1
-                                enabled: root.canVote
-                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: draft.toggle(optRow.optionId)
-                            }
+                            objectName: "pollDialogOption"
+                            enabled: root.canVote
+                            text: optRow.modelData.content
+                            mark: !root.canVote ? PollOptionItem.Tick : (root.multi ? PollOptionItem.CheckBox : PollOptionItem.Radio)
+                            checked: root.canVote ? draft.revision >= 0 && draft.isSelected(optRow.modelData.optionId) : optRow.modelData.voted
+                            showResult: !root.hideResults
+                            anonymous: root.anonymous
+                            weight: optRow.modelData.weight
+                            votes: optRow.modelData.votes
+                            percent: optRow.modelData.percent
+                            faces: optRow.modelData.preview
+                            onClicked: draft.toggle(optRow.modelData.optionId)
                         }
                     }
 
                     Repeater {
                         model: draft.addedTexts
-                        delegate: Rectangle {
+                        delegate: ZPollOptionRow {
                             id: addedRow
                             required property string modelData
                             required property int index
-                            readonly property bool voted: draft.revision >= 0 && draft.isAddedVoted(addedRow.index)
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Theme.dp(42)
-                            radius: Theme.dp(8)
-                            color: ThemeManager.inputFillColor
-                            border.color: addedRow.voted ? Theme.zaloBlue : ThemeManager.borderColor
-                            border.width: 1
+                            objectName: "pollDialogAdded"
+                            added: true
+                            text: addedRow.modelData + I18n.t("  (mới)", "  (new)")
+                            mark: root.multi ? PollOptionItem.CheckBox : PollOptionItem.Radio
+                            checked: draft.revision >= 0 && draft.isAddedVoted(addedRow.index)
+                            trailingWidth: Theme.dp(40)
+                            onClicked: draft.toggleAdded(addedRow.index)
 
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: Theme.dp(10)
+                            ZIconButton {
+                                objectName: "pollDialogRemove"
+                                anchors.right: addedRow.right
                                 anchors.rightMargin: Theme.dp(6)
-                                spacing: Theme.dp(8)
-                                ZCheckBox {
-                                    visible: root.multi
-                                    checked: addedRow.voted
-                                    onToggled: draft.toggleAdded(addedRow.index)
-                                }
-                                ZRadio {
-                                    visible: !root.multi
-                                    checked: addedRow.voted
-                                    onClicked: draft.toggleAdded(addedRow.index)
-                                }
-                                ZText {
-                                    Layout.fillWidth: true
-                                    text: addedRow.modelData + I18n.t("  (mới)", "  (new)")
-                                    elide: Text.ElideRight
-                                }
-                                ZIconButton {
-                                    Layout.preferredWidth: Theme.dp(26)
-                                    Layout.preferredHeight: Theme.dp(26)
-                                    iconName: "close"
-                                    iconSize: 14
-                                    iconColor: ThemeManager.secondaryTextColor
-                                    tooltip: I18n.t("Bỏ phương án này", "Remove this option")
-                                    onClicked: draft.removeAdded(addedRow.index)
-                                }
+                                anchors.verticalCenter: addedRow.verticalCenter
+                                width: Theme.dp(26)
+                                height: Theme.dp(26)
+                                iconName: "close"
+                                iconSize: 14
+                                iconColor: ThemeManager.secondaryTextColor
+                                tooltip: I18n.t("Bỏ phương án này", "Remove this option")
+                                onClicked: draft.removeAdded(addedRow.index)
                             }
                         }
                     }
@@ -404,9 +323,10 @@ Item {
                     visible: root.canViewVoters
                     anchors.fill: parent
                     clip: true
+                    reuseItems: true
                     cacheBuffer: 160
                     boundsBehavior: Flickable.StopAtBounds
-                    T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+                    ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
                     model: draft.voters
                     delegate: Loader {
                         id: voterEntry
@@ -521,7 +441,7 @@ Item {
                 variant: "secondary"
                 iconName: "lock"
                 text: I18n.t("Khóa bình chọn", "Close poll")
-                onClicked: lockConfirm.open()
+                onClicked: root.openLockConfirm()
             }
             ZButton {
                 id: pollSubmitButton
@@ -536,23 +456,34 @@ Item {
         }
     }
 
-    ZConfirmDialog {
-        id: lockConfirm
-        title: I18n.t("Khóa bình chọn?", "Close this poll?")
-        message: I18n.t("Sau khi khóa, mọi người sẽ không thể bình chọn nữa.", "Once closed, nobody can vote anymore.")
-        okText: I18n.t("Khóa bình chọn", "Close poll")
-        danger: true
-        onAccepted: ZaloClient.polls.lock(root.pollId)
+    function openLockConfirm(): void {
+        lockConfirmLazy.open();
     }
-
-    ZConfirmDialog {
-        id: discardConfirm
-        title: I18n.t("Thoát bình chọn?", "Leave the poll?")
-        message: I18n.t("Bạn chưa lưu bình chọn của mình. Thoát bình chọn?", "Your vote isn't saved yet. Leave anyway?")
-        okText: I18n.t("Thoát", "Leave")
-        onAccepted: {
-            draft.markClean();
-            ZaloClient.polls.closeDialog();
+    function openDiscardConfirm(): void {
+        discardConfirmLazy.open();
+    }
+    LazyPopup {
+        id: lockConfirmLazy
+        destroyOnClose: true
+        ZConfirmDialog {
+            title: I18n.t("Khóa bình chọn?", "Close this poll?")
+            message: I18n.t("Sau khi khóa, mọi người sẽ không thể bình chọn nữa.", "Once closed, nobody can vote anymore.")
+            okText: I18n.t("Khóa bình chọn", "Close poll")
+            danger: true
+            onAccepted: ZaloClient.polls.lock(root.pollId)
+        }
+    }
+    LazyPopup {
+        id: discardConfirmLazy
+        destroyOnClose: true
+        ZConfirmDialog {
+            title: I18n.t("Thoát bình chọn?", "Leave the poll?")
+            message: I18n.t("Bạn chưa lưu bình chọn của mình. Thoát bình chọn?", "Your vote isn't saved yet. Leave anyway?")
+            okText: I18n.t("Thoát", "Leave")
+            onAccepted: {
+                draft.markClean();
+                ZaloClient.polls.closeDialog();
+            }
         }
     }
 }

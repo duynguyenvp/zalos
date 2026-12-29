@@ -130,6 +130,14 @@ void PopupPlacement::placeSubMenuAt(QObject* subMenu, QQuickItem* parentMenu, QQ
 
 void PopupPlacement::snapPopupBackground(QObject* popup) const {
     if (popup == nullptr) return;
+    thread_local bool s_snapping = false;
+    if (s_snapping) return;
+    struct Guard {
+        bool& flag;
+        ~Guard() { flag = false; }
+    };
+    s_snapping = true;
+    Guard guard{s_snapping};
     auto* content = popup->property("contentItem").value<QQuickItem*>();
     QQuickItem* frame = content != nullptr ? content->parentItem() : nullptr;
     if (frame == nullptr || frame->window() == nullptr || frame->width() <= 0 || frame->height() <= 0) return;

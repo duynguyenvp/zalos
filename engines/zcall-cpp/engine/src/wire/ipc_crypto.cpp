@@ -23,6 +23,16 @@ const unsigned char kZeroIv[16] = {0};
 
 bool isLowerHex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
 
+EVP_CIPHER_CTX* encryptCtx() {
+    thread_local CipherCtx ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    return ctx.get();
+}
+
+EVP_CIPHER_CTX* decryptCtx() {
+    thread_local CipherCtx ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    return ctx.get();
+}
+
 }
 
 std::optional<QByteArray> loadKey(const QString& keyFile, QString* error) {
@@ -40,15 +50,15 @@ std::optional<QByteArray> loadKey(const QString& keyFile, QString* error) {
 }
 
 QByteArray ipcEncrypt(const QByteArray& json, const QByteArray& key) {
-    CipherCtx ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    EVP_CIPHER_CTX* ctx = encryptCtx();
     QByteArray out(json.size() + 16, '\0');
     int n1 = 0;
     int n2 = 0;
-    if (!ctx || EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr,
+    if (!ctx || EVP_EncryptInit_ex(ctx, EVP_aes_128_cbc(), nullptr,
                                    reinterpret_cast<const unsigned char*>(key.constData()), kZeroIv) != 1 ||
-        EVP_EncryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &n1,
+        EVP_EncryptUpdate(ctx, reinterpret_cast<unsigned char*>(out.data()), &n1,
                           reinterpret_cast<const unsigned char*>(json.constData()), int(json.size())) != 1 ||
-        EVP_EncryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data()) + n1, &n2) != 1) {
+        EVP_EncryptFinal_ex(ctx, reinterpret_cast<unsigned char*>(out.data()) + n1, &n2) != 1) {
         return {};
     }
     out.resize(n1 + n2);
@@ -61,15 +71,15 @@ std::optional<QByteArray> ipcDecrypt(const QByteArray& hex, const QByteArray& ke
            std::isxdigit(static_cast<unsigned char>(hex[valid + 1])))
         valid += 2;
     const QByteArray bin = QByteArray::fromHex(hex.left(valid));
-    CipherCtx ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    EVP_CIPHER_CTX* ctx = decryptCtx();
     QByteArray out(bin.size() + 16, '\0');
     int n1 = 0;
     int n2 = 0;
-    if (!ctx || EVP_DecryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr,
+    if (!ctx || EVP_DecryptInit_ex(ctx, EVP_aes_128_cbc(), nullptr,
                                    reinterpret_cast<const unsigned char*>(key.constData()), kZeroIv) != 1 ||
-        EVP_DecryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(out.data()), &n1,
+        EVP_DecryptUpdate(ctx, reinterpret_cast<unsigned char*>(out.data()), &n1,
                           reinterpret_cast<const unsigned char*>(bin.constData()), int(bin.size())) != 1 ||
-        EVP_DecryptFinal_ex(ctx.get(), reinterpret_cast<unsigned char*>(out.data()) + n1, &n2) != 1) {
+        EVP_DecryptFinal_ex(ctx, reinterpret_cast<unsigned char*>(out.data()) + n1, &n2) != 1) {
         return std::nullopt;
     }
     out.resize(n1 + n2);

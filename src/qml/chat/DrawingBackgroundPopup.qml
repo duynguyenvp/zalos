@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZPopup {
@@ -69,8 +68,9 @@ ZPopup {
     padding: Theme.dp(12)
     modal: true
     focus: true
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-    anchors.centerIn: T.Overlay.overlay
+    closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
+    x: ZOverlay.overlay ? Math.round((ZOverlay.overlay.width - bgPopup.width) / 2) : 0
+    y: ZOverlay.overlay ? Math.round((ZOverlay.overlay.height - bgPopup.height) / 2) : 0
 
     background: ZSurface {
         border.color: ThemeManager.popupBorderColor

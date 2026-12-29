@@ -1,12 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ColumnLayout {
     id: chatTab
-    spacing: 14
+    spacing: Theme.dp(8)
 
     readonly property bool hasBackgroundImage: ZaloClient.settings.chatBackgroundImage !== ""
     readonly property string backgroundMode: ZaloClient.settings.chatBackgroundMode
@@ -28,6 +27,7 @@ ColumnLayout {
 
     SettingsGroupCard {
         objectName: "chatLookGroup"
+        Layout.topMargin: Theme.dp(4)
 
         SettingsRow {
             id: backgroundRow
@@ -40,12 +40,12 @@ ColumnLayout {
 
             readonly property real optionWidth: Math.min(Theme.dp(110), (backgroundRow.width - Theme.dp(44)) / 3)
 
-            Row {
-                spacing: Theme.dp(8)
+            SettingsSegmentedBar {
+                objectName: "backgroundOptions"
 
                 SettingsSegmentedOption {
                     objectName: "backgroundNoneOption"
-                    width: backgroundRow.optionWidth
+                    Layout.preferredWidth: backgroundRow.optionWidth
                     label: I18n.t("Mặc định", "Default")
                     selected: chatTab.backgroundMode === "none"
                     onChosen: ZaloClient.settings.chatBackgroundMode = "none"
@@ -53,7 +53,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "backgroundAvatarOption"
-                    width: backgroundRow.optionWidth
+                    Layout.preferredWidth: backgroundRow.optionWidth
                     label: I18n.t("Ảnh đại diện", "Avatar")
                     selected: chatTab.backgroundMode === "avatar"
                     onChosen: ZaloClient.settings.chatBackgroundMode = "avatar"
@@ -61,7 +61,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "backgroundCustomOption"
-                    width: backgroundRow.optionWidth
+                    Layout.preferredWidth: backgroundRow.optionWidth
                     label: chatTab.hasBackgroundImage ? I18n.t("Ảnh của bạn", "Your image") : I18n.t("Chọn ảnh…", "Choose…")
                     selected: chatTab.backgroundMode === "custom"
                     onChosen: {
@@ -125,12 +125,12 @@ ColumnLayout {
 
             readonly property real optionWidth: Math.min(Theme.dp(110), (messageLayoutRow.width - Theme.dp(36)) / 2)
 
-            Row {
-                spacing: Theme.dp(8)
+            SettingsSegmentedBar {
+                objectName: "messageLayoutOptions"
 
                 SettingsSegmentedOption {
                     objectName: "ownSideRightOption"
-                    width: messageLayoutRow.optionWidth
+                    Layout.preferredWidth: messageLayoutRow.optionWidth
                     label: I18n.t("Hai bên", "Two sides")
                     selected: ZaloClient.settings.ownMessageSide === "right"
                     onChosen: ZaloClient.settings.ownMessageSide = "right"
@@ -138,7 +138,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "ownSideLeftOption"
-                    width: messageLayoutRow.optionWidth
+                    Layout.preferredWidth: messageLayoutRow.optionWidth
                     label: I18n.t("Một bên", "One side")
                     selected: ZaloClient.settings.ownMessageSide === "left"
                     onChosen: ZaloClient.settings.ownMessageSide = "left"
@@ -154,12 +154,12 @@ ColumnLayout {
 
             readonly property real optionWidth: Math.min(Theme.dp(110), (composerToolsRow.width - Theme.dp(36)) / 2)
 
-            Row {
-                spacing: Theme.dp(8)
+            SettingsSegmentedBar {
+                objectName: "composerToolsOptions"
 
                 SettingsSegmentedOption {
                     objectName: "composerToolsButtonOption"
-                    width: composerToolsRow.optionWidth
+                    Layout.preferredWidth: composerToolsRow.optionWidth
                     label: I18n.t("Nút bên trái", "Left button")
                     selected: !ZaloClient.settings.composerToolsOnTop
                     onChosen: ZaloClient.settings.composerToolsOnTop = false
@@ -167,7 +167,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "composerToolsTopOption"
-                    width: composerToolsRow.optionWidth
+                    Layout.preferredWidth: composerToolsRow.optionWidth
                     label: I18n.t("Hàng bên trên", "Top row")
                     selected: ZaloClient.settings.composerToolsOnTop
                     onChosen: ZaloClient.settings.composerToolsOnTop = true
@@ -261,49 +261,53 @@ ColumnLayout {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: moreReactionPopup.open()
+                        onClicked: moreReactionPopupLazy.open()
                     }
 
-                    ZPopup {
-                        id: moreReactionPopup
-                        parent: moreReactionTile
-                        x: moreReactionTile.width - moreReactionPopup.width
-                        y: moreReactionTile.height + Theme.dp(6)
-                        margins: Theme.dp(8)
-                        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+                    LazyPopup {
+                        id: moreReactionPopupLazy
+                        destroyOnClose: true
+                        ZPopup {
+                            id: moreReactionPopup
+                            parent: moreReactionTile
+                            x: moreReactionTile.width - moreReactionPopup.width
+                            y: moreReactionTile.height + Theme.dp(6)
+                            margins: Theme.dp(8)
+                            closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
 
-                        Flow {
-                            objectName: "allReactionsFlow"
-                            width: Math.min(9 * Theme.dp(34) + 8 * Theme.dp(4), chatTab.width - Theme.dp(48))
-                            spacing: Theme.dp(4)
+                            Flow {
+                                objectName: "allReactionsFlow"
+                                width: Math.min(9 * Theme.dp(34) + 8 * Theme.dp(4), chatTab.width - Theme.dp(48))
+                                spacing: Theme.dp(4)
 
-                            Repeater {
-                                model: VariantRowModel { rows: ZaloClient.reactionBoard.options() }
-                                delegate: Rectangle {
-                                    id: allReactionOption
-                                    objectName: "allReactionOption"
-                                    required property string key
-                                    required property string emoji
-                                    width: Theme.dp(34)
-                                    height: Theme.dp(34)
-                                    radius: width / 2
-                                    color: allReactionMouse.containsMouse ? ThemeManager.inputFillHoverColor : ThemeManager.cardBackgroundColor
+                                Repeater {
+                                    model: VariantRowModel { rows: ZaloClient.reactionBoard.options() }
+                                    delegate: Rectangle {
+                                        id: allReactionOption
+                                        objectName: "allReactionOption"
+                                        required property string key
+                                        required property string emoji
+                                        width: Theme.dp(34)
+                                        height: Theme.dp(34)
+                                        radius: width / 2
+                                        color: allReactionMouse.containsMouse ? ThemeManager.inputFillHoverColor : ThemeManager.cardBackgroundColor
 
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: allReactionOption.emoji
-                                        textFormat: Text.PlainText
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontTitleLarge
-                                        renderType: Text.NativeRendering
-                                    }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: allReactionOption.emoji
+                                            textFormat: Text.PlainText
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontTitleLarge
+                                            renderType: Text.NativeRendering
+                                        }
 
-                                    MouseArea {
-                                        id: allReactionMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: { ZaloClient.settings.defaultReaction = allReactionOption.key; moreReactionPopup.close(); }
+                                        MouseArea {
+                                            id: allReactionMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: { ZaloClient.settings.defaultReaction = allReactionOption.key; moreReactionPopup.close(); }
+                                        }
                                     }
                                 }
                             }
@@ -316,6 +320,7 @@ ColumnLayout {
 
     SettingsGroupCard {
         objectName: "chatOptionsGroup"
+        Layout.topMargin: Theme.dp(4)
 
         SettingsRow {
             grouped: true
@@ -328,12 +333,12 @@ ColumnLayout {
 
             readonly property real optionWidth: Math.min(Theme.dp(110), (sendKeyRow.width - Theme.dp(36)) / 2)
 
-            Row {
-                spacing: Theme.dp(8)
+            SettingsSegmentedBar {
+                objectName: "sendKeyOptions"
 
                 SettingsSegmentedOption {
                     objectName: "sendKeyEnterOption"
-                    width: sendKeyRow.optionWidth
+                    Layout.preferredWidth: sendKeyRow.optionWidth
                     label: "Enter"
                     selected: ZaloClient.settings.sendKey === "enter"
                     onChosen: ZaloClient.settings.sendKey = "enter"
@@ -341,7 +346,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "sendKeyCtrlEnterOption"
-                    width: sendKeyRow.optionWidth
+                    Layout.preferredWidth: sendKeyRow.optionWidth
                     label: "Ctrl+Enter"
                     selected: ZaloClient.settings.sendKey === "ctrlEnter"
                     onChosen: ZaloClient.settings.sendKey = "ctrlEnter"

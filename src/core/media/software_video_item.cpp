@@ -1,6 +1,5 @@
 #include "software_video_item.h"
 
-#include "platform/multimedia_support.h"
 #include "video_frame_image.h"
 
 #include <QCoreApplication>
@@ -9,7 +8,6 @@
 #include <QSGImageNode>
 #include <QSGTexture>
 #include <QThreadPool>
-#include <QVideoFrame>
 
 namespace Zalos::Core::Media {
 
@@ -32,10 +30,8 @@ QThreadPool& convertPool() {
 
 SoftwareVideoItem::SoftwareVideoItem(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents, true);
-    if (Platform::MultimediaSupport::available()) {
-        m_sink = new QVideoSink(this);
-        connect(m_sink, &QVideoSink::videoFrameChanged, this, &SoftwareVideoItem::onVideoFrameChanged);
-    }
+    m_sink = new ZVideoSink(this);
+    connect(m_sink, &ZVideoSink::videoFrameChanged, this, &SoftwareVideoItem::onVideoFrameChanged);
     m_visibleConnection = connect(this, &QQuickItem::visibleChanged, this, &SoftwareVideoItem::convertPendingFrame);
     watchWindow(window());
 }
@@ -60,13 +56,9 @@ void SoftwareVideoItem::setFillMode(int mode) {
     update();
 }
 
-bool SoftwareVideoItem::hasFrame() const {
-    return m_hasFrame;
-}
+bool SoftwareVideoItem::hasFrame() const { return m_hasFrame; }
 
-QSize SoftwareVideoItem::frameSize() const {
-    return m_frameSize;
-}
+QSize SoftwareVideoItem::frameSize() const { return m_frameSize; }
 
 void SoftwareVideoItem::watchWindow(QQuickWindow* next) {
     if (m_window.data() == next) return;
@@ -97,14 +89,15 @@ bool SoftwareVideoItem::canBeSeen() const {
            && shownIn->visibility() != QWindow::Minimized;
 }
 
-void SoftwareVideoItem::onVideoFrameChanged(const QVideoFrame& frame) {
+void SoftwareVideoItem::onVideoFrameChanged(const ZVideoFrame& frame) {
     if (!frame.isValid()) {
         ++m_generation;
         {
             QMutexLocker lock(&m_mutex);
             m_image = QImage();
+            m_spareImage = QImage();
             m_dirty = true;
-            m_pendingFrame = QVideoFrame();
+            m_pendingFrame = ZVideoFrame();
             m_hasPendingFrame = false;
         }
         m_hasFrame = false;
@@ -125,7 +118,7 @@ void SoftwareVideoItem::onVideoFrameChanged(const QVideoFrame& frame) {
 
 void SoftwareVideoItem::convertPendingFrame() {
     if (m_converting || !canBeSeen()) return;
-    QVideoFrame frame;
+    ZVideoFrame frame;
     {
         QMutexLocker lock(&m_mutex);
         if (!m_hasPendingFrame) return;
@@ -138,9 +131,17 @@ void SoftwareVideoItem::convertPendingFrame() {
         return;
     }
     m_converting = true;
-    convertPool().start([self = QPointer<SoftwareVideoItem>(this), frame, generation = m_generation]() {
-        const QImage image = convertVideoFrame(frame);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, image, generation]() {
+    QImage backing;
+    {
+        QMutexLocker lock(&m_mutex);
+        backing = std::move(m_spareImage);
+        m_spareImage = QImage();
+    }
+    convertPool().start([self = QPointer<SoftwareVideoItem>(this), frame, generation = m_generation,
+                         backing = std::move(backing)]() mutable {
+        QImage image = convertVideoFrame(frame, backing);
+        backing = QImage();
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, image = std::move(image), generation]() {
             if (!self) return;
             self->m_converting = false;
             if (generation == self->m_generation) self->showImage(image);
@@ -153,6 +154,7 @@ void SoftwareVideoItem::showImage(const QImage& img) {
     if (img.isNull()) return;
     {
         QMutexLocker lock(&m_mutex);
+        m_spareImage = std::move(m_image);
         m_image = img;
         m_dirty = true;
     }

@@ -15,7 +15,7 @@ namespace Zalos::Core::Models {
 
 namespace {
 
-constexpr double kEpochFloorMs = 946684800000.0;
+constexpr double kSharedEpochFloorMs = 946684800000.0;
 
 struct DiffEntry {
     QString id;
@@ -36,69 +36,90 @@ QString extractExtFromCandidate(const QString& candidate) {
     return ext.toLower();
 }
 
+void setCategoryOnItem(ConversationSharedItem& item, const QString& normCat) {
+    const SharedCategory cat = ConversationSharedModel::categoryFromString(normCat);
+    item.category = cat;
+    if (cat == SharedCategory::None && !normCat.isEmpty()) {
+        item.ensureExtra().customCategory = normCat;
+    } else if (item.extra) {
+        item.extra->customCategory.clear();
+    }
+}
+
+void setMessageTypeOnItem(ConversationSharedItem& item, const QString& normType) {
+    const SharedMessageType type = ConversationSharedModel::messageTypeFromString(normType);
+    item.messageType = type;
+    if (type == SharedMessageType::None && !normType.isEmpty()) {
+        item.ensureExtra().customMessageType = normType;
+    } else if (item.extra) {
+        item.extra->customMessageType.clear();
+    }
+}
+
 void finalizeItem(ConversationSharedItem& item, const QString& preFoldedName = QString()) {
-    item.category = ConversationSharedModel::normalizeCategory(item.category);
-    if (item.id.isEmpty()) item.id = item.msgId;
-    if (item.msgId.isEmpty()) item.msgId = item.id;
-    if (item.title.isEmpty()) item.title = item.name;
-    if (item.name.isEmpty()) item.name = item.title;
-    if (item.title.isEmpty() && item.category == QLatin1String("links")) item.title = item.url;
-    if (item.role.isEmpty() && item.category == QLatin1String("members")) {
-        item.role = QStringLiteral("member");
+    const QString normCat = ConversationSharedModel::normalizeCategory(item.categoryName());
+    setCategoryOnItem(item, normCat);
+
+    if (item.title.isEmpty() && item.category == SharedCategory::Links) item.title = item.url;
+    if (item.category == SharedCategory::Members && item.roleText().isEmpty()) {
+        item.ensureExtra().role = QStringLiteral("member");
     }
 
-    QString msgType = item.messageType.trimmed().toLower();
+    QString msgType = item.messageTypeName().trimmed().toLower();
     if (msgType == QLatin1String("photo")) msgType = QStringLiteral("image");
-    item.isVideo = item.isVideo || msgType == QLatin1String("video");
+    item.setVideo(item.isVideo() || msgType == QLatin1String("video"));
     if (msgType.isEmpty() || msgType == QLatin1String("media")) {
-        if (item.category == QLatin1String("media")) {
-            msgType = item.isVideo ? QStringLiteral("video") : QStringLiteral("image");
-        } else if (item.category == QLatin1String("files")) {
+        switch (item.category) {
+        case SharedCategory::Media:
+            msgType = item.isVideo() ? QStringLiteral("video") : QStringLiteral("image");
+            break;
+        case SharedCategory::Files:
             msgType = QStringLiteral("file");
-        } else if (item.category == QLatin1String("links")) {
+            break;
+        case SharedCategory::Links:
             msgType = QStringLiteral("link");
-        } else if (item.category == QLatin1String("reminders")) {
+            break;
+        case SharedCategory::Reminders:
             msgType = QStringLiteral("reminder");
-        } else if (item.category == QLatin1String("members")) {
+            break;
+        case SharedCategory::Members:
             msgType = QStringLiteral("member");
+            break;
+        case SharedCategory::None:
+            break;
         }
     }
-    item.messageType = msgType;
+    setMessageTypeOnItem(item, msgType);
 
-    if (item.fileSizeText.isEmpty() && item.fileSize > 0.0) {
-        item.fileSizeText = ConversationSharedModel::formatFileSizeText(item.fileSize);
+    if (item.extra) {
+        const QString trimmedExt = item.extra.constData()->ext.trimmed().toLower();
+        if (trimmedExt != item.extra.constData()->ext) item.ensureExtra().ext = trimmedExt;
     }
-
-    item.ext = item.ext.trimmed().toLower();
-    if (item.ext.isEmpty()
-        && (item.category == QLatin1String("files") || item.category == QLatin1String("media")
-            || item.messageType == QLatin1String("file") || item.messageType == QLatin1String("image")
-            || item.messageType == QLatin1String("video"))) {
-        item.ext = ConversationSharedModel::extractExtension(item.title, item.url);
-    }
-
-    if (!item.explicitTimeText.isEmpty()) {
-        item.timeText = item.explicitTimeText;
-    } else if (item.timeText.isEmpty() && item.category != QLatin1String("reminders")) {
-        item.timeText = ConversationSharedModel::formatTimestampText(item.timestamp);
+    if (item.extText().isEmpty()
+        && (item.category == SharedCategory::Files || item.category == SharedCategory::Media
+            || item.messageType == SharedMessageType::File || item.messageType == SharedMessageType::Image
+            || item.messageType == SharedMessageType::Video)) {
+        const QString extracted = ConversationSharedModel::extractExtension(item.title, item.url);
+        if (!extracted.isEmpty()) item.ensureExtra().ext = extracted;
     }
 
     if (item.foldedSearch.isEmpty()) {
         QStringList parts;
-        if (item.category == QLatin1String("reminders")) {
+        if (item.category == SharedCategory::Reminders) {
             if (!item.title.isEmpty()) parts.append(foldForSearch(item.title));
-        } else if (item.category == QLatin1String("members")) {
+        } else if (item.category == SharedCategory::Members) {
             if (!preFoldedName.isEmpty()) parts.append(preFoldedName);
-            else if (!item.name.isEmpty()) parts.append(foldForSearch(item.name));
+            else if (!item.title.isEmpty()) parts.append(foldForSearch(item.title));
             if (!item.id.isEmpty()) parts.append(foldForSearch(item.id));
         } else {
             if (!item.title.isEmpty()) parts.append(foldForSearch(item.title));
             if (!item.url.isEmpty()) parts.append(foldForSearch(item.url));
-            if (item.category == QLatin1String("media") && !item.thumb.isEmpty() && item.thumb != item.url) {
+            if (item.category == SharedCategory::Media && !item.thumb.isEmpty() && item.thumb != item.url) {
                 parts.append(foldForSearch(item.thumb));
             }
             if (!item.sender.isEmpty()) parts.append(foldForSearch(item.sender));
-            if (!item.ext.isEmpty()) parts.append(foldForSearch(item.ext));
+            const QString ext = item.extText();
+            if (!ext.isEmpty()) parts.append(foldForSearch(ext));
         }
         item.foldedSearch = parts.join(QLatin1Char(' '));
     }
@@ -141,26 +162,34 @@ ConversationSharedItem buildFromMap(const QVariantMap& map, const QString& defau
         }
     }
 
-    item.category = cat;
+    setCategoryOnItem(item, cat);
     item.id = map.value(QStringLiteral("id")).toString();
-    item.msgId = map.value(QStringLiteral("msgId")).toString();
+    if (item.id.isEmpty()) item.id = map.value(QStringLiteral("msgId")).toString();
     item.url = map.value(QStringLiteral("url")).toString();
     if (item.url.isEmpty()) item.url = map.value(QStringLiteral("href")).toString();
     item.thumb = map.value(QStringLiteral("thumb")).toString();
     if (item.thumb.isEmpty()) item.thumb = map.value(QStringLiteral("previewThumb")).toString();
-    item.avatar = map.value(QStringLiteral("avatar")).toString();
-    item.name = map.value(QStringLiteral("name")).toString();
+    const QString avatar = map.value(QStringLiteral("avatar")).toString();
+    if (!avatar.isEmpty()) {
+        if (item.category == SharedCategory::Members) item.thumb = avatar;
+        else item.ensureExtra().avatar = avatar;
+    }
     item.title = map.value(QStringLiteral("title")).toString();
+    if (item.title.isEmpty()) item.title = map.value(QStringLiteral("name")).toString();
     item.sender = map.value(QStringLiteral("sender")).toString();
     if (item.sender.isEmpty()) item.sender = map.value(QStringLiteral("senderName")).toString();
-    item.role = map.value(QStringLiteral("role")).toString();
-    item.emoji = map.value(QStringLiteral("emoji")).toString();
-    item.creatorUid = map.value(QStringLiteral("creatorUid")).toString();
+    const QString role = map.value(QStringLiteral("role")).toString();
+    if (!role.isEmpty()) item.ensureExtra().role = role;
+    const QString emoji = map.value(QStringLiteral("emoji")).toString();
+    if (!emoji.isEmpty()) item.ensureExtra().emoji = emoji;
+    const QString creatorUid = map.value(QStringLiteral("creatorUid")).toString();
+    if (!creatorUid.isEmpty()) item.ensureExtra().creatorUid = creatorUid;
     item.repeat = map.value(QStringLiteral("repeat")).toInt();
-    item.isMe = map.value(QStringLiteral("isMe")).toBool();
-    item.isVideo = map.value(QStringLiteral("isVideo")).toBool();
-    item.messageType = map.value(QStringLiteral("messageType")).toString();
-    if (item.messageType.isEmpty()) item.messageType = map.value(QStringLiteral("itemType")).toString();
+    item.setMe(map.value(QStringLiteral("isMe")).toBool());
+    item.setVideo(map.value(QStringLiteral("isVideo")).toBool());
+    QString rawMsgType = map.value(QStringLiteral("messageType")).toString();
+    if (rawMsgType.isEmpty()) rawMsgType = map.value(QStringLiteral("itemType")).toString();
+    setMessageTypeOnItem(item, rawMsgType.trimmed().toLower());
 
     for (const QLatin1String key : {QLatin1String("timestamp"), QLatin1String("ts"), QLatin1String("startTime")}) {
         const QVariant val = map.value(key);
@@ -174,53 +203,72 @@ ConversationSharedItem buildFromMap(const QVariantMap& map, const QString& defau
     }
 
     item.fileSize = map.value(QStringLiteral("fileSize")).toDouble();
-    item.fileSizeText = map.value(QStringLiteral("fileSizeText")).toString();
-    item.ext = map.value(QStringLiteral("ext")).toString();
-    item.explicitTimeText = map.value(QStringLiteral("timeText")).toString();
-    if (item.explicitTimeText.isEmpty()) item.explicitTimeText = map.value(QStringLiteral("timeStr")).toString();
+    const QString fileSizeText = map.value(QStringLiteral("fileSizeText")).toString();
+    if (!fileSizeText.isEmpty()) item.ensureExtra().fileSizeText = fileSizeText;
+    const QString ext = map.value(QStringLiteral("ext")).toString();
+    if (!ext.isEmpty()) item.ensureExtra().ext = ext;
+    QString explicitTime = map.value(QStringLiteral("timeText")).toString();
+    if (explicitTime.isEmpty()) explicitTime = map.value(QStringLiteral("timeStr")).toString();
+    if (!explicitTime.isEmpty()) {
+        item.ensureExtra().timeText = explicitTime;
+        item.setExplicitTime(true);
+    }
 
     finalizeItem(item, map.value(QStringLiteral("foldedName")).toString());
     return item;
 }
 
+bool sameExtra(const ConversationSharedItem& a, const ConversationSharedItem& b) {
+    if (a.extra.constData() == b.extra.constData()) return true;
+    return a.avatarText() == b.avatarText()
+        && a.roleText() == b.roleText()
+        && a.emojiText() == b.emojiText()
+        && a.creatorUidText() == b.creatorUidText()
+        && a.extText() == b.extText()
+        && a.timeTextValue() == b.timeTextValue()
+        && a.fileSizeTextValue() == b.fileSizeTextValue()
+        && a.categoryName() == b.categoryName()
+        && a.messageTypeName() == b.messageTypeName();
+}
+
 bool sameItem(const ConversationSharedItem& a, const ConversationSharedItem& b) {
-    return a.id == b.id && a.msgId == b.msgId && a.category == b.category
-        && a.messageType == b.messageType && a.sender == b.sender && a.title == b.title
-        && a.name == b.name && a.url == b.url && a.thumb == b.thumb && a.avatar == b.avatar
-        && a.role == b.role && a.emoji == b.emoji && a.creatorUid == b.creatorUid
-        && a.ext == b.ext && a.timeText == b.timeText && a.explicitTimeText == b.explicitTimeText
-        && a.fileSizeText == b.fileSizeText && a.timestamp == b.timestamp
-        && a.fileSize == b.fileSize && a.repeat == b.repeat && a.isVideo == b.isVideo
-        && a.isMe == b.isMe && a.foldedSearch == b.foldedSearch;
+    return a.id == b.id && a.category == b.category && a.messageType == b.messageType
+        && a.sender == b.sender && a.title == b.title && a.url == b.url && a.thumb == b.thumb
+        && a.timestamp == b.timestamp && a.fileSize == b.fileSize && a.repeat == b.repeat
+        && a.flags == b.flags && a.foldedSearch == b.foldedSearch && sameExtra(a, b);
 }
 
 QVector<int> diffItemRoles(const ConversationSharedItem& a, const ConversationSharedItem& b) {
     QVector<int> roles;
-    if (a.id != b.id) roles << ConversationSharedModel::IdRole;
-    if (a.msgId != b.msgId) roles << ConversationSharedModel::MsgIdRole;
-    if (a.category != b.category) roles << ConversationSharedModel::CategoryRole;
-    if (a.messageType != b.messageType) roles << ConversationSharedModel::MessageTypeRole;
+    if (a.id != b.id) roles << ConversationSharedModel::IdRole << ConversationSharedModel::MsgIdRole;
+    if (a.category != b.category || a.categoryName() != b.categoryName()) roles << ConversationSharedModel::CategoryRole;
+    if (a.messageType != b.messageType || a.messageTypeName() != b.messageTypeName()) {
+        roles << ConversationSharedModel::MessageTypeRole;
+    }
     if (a.sender != b.sender) roles << ConversationSharedModel::SenderRole;
-    if (a.title != b.title) roles << ConversationSharedModel::TitleRole;
-    if (a.name != b.name) roles << ConversationSharedModel::NameRole;
+    if (a.title != b.title) roles << ConversationSharedModel::TitleRole << ConversationSharedModel::NameRole;
     if (a.url != b.url) roles << ConversationSharedModel::UrlRole;
-    if (a.thumb != b.thumb) roles << ConversationSharedModel::ThumbRole;
-    if (a.avatar != b.avatar) roles << ConversationSharedModel::AvatarRole;
-    if (a.role != b.role) roles << ConversationSharedModel::RoleRole;
-    if (a.emoji != b.emoji) roles << ConversationSharedModel::EmojiRole;
-    if (a.creatorUid != b.creatorUid) roles << ConversationSharedModel::CreatorUidRole;
-    if (a.ext != b.ext) roles << ConversationSharedModel::ExtRole;
-    if (a.timeText != b.timeText || a.explicitTimeText != b.explicitTimeText || a.timestamp != b.timestamp) {
+    if (a.thumbText() != b.thumbText()) roles << ConversationSharedModel::ThumbRole;
+    if (a.avatarText() != b.avatarText()) roles << ConversationSharedModel::AvatarRole;
+    if (a.roleText() != b.roleText()) roles << ConversationSharedModel::RoleRole;
+    if (a.emojiText() != b.emojiText()) roles << ConversationSharedModel::EmojiRole;
+    if (a.creatorUidText() != b.creatorUidText()) roles << ConversationSharedModel::CreatorUidRole;
+    if (a.extText() != b.extText()) roles << ConversationSharedModel::ExtRole;
+    if (a.timeTextValue() != b.timeTextValue() || a.hasExplicitTime() != b.hasExplicitTime()
+        || a.timestamp != b.timestamp) {
         roles << ConversationSharedModel::TimeTextRole;
     }
     if (a.fileSize != b.fileSize) roles << ConversationSharedModel::FileSizeRole;
-    if (a.fileSizeText != b.fileSizeText) roles << ConversationSharedModel::FileSizeTextRole;
+    if (a.fileSizeTextValue() != b.fileSizeTextValue() || a.fileSize != b.fileSize) {
+        roles << ConversationSharedModel::FileSizeTextRole;
+    }
     if (a.timestamp != b.timestamp) {
-        roles << ConversationSharedModel::TimestampRole << ConversationSharedModel::StartTimeRole << ConversationSharedModel::MonthTextRole;
+        roles << ConversationSharedModel::TimestampRole << ConversationSharedModel::StartTimeRole
+              << ConversationSharedModel::MonthTextRole;
     }
     if (a.repeat != b.repeat) roles << ConversationSharedModel::RepeatRole;
-    if (a.isVideo != b.isVideo) roles << ConversationSharedModel::IsVideoRole;
-    if (a.isMe != b.isMe) roles << ConversationSharedModel::IsMeRole;
+    if (a.isVideo() != b.isVideo()) roles << ConversationSharedModel::IsVideoRole;
+    if (a.isMe() != b.isMe()) roles << ConversationSharedModel::IsMeRole;
     return roles;
 }
 
@@ -230,9 +278,53 @@ QVector<int> diffEntryRoles(const DiffEntry& a, const DiffEntry& b) {
 
 QString compositeDiffKey(const ConversationSharedItem& item) {
     if (item.id.isEmpty()) return {};
-    return item.category + QChar(0x1F) + item.id;
+    return item.categoryName() + QChar(0x1F) + item.id;
 }
 
+}
+
+QString ConversationSharedItem::categoryName() const {
+    if (category == SharedCategory::None && extra) return extra.constData()->customCategory;
+    return ConversationSharedModel::categoryToString(category);
+}
+
+QString ConversationSharedItem::messageTypeName() const {
+    if (messageType == SharedMessageType::None && extra) return extra.constData()->customMessageType;
+    return ConversationSharedModel::messageTypeToString(messageType);
+}
+
+QString ConversationSharedItem::avatarText() const {
+    if (category == SharedCategory::Members) return thumb;
+    return extra ? extra.constData()->avatar : QString();
+}
+
+QString ConversationSharedItem::thumbText() const {
+    if (category == SharedCategory::Members) return {};
+    return thumb;
+}
+
+QString ConversationSharedItem::roleText() const {
+    return extra ? extra.constData()->role : QString();
+}
+
+QString ConversationSharedItem::emojiText() const {
+    return extra ? extra.constData()->emoji : QString();
+}
+
+QString ConversationSharedItem::creatorUidText() const {
+    return extra ? extra.constData()->creatorUid : QString();
+}
+
+QString ConversationSharedItem::extText() const {
+    return extra ? extra.constData()->ext : QString();
+}
+
+QString ConversationSharedItem::timeTextValue() const {
+    return extra ? extra.constData()->timeText : QString();
+}
+
+QString ConversationSharedItem::fileSizeTextValue() const {
+    return extra ? extra.constData()->fileSizeText : QString();
 }
 
 ConversationSharedModel::ConversationSharedModel(QObject* parent)
@@ -246,34 +338,57 @@ QVariant ConversationSharedModel::data(const QModelIndex& index, int role) const
     if (!index.isValid() || index.row() < 0 || index.row() >= m_items.size()) return {};
     const ConversationSharedItem& item = m_items.at(index.row());
     switch (role) {
-    case IdRole: return item.id;
-    case MsgIdRole: return item.msgId;
-    case CategoryRole: return item.category;
-    case MessageTypeRole: return item.messageType;
-    case SenderRole: return item.sender;
-    case TitleRole: return item.title;
-    case NameRole: return item.name;
-    case UrlRole: return item.url;
-    case ThumbRole: return item.thumb;
-    case AvatarRole: return item.avatar;
-    case RoleRole: return item.role;
-    case EmojiRole: return item.emoji;
-    case CreatorUidRole: return item.creatorUid;
-    case ExtRole: return item.ext;
-    case TimeTextRole:
-        if (!item.explicitTimeText.isEmpty()) return item.explicitTimeText;
-        if (item.category == QLatin1String("reminders")) return formatDueText(item.timestamp, m_english);
-        return item.timeText;
-    case FileSizeRole: return item.fileSize;
-    case FileSizeTextRole: return item.fileSizeText;
+    case IdRole:
+    case MsgIdRole:
+        return item.id;
+    case CategoryRole:
+        return item.categoryName();
+    case MessageTypeRole:
+        return item.messageTypeName();
+    case SenderRole:
+        return item.sender;
+    case TitleRole:
+    case NameRole:
+        return item.title;
+    case UrlRole:
+        return item.url;
+    case ThumbRole:
+        return item.thumbText();
+    case AvatarRole:
+        return item.avatarText();
+    case RoleRole:
+        return item.roleText();
+    case EmojiRole:
+        return item.emojiText();
+    case CreatorUidRole:
+        return item.creatorUidText();
+    case ExtRole:
+        return item.extText();
+    case TimeTextRole: {
+        if (item.hasExplicitTime()) return item.timeTextValue();
+        if (item.category == SharedCategory::Reminders) return formatDueText(item.timestamp, m_english);
+        const QString custom = item.timeTextValue();
+        return !custom.isEmpty() ? custom : formatTimestampText(item.timestamp);
+    }
+    case FileSizeRole:
+        return item.fileSize;
+    case FileSizeTextRole: {
+        const QString custom = item.fileSizeTextValue();
+        return !custom.isEmpty() ? custom : formatFileSizeText(item.fileSize);
+    }
     case TimestampRole:
     case StartTimeRole:
         return item.timestamp;
-    case RepeatRole: return item.repeat;
-    case IsVideoRole: return item.isVideo;
-    case IsMeRole: return item.isMe;
-    case MonthTextRole: return formatMonthText(item.timestamp, m_english);
-    default: return {};
+    case RepeatRole:
+        return item.repeat;
+    case IsVideoRole:
+        return item.isVideo();
+    case IsMeRole:
+        return item.isMe();
+    case MonthTextRole:
+        return formatMonthText(item.timestamp, m_english);
+    default:
+        return {};
     }
 }
 
@@ -329,7 +444,8 @@ void ConversationSharedModel::clear() {
     if (m_items.isEmpty()) return;
     beginResetModel();
     m_items.clear();
-    m_categoryCounts.clear();
+    m_categoryCounts.fill(0);
+    m_customCategoryCounts.clear();
     endResetModel();
     emit countChanged();
     emit categoryCountsChanged();
@@ -342,22 +458,29 @@ void ConversationSharedModel::clear() {
 int ConversationSharedModel::countForCategory(const QString& category) const {
     const QString normCat = normalizeCategory(category);
     if (normCat.isEmpty() || normCat == QLatin1String("all")) return int(m_items.size());
-    return m_categoryCounts.value(normCat, 0);
+    const SharedCategory cat = categoryFromString(normCat);
+    if (cat != SharedCategory::None) return m_categoryCounts[size_t(cat)];
+    return m_customCategoryCounts.value(normCat, 0);
 }
 
 void ConversationSharedModel::setCategoryTypedItems(const QString& category, QVector<ConversationSharedItem> items) {
     const QString normCat = normalizeCategory(category);
     if (normCat.isEmpty()) return;
+    const SharedCategory catEnum = categoryFromString(normCat);
     for (ConversationSharedItem& item : items) {
-        item.category = normCat;
+        setCategoryOnItem(item, normCat);
         finalizeItem(item);
     }
+
+    auto sameCategory = [&](const ConversationSharedItem& item) {
+        return catEnum != SharedCategory::None ? (item.category == catEnum) : (item.categoryName() == normCat);
+    };
 
     int start = -1;
     int oldCount = 0;
     bool contiguous = true;
     for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items.at(i).category == normCat) {
+        if (sameCategory(m_items.at(i))) {
             if (start < 0) start = i;
             else if (i != start + oldCount) {
                 contiguous = false;
@@ -371,7 +494,7 @@ void ConversationSharedModel::setCategoryTypedItems(const QString& category, QVe
         QVector<ConversationSharedItem> nextAll;
         nextAll.reserve(m_items.size() - oldCount + items.size());
         for (const ConversationSharedItem& existing : std::as_const(m_items)) {
-            if (existing.category != normCat) nextAll.append(existing);
+            if (!sameCategory(existing)) nextAll.append(existing);
         }
         nextAll.append(items);
         publishAll(std::move(nextAll));
@@ -436,7 +559,6 @@ void ConversationSharedModel::setCategoryTypedItems(const QString& category, QVe
                 beginInsertRows(QModelIndex(), start, start + int(value.size()) - 1);
                 m_items.insert(start, value.size(), ConversationSharedItem{});
                 for (qsizetype k = 0; k < value.size(); ++k) m_items[start + k] = std::move(value[k].item);
-                updateCategoryCounts();
                 endInsertRows();
             }
         };
@@ -444,7 +566,6 @@ void ConversationSharedModel::setCategoryTypedItems(const QString& category, QVe
             beginRemoveRows(QModelIndex(), start + first, start + last);
             mutate();
             m_items.remove(start + first, last - first + 1);
-            updateCategoryCounts();
             endRemoveRows();
         };
         ops.moveRow = [this, start](int from, int to, const std::function<void()>& mutate) {
@@ -459,7 +580,6 @@ void ConversationSharedModel::setCategoryTypedItems(const QString& category, QVe
             const int count = last - first + 1;
             m_items.insert(start + first, count, ConversationSharedItem{});
             for (int k = 0; k < count; ++k) m_items[start + first + k] = curSlice.at(first + k).item;
-            updateCategoryCounts();
             endInsertRows();
         };
         ops.changed = [this, start, &curSlice](int row, const QVector<int>& roles) {
@@ -479,25 +599,59 @@ const ConversationSharedItem* ConversationSharedModel::itemAtRow(int row) const 
     return &m_items.at(row);
 }
 
-QString ConversationSharedModel::normalizeCategory(QStringView category) {
+SharedCategory ConversationSharedModel::categoryFromString(QStringView category) {
     const QString lower = category.trimmed().toString().toLower();
-    if (lower == QLatin1String("reminder") || lower == QLatin1String("reminders")) {
-        return QStringLiteral("reminders");
-    }
-    if (lower == QLatin1String("member") || lower == QLatin1String("members")) {
-        return QStringLiteral("members");
-    }
     if (lower == QLatin1String("media") || lower == QLatin1String("photo")
         || lower == QLatin1String("image") || lower == QLatin1String("video")) {
-        return QStringLiteral("media");
+        return SharedCategory::Media;
     }
-    if (lower == QLatin1String("file") || lower == QLatin1String("files")) {
-        return QStringLiteral("files");
+    if (lower == QLatin1String("file") || lower == QLatin1String("files")) return SharedCategory::Files;
+    if (lower == QLatin1String("link") || lower == QLatin1String("links")) return SharedCategory::Links;
+    if (lower == QLatin1String("reminder") || lower == QLatin1String("reminders")) return SharedCategory::Reminders;
+    if (lower == QLatin1String("member") || lower == QLatin1String("members")) return SharedCategory::Members;
+    return SharedCategory::None;
+}
+
+QString ConversationSharedModel::categoryToString(SharedCategory category) {
+    switch (category) {
+    case SharedCategory::Media: return QStringLiteral("media");
+    case SharedCategory::Files: return QStringLiteral("files");
+    case SharedCategory::Links: return QStringLiteral("links");
+    case SharedCategory::Reminders: return QStringLiteral("reminders");
+    case SharedCategory::Members: return QStringLiteral("members");
+    case SharedCategory::None: return {};
     }
-    if (lower == QLatin1String("link") || lower == QLatin1String("links")) {
-        return QStringLiteral("links");
+    return {};
+}
+
+SharedMessageType ConversationSharedModel::messageTypeFromString(QStringView type) {
+    const QString lower = type.trimmed().toString().toLower();
+    if (lower == QLatin1String("image") || lower == QLatin1String("photo")) return SharedMessageType::Image;
+    if (lower == QLatin1String("video")) return SharedMessageType::Video;
+    if (lower == QLatin1String("file")) return SharedMessageType::File;
+    if (lower == QLatin1String("link")) return SharedMessageType::Link;
+    if (lower == QLatin1String("reminder")) return SharedMessageType::Reminder;
+    if (lower == QLatin1String("member")) return SharedMessageType::Member;
+    return SharedMessageType::None;
+}
+
+QString ConversationSharedModel::messageTypeToString(SharedMessageType type) {
+    switch (type) {
+    case SharedMessageType::Image: return QStringLiteral("image");
+    case SharedMessageType::Video: return QStringLiteral("video");
+    case SharedMessageType::File: return QStringLiteral("file");
+    case SharedMessageType::Link: return QStringLiteral("link");
+    case SharedMessageType::Reminder: return QStringLiteral("reminder");
+    case SharedMessageType::Member: return QStringLiteral("member");
+    case SharedMessageType::None: return {};
     }
-    return lower;
+    return {};
+}
+
+QString ConversationSharedModel::normalizeCategory(QStringView category) {
+    const SharedCategory cat = categoryFromString(category);
+    if (cat != SharedCategory::None) return categoryToString(cat);
+    return category.trimmed().toString().toLower();
 }
 
 QString ConversationSharedModel::formatFileSizeText(double bytes) {
@@ -506,7 +660,7 @@ QString ConversationSharedModel::formatFileSizeText(double bytes) {
 }
 
 QString ConversationSharedModel::formatTimestampText(double timestampMs) {
-    if (timestampMs < kEpochFloorMs) return {};
+    if (timestampMs < kSharedEpochFloorMs) return {};
     return QDateTime::fromMSecsSinceEpoch(qint64(timestampMs)).toString(QStringLiteral("dd/MM/yyyy HH:mm"));
 }
 
@@ -520,7 +674,7 @@ QString ConversationSharedModel::formatDueText(double timestampMs, bool english)
 }
 
 QString ConversationSharedModel::formatMonthText(double timestampMs, bool english) {
-    if (timestampMs < kEpochFloorMs) return {};
+    if (timestampMs < kSharedEpochFloorMs) return {};
     const QDate date = QDateTime::fromMSecsSinceEpoch(qint64(timestampMs)).date();
     if (english) return QLocale(QLocale::English).toString(date, QStringLiteral("MMMM yyyy"));
     return QStringLiteral("Tháng %1, %2").arg(date.month()).arg(date.year());
@@ -545,7 +699,8 @@ void ConversationSharedModel::publishAll(QVector<ConversationSharedItem> next) {
     }
 
     const int prevTotal = int(m_items.size());
-    const QHash<QString, int> prevCounts = m_categoryCounts;
+    const auto prevCounts = m_categoryCounts;
+    const QHash<QString, int> prevCustomCounts = m_customCategoryCounts;
 
     if (m_items.isEmpty() || next.isEmpty()) {
         beginResetModel();
@@ -593,7 +748,6 @@ void ConversationSharedModel::publishAll(QVector<ConversationSharedItem> next) {
             const int count = last - first + 1;
             m_items.insert(first, count, ConversationSharedItem{});
             for (int k = 0; k < count; ++k) m_items[first + k] = curEntries.at(first + k).item;
-            updateCategoryCounts();
             endInsertRows();
         };
         ops.changed = [this, &curEntries](int row, const QVector<int>& roles) {
@@ -605,15 +759,21 @@ void ConversationSharedModel::publishAll(QVector<ConversationSharedItem> next) {
     }
 
     if (int(m_items.size()) != prevTotal) emit countChanged();
-    if (m_categoryCounts != prevCounts) emit categoryCountsChanged();
+    if (m_categoryCounts != prevCounts || m_customCategoryCounts != prevCustomCounts) emit categoryCountsChanged();
 }
 
 void ConversationSharedModel::updateCategoryCounts() {
-    m_categoryCounts.clear();
+    m_categoryCounts.fill(0);
+    m_customCategoryCounts.clear();
     bool previews = false;
     for (const ConversationSharedItem& item : std::as_const(m_items)) {
-        if (!item.category.isEmpty()) ++m_categoryCounts[item.category];
-        if (!previews && item.category == QLatin1String("links") && !item.thumb.isEmpty()) previews = true;
+        if (item.category != SharedCategory::None) {
+            ++m_categoryCounts[size_t(item.category)];
+        } else {
+            const QString custom = item.categoryName();
+            if (!custom.isEmpty()) ++m_customCategoryCounts[custom];
+        }
+        if (!previews && item.category == SharedCategory::Links && !item.thumb.isEmpty()) previews = true;
     }
     if (previews != m_hasLinkPreviews) {
         m_hasLinkPreviews = previews;
@@ -699,6 +859,7 @@ void ConversationSharedFilterModel::setCategory(const QString& category) {
     applyFilterChange([&]() {
         m_category = category;
         m_normCategory = norm;
+        m_categoryEnum = ConversationSharedModel::categoryFromString(norm);
     });
     emit filterChanged();
 }
@@ -759,38 +920,57 @@ void ConversationSharedFilterModel::onSourceDataChanged(const QModelIndex&, cons
 bool ConversationSharedFilterModel::matchesCategoryAndTabFor(const QAbstractItemModel* model,
                                                              const ConversationSharedModel* shared,
                                                              int sourceRow) const {
+    SharedCategory catEnum = SharedCategory::None;
+    SharedMessageType msgTypeEnum = SharedMessageType::None;
     QString cat;
-    QString msgType;
     bool isVideo = false;
     if (shared) {
         const ConversationSharedItem* item = shared->itemAtRow(sourceRow);
         if (!item) return false;
-        cat = item->category;
-        msgType = item->messageType;
-        isVideo = item->isVideo;
+        catEnum = item->category;
+        msgTypeEnum = item->messageType;
+        isVideo = item->isVideo();
+        if (catEnum == SharedCategory::None) cat = item->categoryName();
     } else if (model) {
         const QModelIndex idx = model->index(sourceRow, 0);
         cat = ConversationSharedModel::normalizeCategory(
             model->data(idx, ConversationSharedModel::CategoryRole).toString());
-        msgType = model->data(idx, ConversationSharedModel::MessageTypeRole).toString().trimmed().toLower();
+        catEnum = ConversationSharedModel::categoryFromString(cat);
+        const QString msgType = model->data(idx, ConversationSharedModel::MessageTypeRole).toString().trimmed().toLower();
+        msgTypeEnum = ConversationSharedModel::messageTypeFromString(msgType);
         isVideo = model->data(idx, ConversationSharedModel::IsVideoRole).toBool()
-            || msgType == QLatin1String("video");
+            || msgTypeEnum == SharedMessageType::Video;
     } else {
         return false;
     }
 
     if (!m_normCategory.isEmpty() && m_normCategory != QLatin1String("all")) {
-        if (cat != m_normCategory) return false;
+        if (m_categoryEnum != SharedCategory::None) {
+            if (catEnum != m_categoryEnum) return false;
+        } else {
+            const QString actualCat = catEnum != SharedCategory::None
+                ? ConversationSharedModel::categoryToString(catEnum)
+                : cat;
+            if (actualCat != m_normCategory) return false;
+        }
     }
 
     if (!m_normTab.isEmpty() && m_normTab != QLatin1String("all")) {
         if (m_normTab == QLatin1String("image") || m_normTab == QLatin1String("photo")) {
-            if (isVideo || (cat != QLatin1String("media") && msgType != QLatin1String("image"))) return false;
+            if (isVideo || (catEnum != SharedCategory::Media && msgTypeEnum != SharedMessageType::Image)) return false;
         } else if (m_normTab == QLatin1String("video")) {
-            if (!isVideo && msgType != QLatin1String("video")) return false;
+            if (!isVideo && msgTypeEnum != SharedMessageType::Video) return false;
         } else {
-            const QString tabCat = ConversationSharedModel::normalizeCategory(m_normTab);
-            if (cat != tabCat) return false;
+            const SharedCategory tabCatEnum = ConversationSharedModel::categoryFromString(m_normTab);
+            if (tabCatEnum != SharedCategory::None) {
+                if (catEnum != tabCatEnum) return false;
+            } else {
+                const QString tabCat = ConversationSharedModel::normalizeCategory(m_normTab);
+                const QString actualCat = catEnum != SharedCategory::None
+                    ? ConversationSharedModel::categoryToString(catEnum)
+                    : cat;
+                if (actualCat != tabCat) return false;
+            }
         }
     }
 
@@ -804,18 +984,18 @@ bool ConversationSharedFilterModel::matchesRowFor(const QAbstractItemModel* mode
     if (m_trimmedQuery.isEmpty()) return true;
     if (m_searchTerms.isEmpty() && m_foldedQuery.isEmpty()) return true;
 
-    QString cat;
+    SharedCategory catEnum = SharedCategory::None;
     bool isVideo = false;
     QString folded;
     if (shared) {
         const ConversationSharedItem* item = shared->itemAtRow(sourceRow);
         if (!item) return false;
-        cat = item->category;
-        isVideo = item->isVideo;
+        catEnum = item->category;
+        isVideo = item->isVideo();
         folded = item->foldedSearch;
     } else if (model) {
         const QModelIndex idx = model->index(sourceRow, 0);
-        cat = ConversationSharedModel::normalizeCategory(
+        catEnum = ConversationSharedModel::categoryFromString(
             model->data(idx, ConversationSharedModel::CategoryRole).toString());
         isVideo = model->data(idx, ConversationSharedModel::IsVideoRole).toBool();
         const QString title = model->data(idx, ConversationSharedModel::TitleRole).toString();
@@ -832,7 +1012,7 @@ bool ConversationSharedFilterModel::matchesRowFor(const QAbstractItemModel* mode
     if (!m_searchTerms.isEmpty() && containsAllTerms(folded, m_searchTerms)) return true;
     if (m_searchTerms.isEmpty() && folded.contains(m_foldedQuery)) return true;
 
-    if (cat == QLatin1String("media")) {
+    if (catEnum == SharedCategory::Media) {
         if (isVideo && (m_foldedQuery == QLatin1String("video") || m_foldedQuery == QLatin1String("clip"))) {
             return true;
         }

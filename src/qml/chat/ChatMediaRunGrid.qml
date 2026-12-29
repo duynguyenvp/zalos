@@ -32,65 +32,79 @@ Item {
         delegate: Item {
             id: tile
             objectName: "mediaRunTile"
-            required property mediaRunCell modelData
-            readonly property MediaTileView media: tile.modelData.tile
+            required property MediaTileView media
+            required property real cellX
+            required property real cellY
+            required property real cellWidth
+            required property real cellHeight
             readonly property bool sticker: tile.media.isSticker
-            x: tile.modelData.x
-            y: tile.modelData.y
-            width: tile.modelData.width
-            height: tile.modelData.height
-            ZRoundedImage {
-                id: tileImage
-                visible: !tile.sticker
+            x: tile.cellX
+            y: tile.cellY
+            width: tile.cellWidth
+            height: tile.cellHeight
+            Loader {
+                id: mediaLoader
                 anchors.fill: tile
-                cache: false
-                autoRetryRecent: tile.media.ts > 0 && (TextUtils.nowMs() - tile.media.ts) < 300000
-                animate: runItem.inViewport
-                source: tile.sticker ? "" : tile.media.mediaUrl
-                animatedSource: tile.sticker ? "" : tile.media.animatedUrl
-                errorGlyph: false
+                sourceComponent: tile.sticker ? stickerComp : imageComp
             }
-            ColumnLayout {
-                objectName: "mediaRunExpiredHint"
-                visible: !tile.sticker && tileImage.status === Image.Error
+            readonly property ZRoundedImage tileImage: tile.sticker ? null : (mediaLoader.item as ZRoundedImage)
+            readonly property ZSticker tileSticker: tile.sticker ? (mediaLoader.item as ZSticker) : null
+            Component {
+                id: imageComp
+                ZRoundedImage {
+                    cache: false
+                    autoRetryRecent: tile.media.ts > 0 && (TextUtils.nowMs() - tile.media.ts) < 300000
+                    animate: runItem.inViewport
+                    source: tile.media.mediaUrl
+                    animatedSource: tile.media.animatedUrl
+                    errorGlyph: false
+                }
+            }
+            Component {
+                id: stickerComp
+                ZSticker {
+                    info: tile.media.stickerInfo
+                    fallbackUrl: tile.media.mediaUrl
+                    playing: tile.sticker && runItem.inViewport
+                }
+            }
+            Loader {
                 anchors.centerIn: tile
-                spacing: 6
-                ZIcon {
-                    Layout.alignment: Qt.AlignHCenter
-                    name: tile.media.messageType === "video" ? "video" : "image"
-                    size: 24
-                    color: ThemeManager.secondaryTextColor
-                }
-                ZText {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: tile.media.messageType === "video" ? I18n.t("Không mở được video", "Couldn't open this video")
-                                                             : I18n.t("Không mở được ảnh", "Couldn't open this photo")
-                    font.pixelSize: Theme.fontSmall
-                    color: ThemeManager.secondaryTextColor
-                }
-                ZText {
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: !ZaloClient.isMediaTooLarge(tile.media.mediaUrl)
-                    text: I18n.t("Nhấn để thử lại", "Click to retry")
-                    font.pixelSize: Theme.fontCaption
-                    color: Theme.zaloBlue
+                active: tile.tileImage !== null && tile.tileImage.status === Image.Error
+                sourceComponent: ColumnLayout {
+                    objectName: "mediaRunExpiredHint"
+                    spacing: 6
+                    ZIcon {
+                        Layout.alignment: Qt.AlignHCenter
+                        name: tile.media.messageType === "video" ? "video" : "image"
+                        size: 24
+                        color: ThemeManager.secondaryTextColor
+                    }
+                    ZText {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: tile.media.messageType === "video" ? I18n.t("Không mở được video", "Couldn't open this video")
+                                                                 : I18n.t("Không mở được ảnh", "Couldn't open this photo")
+                        font.pixelSize: Theme.fontSmall
+                        color: ThemeManager.secondaryTextColor
+                    }
+                    ZText {
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: !ZaloClient.isMediaTooLarge(tile.media.mediaUrl)
+                        text: I18n.t("Nhấn để thử lại", "Click to retry")
+                        font.pixelSize: Theme.fontCaption
+                        color: Theme.zaloBlue
+                    }
                 }
             }
-            ZSticker {
-                id: tileSticker
-                visible: tile.sticker
+            Loader {
                 anchors.fill: tile
-                info: tile.media.stickerInfo
-                fallbackUrl: tile.sticker ? tile.media.mediaUrl : ""
-                playing: tileSticker.visible && runItem.inViewport
-            }
-            Rectangle {
-                id: stickerPlaceholder
-                anchors.fill: tile
-                visible: tile.sticker && tileSticker.status !== Image.Ready
-                radius: 12
-                color: Theme.mediaPlaceholder
-                ZIcon { anchors.centerIn: stickerPlaceholder; name: "sticker"; size: 28; color: ThemeManager.secondaryTextColor }
+                active: tile.sticker && (tile.tileSticker === null || tile.tileSticker.status !== Image.Ready)
+                sourceComponent: Rectangle {
+                    id: stickerPlaceholder
+                    radius: 12
+                    color: Theme.mediaPlaceholder
+                    ZIcon { anchors.centerIn: stickerPlaceholder; name: "sticker"; size: 28; color: ThemeManager.secondaryTextColor }
+                }
             }
             Rectangle {
                 anchors.fill: tile
@@ -108,11 +122,11 @@ Item {
                     if (mouse.button === Qt.RightButton) {
                         runItem.menuRequested(tile, tile.media.menuInfo, mouse.x, mouse.y);
                     } else if (tile.sticker) {
-                        if (tileSticker.status === Image.Ready)
+                        if (tile.tileSticker !== null && tile.tileSticker.status === Image.Ready)
                             ImageViewerState.show(tile.media.viewerItems, 0);
-                    } else if (tileImage.status === Image.Error
+                    } else if (tile.tileImage !== null && tile.tileImage.status === Image.Error
                                && !ZaloClient.isMediaTooLarge(tile.media.mediaUrl)) {
-                        tileImage.retry();
+                        tile.tileImage.retry();
                     } else {
                         runItem.viewerRequested(tile.media.msgId);
                     }

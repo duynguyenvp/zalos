@@ -45,7 +45,7 @@ ConversationRowItem {
 
     property real swipeBaseX: 0
     readonly property real swipeActionWidth: Theme.dp(72)
-    readonly property real swipeRevealWidth: swipeActionWidth * (ZaloClient.splitPriorityInbox ? 3 : 2)
+    readonly property real swipeRevealWidth: swipeActionWidth * (ZaloClient.serverSettings.splitPriorityInbox ? 3 : 2)
 
     width: listWidth
     height: rowHeight
@@ -142,7 +142,7 @@ ConversationRowItem {
                 label: conversationRow.isPinned ? I18n.t("Bỏ ghim", "Unpin") : I18n.t("Ghim", "Pin")
                 onActivated: {
                     conversationRow.swipeX = 0;
-                    ZaloClient.pinConversation(conversationRow.id);
+                    ZaloClient.conversationActions.pinConversation(conversationRow.id);
                 }
             }
 
@@ -157,7 +157,7 @@ ConversationRowItem {
                 onActivated: {
                     conversationRow.swipeX = 0;
                     if (conversationRow.isMuted) {
-                        ZaloClient.muteConversationFor(conversationRow.id, 0);
+                        ZaloClient.conversationActions.muteConversationFor(conversationRow.id, 0);
                         return;
                     }
                     const p = swipeMuteAction.mapToItem(conversationRow, swipeMuteAction.width / 2, swipeMuteAction.height / 2);
@@ -167,7 +167,7 @@ ConversationRowItem {
 
             SwipeAction {
                 objectName: "swipeArchiveAction"
-                visible: ZaloClient.splitPriorityInbox
+                visible: ZaloClient.serverSettings.splitPriorityInbox
                 width: conversationRow.swipeActionWidth
                 height: conversationRow.height - Theme.dp(8)
                 color: ThemeManager.secondaryTextColor
@@ -177,7 +177,7 @@ ConversationRowItem {
                        : I18n.t("Hội thoại khác", "Other chats")
                 onActivated: {
                     conversationRow.swipeX = 0;
-                    ZaloClient.archiveConversation(conversationRow.id, !conversationRow.isArchived);
+                    ZaloClient.conversationActions.archiveConversation(conversationRow.id, !conversationRow.isArchived);
                 }
             }
         }

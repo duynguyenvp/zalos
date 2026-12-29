@@ -68,10 +68,20 @@ else()
     set(ZALOS_OPUS_TARGET zalos_opus_static)
 endif()
 
-add_library(zcall_audio_core STATIC
-    src/clip_guard.cpp
+set(ZCALL_AUDIO_BACKEND "auto" CACHE STRING "Call audio backend: auto, linux, miniaudio")
+if(ZCALL_AUDIO_BACKEND STREQUAL "auto")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(ZCALL_AUDIO_BACKEND "linux")
+    else()
+        set(ZCALL_AUDIO_BACKEND "miniaudio")
+    endif()
+endif()
+if(NOT ZCALL_AUDIO_BACKEND STREQUAL "linux" AND NOT ZCALL_AUDIO_BACKEND STREQUAL "miniaudio")
+    message(FATAL_ERROR "Invalid ZCALL_AUDIO_BACKEND='${ZCALL_AUDIO_BACKEND}' (expected auto, linux, or miniaudio)")
+endif()
+
+set(ZCALL_AUDIO_SOURCES
     src/clip_guard.h
-    src/devices.cpp
     src/devices.h
     src/diag.cpp
     src/diag.h
@@ -91,17 +101,30 @@ add_library(zcall_audio_core STATIC
     src/options.h
     src/playout.cpp
     src/playout.h
-    src/pulse_api.cpp
     src/pulse_api.h
-    src/sink.cpp
     src/sink.h
     src/spsc_ring.h
-    src/subprocess.cpp
     src/subprocess.h
     src/wire.cpp
     src/wire.h
 )
+if(ZCALL_AUDIO_BACKEND STREQUAL "linux")
+    list(APPEND ZCALL_AUDIO_SOURCES
+        src/clip_guard.cpp
+        src/devices.cpp
+        src/pulse_api.cpp
+        src/sink.cpp
+        src/subprocess.cpp
+    )
+else()
+    list(APPEND ZCALL_AUDIO_SOURCES src/miniaudio_backend.cpp)
+endif()
+
+add_library(zcall_audio_core STATIC ${ZCALL_AUDIO_SOURCES})
 target_include_directories(zcall_audio_core PUBLIC src)
+if(ZCALL_AUDIO_BACKEND STREQUAL "miniaudio")
+    target_include_directories(zcall_audio_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/miniaudio")
+endif()
 target_compile_features(zcall_audio_core PUBLIC cxx_std_17)
 target_compile_options(zcall_audio_core PRIVATE -Wall -Wextra)
 target_link_libraries(zcall_audio_core PUBLIC Qt6::Core Threads::Threads ${CMAKE_DL_LIBS} ${ZALOS_OPUS_TARGET} m)

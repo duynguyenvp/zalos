@@ -31,8 +31,9 @@ void UiState::setShowSettingsModal(bool show) {
     emit settingsModalChanged();
 }
 
-void UiState::showSettings(const QString& initialTab) {
-    m_settingsInitialTab = initialTab.isEmpty() ? QStringLiteral("appearance") : initialTab;
+void UiState::showSettings(const QString& target) {
+    m_settingsInitialTab = target.isEmpty() ? QStringLiteral("appearance") : target.section(QLatin1Char(':'), 0, 0);
+    m_settingsInitialSection = target.section(QLatin1Char(':'), 1, 1);
     m_showSettingsModal = true;
     setShowUserProfileModal(false);
     setShowMyDocsProfileModal(false);

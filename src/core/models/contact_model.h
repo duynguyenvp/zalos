@@ -2,6 +2,7 @@
 
 #include <QtQml/qqmlregistration.h>
 
+#include "base/dense_hash.h"
 #include <QAbstractListModel>
 #include <QString>
 #include <QSet>
@@ -55,7 +56,7 @@ public:
 
     QString activeCategory() const { return m_activeCategory; }
     QString searchQuery() const { return m_searchQuery; }
-    int count() const { return m_filteredItems.size(); }
+    int count() const { return m_filteredIndices.size(); }
     int friendCount() const { return m_friendCount; }
     int groupCount() const { return m_groupCount; }
     int inviteCount() const { return m_inviteCount; }
@@ -80,23 +81,19 @@ signals:
     void countChanged();
 
 private:
-    struct RankedName {
-        QString name;
-        QString folded;
-        int rank{0};
-        bool tiedWithPrevious{false};
-    };
-
     bool sameContacts(const QVector<ContactItem>& items) const;
-    void rankNames(const QVector<ContactItem>& items);
-    QVector<ContactItem> sortedByName(const QVector<ContactItem>& items);
-    void applyFilter();
-    void publishFiltered(QVector<ContactItem> next);
+    QVector<ContactItem> sortedByName(const QVector<ContactItem>& items) const;
+    void reindex();
+    void reindexFilteredRows(int first, int last);
+    void resetFiltered(QVector<int>&& value);
+    void applyFilter(const QVector<ContactItem>* prevAll = nullptr);
+    void publishFiltered(QVector<int> next, const QVector<ContactItem>* prevAll = nullptr);
     void recomputeCounts();
 
     QVector<ContactItem> m_allItems;
-    QVector<ContactItem> m_filteredItems;
-    QVector<RankedName> m_nameOrder;
+    QVector<int> m_filteredIndices;
+    StringMap<int> m_index;
+    StringMap<int> m_filteredRow;
     QString m_activeCategory{"friends"};
     QString m_searchQuery{""};
     int m_friendCount{0};

@@ -51,6 +51,7 @@ public:
     Q_INVOKABLE void share(qint64 pollId);
     Q_INVOKABLE void lock(qint64 pollId);
     Q_INVOKABLE void refresh(qint64 pollId, bool force = false);
+    void trimMemory(const QString& keepConvId = QString());
 
     static QVariantMap buildView(const QJsonObject& detail, const QString& myUid, bool canManage, qint64 nowMs, const PersonLookup& person);
     static QString draftCode(const QString& question, const QStringList& options);

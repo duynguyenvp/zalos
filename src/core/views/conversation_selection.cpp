@@ -1,6 +1,7 @@
 #include "views/conversation_selection.h"
 
 #include "models/conversation_model.h"
+#include "network/conversation_actions.h"
 #include "network/hidden_chats.h"
 
 #include <algorithm>
@@ -89,7 +90,7 @@ bool ConversationSelection::contains(const QString& convId) const {
 }
 
 void ConversationSelection::prune() {
-    if (m_client) m_set->replace(m_client->selectableConversationIds(m_set->ids()));
+    if (m_client) m_set->replace(m_client->conversationActions()->selectableConversationIds(m_set->ids()));
 }
 
 void ConversationSelection::schedulePrune() {

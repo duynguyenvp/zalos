@@ -83,6 +83,20 @@ void DraftAttachmentModel::clear() {
     emit countChanged();
 }
 
+QVariantList DraftAttachmentModel::takeRows() {
+    QVariantList out;
+    out.reserve(m_items.size());
+    for (const Entry& entry : m_items) {
+        out.append(QVariantMap{{QStringLiteral("url"), entry.url},
+                               {QStringLiteral("name"), entry.name},
+                               {QStringLiteral("isImage"), entry.isImage},
+                               {QStringLiteral("isVideo"), entry.isVideo},
+                               {QStringLiteral("size"), entry.size}});
+    }
+    clear();
+    return out;
+}
+
 QString DraftAttachmentModel::urlAt(int index) const {
     return index < 0 || index >= m_items.size() ? QString() : m_items.at(index).url;
 }

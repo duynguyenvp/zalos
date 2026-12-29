@@ -5,7 +5,7 @@
 %global _find_debuginfo_dwz_opts %{nil}
 
 Name:           zalos
-Version:        1.7.4
+Version:        1.8.1
 Release:        1%{?dist}
 Summary:        Native Qt6 (C++/QML) messaging client for Zalo on Linux
 License:        MIT AND BSD-3-Clause AND BSD-2-Clause AND Apache-2.0 AND OFL-1.1 AND LGPL-2.1-or-later AND LGPL-3.0-only AND Unicode-3.0
@@ -97,6 +97,25 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 %license %{_datadir}/%{name}/fonts/TwemojiMozilla-CC-BY-4.0.txt
 
 %changelog
+* Tue Dec 29 2026 Zalos Team <dev@zalos.local> - 1.8.1-1
+- Fix QR sign-in staying on the confirmation screen after confirming on the phone.
+- Support building with FFmpeg 6.1 and report a missing or older FFmpeg at configure time.
+- Download files and pictures that Zalo moved to new servers.
+- Show leaving a group as leaving, and keep formatting when sending text with one picture.
+- Keep the camera connection when screen sharing stops in a group call.
+- Convert voice messages to text and announce group reminders when they are due.
+- Resume interrupted downloads and phone sync after a dropped connection.
+- Skip alerts for messages already read on the phone, and report the own online status.
+- Keep the chat list correct after large message batches; let paused media sleep and resume in place.
+
+* Sun Dec 27 2026 Zalos Team <dev@zalos.local> - 1.8.0-1
+- Major startup memory and bundle size reductions (lazy Kerberos shim, ICF, removed Qt6::QuickTemplates2).
+- Unified screenshot preview inside the photo and video viewer.
+- Drag over the text of a message to copy just a part of it; double-click picks a word.
+- Scheduled messages wait for the network and can be sent again when they fail.
+- Keep unsent pictures and files with their chat; paste table cells as text; pause sound when locked.
+- Keep the microphone off on hold; safer backups and clearer phone sync results.
+
 * Fri Dec 25 2026 Zalos Team <dev@zalos.local> - 1.7.4-1
 - Stop redrawing the window without need while reading older messages.
 

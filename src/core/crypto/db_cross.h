@@ -69,7 +69,7 @@ public:
         std::string* error = nullptr
     );
 
-    static BinNetMessage parseBinNet(const uint8_t* buf, size_t len);
+    static BinNetMessage parseBinNet(const uint8_t* buf, size_t len, bool idsOnly = false);
 
     static bool verifyCryptoSelfTest();
 };

@@ -9,6 +9,7 @@
 #include "core/fs/file_utils.h"
 #include <QDateTime>
 #include <algorithm>
+#include <limits>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -29,29 +30,65 @@ constexpr int kPcUndoType = 20;
 constexpr int kPcDeletedType = -27;
 QString id(const QJsonValue& v) { return v.toVariant().toString(); }
 bool fail(QString* error, const QString& message) { if (error) *error = message; return false; }
-bool hasId(const QJsonObject& row, const char* field) {
-    const auto value = row.value(QLatin1String(field));
-    return (value.isString() || value.isDouble()) && !value.toVariant().toString().isEmpty();
+bool yyHasId(yyjson_val* obj, const char* field) {
+    yyjson_val* v = yyjson_obj_get(obj, field);
+    if (!v) return false;
+    if (yyjson_is_str(v)) return yyjson_get_len(v) > 0;
+    return yyjson_is_num(v);
 }
-bool validMessage(const QJsonObject& row) {
-    const auto type = row.value("originMsgType");
-    return hasId(row, "msgId") && hasId(row, "fromUid") && hasId(row, "toUid") && row.contains("message")
-        && (type.isUndefined() || type.isNull() || type.isString());
+bool validMessageYy(yyjson_val* row) {
+    yyjson_val* type = yyjson_obj_get(row, "originMsgType");
+    return yyHasId(row, "msgId") && yyHasId(row, "fromUid") && yyHasId(row, "toUid")
+        && yyjson_obj_get(row, "message") != nullptr
+        && (!type || yyjson_is_null(type) || yyjson_is_str(type));
 }
-bool lines(const QString& path, const Cancel& cancel, const std::function<bool(const QJsonObject&)>& valid,
-           const std::function<bool(const QJsonObject&)>& visit) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return false;
-    int count = 0;
-    while (!file.atEnd()) {
-        if (cancel.load() || ++count > 5000000) return false;
-        const auto line = file.readLine((16 << 20) + 1);
-        if (line.size() > (16 << 20)) return false;
-        if (line.trimmed().isEmpty()) continue;
-        const auto doc = QJsonDocument::fromJson(line);
-        if (!doc.isObject() || !valid(doc.object()) || !visit(doc.object())) return false;
+QJsonValue yyToJsonValue(yyjson_val* v, int depth = 0) {
+    if (!v || depth >= 64) return QJsonValue::Null;
+    switch (yyjson_get_type(v)) {
+    case YYJSON_TYPE_NULL:
+        return QJsonValue::Null;
+    case YYJSON_TYPE_BOOL:
+        return yyjson_get_bool(v);
+    case YYJSON_TYPE_NUM:
+        if (yyjson_is_sint(v)) return QJsonValue(qint64(yyjson_get_sint(v)));
+        if (yyjson_is_uint(v)) {
+            const uint64_t u = yyjson_get_uint(v);
+            if (u <= uint64_t(std::numeric_limits<qint64>::max())) return QJsonValue(qint64(u));
+            return QJsonValue(double(u));
+        }
+        return QJsonValue(yyjson_get_real(v));
+    case YYJSON_TYPE_STR:
+        return QString::fromUtf8(yyjson_get_str(v), qsizetype(yyjson_get_len(v)));
+    case YYJSON_TYPE_ARR: {
+        QJsonArray arr;
+        yyjson_arr_iter it = yyjson_arr_iter_with(v);
+        while (yyjson_val* item = yyjson_arr_iter_next(&it)) {
+            arr.append(yyToJsonValue(item, depth + 1));
+        }
+        return arr;
     }
-    return !cancel.load();
+    case YYJSON_TYPE_OBJ: {
+        QJsonObject obj;
+        yyjson_obj_iter it = yyjson_obj_iter_with(v);
+        while (yyjson_val* key = yyjson_obj_iter_next(&it)) {
+            obj.insert(QString::fromUtf8(yyjson_get_str(key), qsizetype(yyjson_get_len(key))),
+                       yyToJsonValue(yyjson_obj_iter_get_val(key), depth + 1));
+        }
+        return obj;
+    }
+    default:
+        return QJsonValue::Null;
+    }
+}
+QJsonObject yyToJsonObject(yyjson_val* obj) {
+    QJsonObject out;
+    if (!yyjson_is_obj(obj)) return out;
+    yyjson_obj_iter it = yyjson_obj_iter_with(obj);
+    while (yyjson_val* key = yyjson_obj_iter_next(&it)) {
+        out.insert(QString::fromUtf8(yyjson_get_str(key), qsizetype(yyjson_get_len(key))),
+                   yyToJsonValue(yyjson_obj_iter_get_val(key), 1));
+    }
+    return out;
 }
 QString yyString(yyjson_val* v) {
     if (!v || !yyjson_is_str(v)) return {};
@@ -211,7 +248,9 @@ bool stageImport(const QString& directory, const QString& uid, const Cancel& can
     const Network::MessageContext context(uid, english);
     qint64 stagedMediaBytes = 0;
     int stagedMediaCount = 0;
-    const bool imported = lines(extractedPath(directory, databasePath({}, uid, "zmessage")), cancel, validMessage, [&](const QJsonObject& source) {
+    const bool imported = yyLines(extractedPath(directory, databasePath({}, uid, "zmessage")), cancel, [&](yyjson_val* yyRow) {
+        if (!validMessageYy(yyRow)) return false;
+        const QJsonObject source = yyToJsonObject(yyRow);
         auto wire = toWire(source);
         const auto row = wire.value("_zaloPcRecord").toObject();
         const QString recipient = id(row.value("toUid"));
@@ -344,9 +383,18 @@ bool stageImport(const QString& directory, const QString& uid, const Cancel& can
     });
     insert.finish();
     known.finish();
+    bool convsSaved = imported;
+    if (convsSaved) {
+        for (const auto& c : conversations) {
+            if (!staging.saveConversation(c)) {
+                convsSaved = false;
+                break;
+            }
+        }
+    }
     if (!staging.endBatch() || !imported || !media.commit())
         return fail(error, cancel.load() ? QStringLiteral("Cancelled.") : QStringLiteral("Cannot convert Zalo PC messages."));
-    for (const auto& c : conversations) if (!staging.saveConversation(c)) return fail(error, QStringLiteral("Cannot stage conversation."));
+    if (!convsSaved) return fail(error, QStringLiteral("Cannot stage conversation."));
     return true;
 }
 
@@ -400,7 +448,15 @@ bool stageExport(const QString& snapshot, const QString& mediaIndex, const QStri
     if (!q.exec())
         return fail(error, q.lastErrorText());
     QHash<QString, QJsonObject> convs;
-    struct ResourceReference { QJsonObject row; QString url; QString kind; };
+    struct ResourceReference {
+        QString msgId;
+        QString cliMsgId;
+        QString fromUid;
+        QString toUid;
+        QString originMsgType;
+        QString url;
+        QString kind;
+    };
     QMultiHash<QByteArray, ResourceReference> resources;
     qint64 readMessages = 0;
     while (q.next()) {
@@ -437,13 +493,16 @@ bool stageExport(const QString& snapshot, const QString& mediaIndex, const QStri
         if (!kind.isEmpty() && !archivedUrls.isEmpty()) {
             QSet<QString> urls;
             collectUrls(pc.value("message"), urls);
-            QJsonObject slim;
-            for (const auto field : {"msgId", "cliMsgId", "fromUid", "toUid", "originMsgType"}) {
-                if (const auto value = pc.value(QLatin1String(field)); !value.isUndefined()) slim.insert(QLatin1String(field), value);
-            }
+            const QString msgId = id(pc.value(QLatin1String("msgId")));
+            const QString cliMsgId = id(pc.value(QLatin1String("cliMsgId")));
+            const QString fromUid = id(pc.value(QLatin1String("fromUid")));
+            const QString toUid = id(pc.value(QLatin1String("toUid")));
+            const QString originMsgType = pc.value(QLatin1String("originMsgType")).toString();
             for (const auto& url : urls) {
                 const QByteArray key = MediaArchive::lookupKey(url);
-                if (archivedUrls.contains(key)) resources.insert(key, {slim, url, kind});
+                if (archivedUrls.contains(key)) {
+                    resources.insert(key, {msgId, cliMsgId, fromUid, toUid, originMsgType, url, kind});
+                }
             }
         }
         if (!writeLine(messages, pc)) return fail(error, QStringLiteral("Cannot write PC message."));
@@ -468,6 +527,7 @@ bool stageExport(const QString& snapshot, const QString& mediaIndex, const QStri
         };
         qint64 stagedMediaBytes = 0;
         qint64 readMedia = 0;
+        const QString root = QFileInfo(mediaRoot).canonicalFilePath() + QLatin1Char('/');
         while (mq.next()) {
             if (cancel.load()) return fail(error, QStringLiteral("Cancelled."));
             if (++readMedia % 256 == 0)
@@ -475,19 +535,25 @@ bool stageExport(const QString& snapshot, const QString& mediaIndex, const QStri
             const auto references = resources.values(MediaArchive::lookupKey(mq.textAt(0)));
             if (references.isEmpty()) continue;
             const QString src = QDir(mediaRoot).filePath(mq.textAt(2));
-            const QString root = QFileInfo(mediaRoot).canonicalFilePath() + '/';
-            const bool present = QFileInfo(src).canonicalFilePath().startsWith(root) && QFileInfo(src).isFile();
+            const QFileInfo srcInfo(src);
+            const bool present = srcInfo.canonicalFilePath().startsWith(root) && srcInfo.isFile();
             const bool available = present && segment(mq.textAt(1));
             const QString kind = mq.textAt(4);
             for (const auto& ref : references) {
                 if (cancel.load()) return fail(error, QStringLiteral("Cancelled."));
-                const QString reference = ref.row.value("msgId").toString() + '\n' + ref.url;
+                const QString reference = ref.msgId + '\n' + ref.url;
                 if (ref.kind != kind) {
                     if (!present && ref.kind == QLatin1String("videos") && kind == QLatin1String("photos"))
                         omit(reference + QStringLiteral("\nthumbnail"), false);
                     continue;
                 }
-                const QString relative = resourcePath(ref.row, ref.url, ref.kind, uid);
+                QJsonObject refRow;
+                refRow.insert(QLatin1String("msgId"), ref.msgId);
+                refRow.insert(QLatin1String("cliMsgId"), ref.cliMsgId);
+                refRow.insert(QLatin1String("fromUid"), ref.fromUid);
+                refRow.insert(QLatin1String("toUid"), ref.toUid);
+                if (!ref.originMsgType.isEmpty()) refRow.insert(QLatin1String("originMsgType"), ref.originMsgType);
+                const QString relative = resourcePath(refRow, ref.url, ref.kind, uid);
                 if (relative.isEmpty()) {
                     omit(reference, present);
                     continue;
@@ -501,7 +567,7 @@ bool stageExport(const QString& snapshot, const QString& mediaIndex, const QStri
                 destinations.insert(relative);
                 omitted.remove(relative);
                 QDir().mkpath(QFileInfo(dst).absolutePath());
-                const auto size = QFileInfo(src).size();
+                const auto size = srcInfo.size();
                 if (destinations.size() > maxBackupEntries || size > maxBackupBytes - stagedMediaBytes
                     || !Fs::FileUtils::linkOrCopy(src, dst))
                     return fail(error, QStringLiteral("Cannot stage media export."));

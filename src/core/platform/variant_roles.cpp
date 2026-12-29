@@ -42,6 +42,35 @@ double VariantRoles::roleNumber(const QVariant& item, const QString& role) const
     return item.toMap().value(role).toDouble();
 }
 
+QObject* VariantRoles::asItemModel(const QVariant& model) const {
+    return qobject_cast<QAbstractItemModel*>(model.value<QObject*>());
+}
+
+int VariantRoles::modelCount(const QVariant& model) const {
+    if (const auto* aim = qobject_cast<const QAbstractItemModel*>(model.value<QObject*>())) {
+        return aim->rowCount();
+    }
+    if (model.canConvert<QVariantList>()) {
+        return static_cast<int>(model.toList().size());
+    }
+    return 0;
+}
+
+QString VariantRoles::modelTextAt(const QVariant& model, int index, const QString& role) const {
+    if (index < 0) return {};
+    if (!role.isEmpty()) return indexedRoleText(model, index, role);
+    if (const auto* aim = qobject_cast<const QAbstractItemModel*>(model.value<QObject*>())) {
+        if (index >= aim->rowCount()) return {};
+        return aim->data(aim->index(index, 0), Qt::DisplayRole).toString();
+    }
+    if (model.canConvert<QVariantList>()) {
+        const QVariantList items = model.toList();
+        if (index >= items.size()) return {};
+        return items.at(index).toString();
+    }
+    return {};
+}
+
 QString VariantRoles::familyAt(const QVariant& model, int index, const QString& role, bool active, const QString& fallback) const {
     if (!active || role.isEmpty()) return fallback;
     const QString family = indexedRoleText(model, index, role);

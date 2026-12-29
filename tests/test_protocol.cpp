@@ -240,7 +240,7 @@ private slots:
         QVERIFY(!ok);
 
         ok = true;
-        const QByteArray wrongKey = ZaloCrypto::decodeAES("ZXhhbXBsZS1vdGhlci1rZXktMTY=", cipher, &ok);
+        const QByteArray wrongKey = ZaloCrypto::decodeAES(QStringLiteral("ZXhhbXBsZS1vdGhlci1rZXktMTY="), cipher, &ok);
         QVERIFY(!ok || wrongKey != plain);
     }
 

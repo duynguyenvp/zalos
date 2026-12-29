@@ -25,6 +25,7 @@ class IconButtonItem : public PressableItem {
     Q_PROPERTY(bool hoverMuted READ hoverMuted WRITE setHoverMuted NOTIFY hoverMutedChanged FINAL)
     Q_PROPERTY(QColor borderColor READ borderColor WRITE setBorderColor NOTIFY borderColorChanged FINAL)
     Q_PROPERTY(qreal borderWidth READ borderWidth WRITE setBorderWidth NOTIFY borderWidthChanged FINAL)
+    Q_PROPERTY(bool overlayStyle READ overlayStyle WRITE setOverlayStyle NOTIFY overlayStyleChanged FINAL)
     Q_PROPERTY(int fadeDuration READ fadeDuration WRITE setFadeDuration NOTIFY fadeDurationChanged FINAL)
 
 public:
@@ -51,7 +52,7 @@ public:
     void setRadius(qreal radius) { assign(m_radius, radius, &IconButtonItem::radiusChanged); }
     QColor color() const;
     void setColor(const QColor& color) { assign(m_color, color, &IconButtonItem::colorChanged); }
-    QColor hoverColor() const { return m_hoverColor; }
+    QColor hoverColor() const;
     void setHoverColor(const QColor& color) { assign(m_hoverColor, color, &IconButtonItem::hoverColorChanged); }
     bool hoverMuted() const { return m_hoverMuted; }
     void setHoverMuted(bool muted);
@@ -59,6 +60,8 @@ public:
     void setBorderColor(const QColor& color) { assign(m_borderColor, color, &IconButtonItem::borderColorChanged); }
     qreal borderWidth() const { return m_borderWidth; }
     void setBorderWidth(qreal width) { assign(m_borderWidth, width, &IconButtonItem::borderWidthChanged); }
+    bool overlayStyle() const { return m_overlayStyle; }
+    void setOverlayStyle(bool overlay);
     int fadeDuration() const { return m_fadeDuration; }
     void setFadeDuration(int duration);
 
@@ -77,6 +80,7 @@ signals:
     void hoverMutedChanged();
     void borderColorChanged();
     void borderWidthChanged();
+    void overlayStyleChanged();
     void fadeDurationChanged();
 
 protected:
@@ -86,9 +90,12 @@ protected:
     bool animating() const override { return m_scale.running() || m_muting.running() || PressableItem::animating(); }
     qreal touchMargin() const override;
     void paintBack(QSGNode* parent, qreal dpr) const override;
+    void patchBack(QSGNode* back) const override;
     void paintFront(QSGNode* parent, qreal dpr) const override;
 
 private:
+    qreal overlayOpacity() const;
+
     QString m_iconName;
     QColor m_iconColor;
     QColor m_color;
@@ -105,7 +112,9 @@ private:
     bool m_iconFilled{true};
     bool m_highlighted{false};
     bool m_pressTint{true};
+    bool m_tinted{false};
     bool m_hoverMuted{false};
+    bool m_overlayStyle{false};
 };
 
 class ButtonItem : public PressableItem {
@@ -147,12 +156,17 @@ signals:
 protected:
     void measure() override;
     void stateChanged() override;
+    void frame() override;
     bool animating() const override { return m_tint.running(); }
     void paintBack(QSGNode* parent, qreal dpr) const override;
+    void patchBack(QSGNode* back) const override;
     void paintFront(QSGNode* parent, qreal dpr) const override;
 
 private:
     bool isChip() const { return m_variant.startsWith(QLatin1String("chip")); }
+    bool isOverlay() const { return m_variant.startsWith(QLatin1String("overlay")); }
+    bool isFlatOverlay() const { return m_variant == QLatin1String("overlayFlat"); }
+    bool takesFocus() const { return !isChip() && !isFlatOverlay(); }
     QFont labelFont() const;
 
     QString m_text;

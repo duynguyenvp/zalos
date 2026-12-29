@@ -1,8 +1,10 @@
 #include "zalo_client_internal.h"
+#include "link_opener.h"
 #include "blocked_users.h"
 #include "file_transfers.h"
 #include "media_saver.h"
 #include "reaction_board.h"
+#include "server_settings.h"
 #include "user_profile.h"
 #include "app_preferences.h"
 #include "call/call_bridge.h"
@@ -52,7 +54,7 @@ namespace Zalos::Core::Network {
 using namespace Detail;
 
 void ZaloClient::openSettings(const QString& initialTab) {
-    loadServerSettings();
+    m_serverSettings->loadServerSettings();
     m_ui->showSettings(initialTab);
 }
 
@@ -191,9 +193,7 @@ void ZaloClient::openSendCardPicker() {
 
 QVariantList ZaloClient::friendsForCard(const QString& query, const QString& excludeGroupId) const {
     const QStringList terms = foldTerms(query.trimmed());
-    QSet<QString> exclude;
-    if (const auto roster = m_groupRosters.constFind(excludeGroupId); !excludeGroupId.isEmpty() && roster != m_groupRosters.cend())
-        exclude = QSet<QString>(roster->members.cbegin(), roster->members.cend());
+    const GroupRoster exclude = m_groupRosters.value(excludeGroupId);
     struct Row {
         QCollatorSortKey key;
         QVariantMap map;
@@ -204,7 +204,7 @@ QVariantList ZaloClient::friendsForCard(const QString& query, const QString& exc
     for (const QString& id : m_friendIds) {
         const QString name = displayNameOf(id);
         if (name.isEmpty()) continue;
-        if (exclude.contains(id)) continue;
+        if (exclude.hasMember(id)) continue;
         if (!terms.isEmpty() && !containsAllTerms(foldForSearch(name), terms)) continue;
         rows.append(Row{collator.sortKey(name), QVariantMap{{"id", id}, {"name", name}, {"avatar", m_users.value(id).avatar}}});
     }
@@ -323,13 +323,33 @@ QVariantList ZaloClient::takePendingDraftAttachments() {
     return std::exchange(m_pendingDraftAttachments, {});
 }
 
+static bool pastesAsText(const QMimeData& mime) {
+    if (mime.hasUrls() || !mime.hasFormat(QStringLiteral("text/plain"))) return false;
+    const QString text = mime.text().trimmed();
+    if (text.isEmpty() || text.startsWith(u'/')) return false;
+    if (std::any_of(text.cbegin(), text.cend(), [](QChar c) { return c.isSpace(); })) return true;
+    static const QStringList references{QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("file"),
+                                        QStringLiteral("ftp"), QStringLiteral("data"), QStringLiteral("blob")};
+    return !references.contains(QUrl(text).scheme());
+}
+
+void ZaloClient::parkDraftAttachments(const QString& convId, const QVariantList& rows) {
+    if (convId.isEmpty() || m_myUid.isEmpty()) return;
+    if (rows.isEmpty() || !composerLockReasonFor(convId).isEmpty()) m_parkedAttachments.remove(convId);
+    else m_parkedAttachments.insert(convId, rows);
+}
+
+QVariantList ZaloClient::takeParkedAttachments(const QString& convId) {
+    return m_parkedAttachments.take(convId);
+}
+
 bool ZaloClient::pasteClipboardToDraft() {
     QClipboard* clip = QGuiApplication::clipboard();
     if (!clip) return false;
     const QMimeData* mime = clip->mimeData();
     if (!mime) return false;
 
-    if (mime->hasImage()) {
+    if (mime->hasImage() && !pastesAsText(*mime)) {
         const QImage img = qvariant_cast<QImage>(mime->imageData());
         if (!img.isNull()) {
             const QString tempDir = Platform::StorageManager::privateTempDir();
@@ -608,7 +628,7 @@ void ZaloClient::sendForward(const QString& targetThreadId, const QString& msgId
         const QString cleanCaption = msgType == QLatin1String("file")
             ? QString()
             : sanitizeMediaCaption(text, {mediaUrl, href});
-        const QString localPath = item.value("isMine").toBool() ? forwardableLocalPath(mediaUrl) : QString();
+        const QString localPath = item.value("isMine").toBool() ? LinkOpener::forwardableLocalPath(mediaUrl) : QString();
         const QString sourceUrl = ((msgType == QLatin1String("file") || msgType == QLatin1String("image") || msgType == QLatin1String("video"))
                                    && href.startsWith(QLatin1String("http")))
             ? href
@@ -784,10 +804,10 @@ void ZaloClient::trimMessageCaches() {
     QStringList removeIds;
     removeIds.reserve(m_rawMessages.size() - target);
     for (auto it = m_rawMessages.constBegin(); it != m_rawMessages.constEnd(); ++it) {
-        if (m_messageThread.value(it.key()) != m_currentConvId) {
-            removeIds.append(it.key());
-            if (m_rawMessages.size() - removeIds.size() <= target) break;
-        }
+        const QString threadId = m_messageThread.value(it.key());
+        if (threadId == m_currentConvId || (!threadId.isEmpty() && m_messageModel->threadSize(threadId) > 0)) continue;
+        removeIds.append(it.key());
+        if (m_rawMessages.size() - removeIds.size() <= target) break;
     }
     for (const QString& id : std::as_const(removeIds)) {
         m_rawMessages.remove(id);

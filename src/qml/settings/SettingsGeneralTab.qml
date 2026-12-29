@@ -5,16 +5,11 @@ import Zalos
 
 ColumnLayout {
     id: generalTab
-    spacing: 12
+    spacing: Theme.dp(12)
 
     function chooseLanguage(code: string): void {
         ZaloClient.setAppLanguage(code);
         I18n.setLanguage(code);
-    }
-
-    SettingsSectionTitle {
-        objectName: "settingsPageTitle"
-        text: I18n.t("Cài đặt chung", "General")
     }
 
     SettingsGroupCard {
@@ -25,13 +20,12 @@ ColumnLayout {
             grouped: true
             title: I18n.t("Ngôn ngữ", "Language")
 
-            Row {
+            SettingsSegmentedBar {
                 objectName: "languageOptions"
-                spacing: Theme.dp(6)
 
                 SettingsSegmentedOption {
                     objectName: "languageOptionVi"
-                    width: Theme.dp(120)
+                    Layout.preferredWidth: Theme.dp(100)
                     label: "Tiếng Việt"
                     selected: I18n.currentLanguage === "vi"
                     onChosen: generalTab.chooseLanguage("vi")
@@ -39,7 +33,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "languageOptionEn"
-                    width: Theme.dp(120)
+                    Layout.preferredWidth: Theme.dp(100)
                     label: "English"
                     selected: I18n.currentLanguage === "en"
                     onChosen: generalTab.chooseLanguage("en")
@@ -167,13 +161,12 @@ ColumnLayout {
             }
             visible: ZaloClient.render.hardwareAcceleration
             title: I18n.t("Cách vẽ giao diện", "Rendering method")
-            Row {
+            SettingsSegmentedBar {
                 objectName: "renderBackendOptions"
-                spacing: Theme.dp(6)
 
                 SettingsSegmentedOption {
                     objectName: "renderOpenGlOption"
-                    width: Theme.dp(100)
+                    Layout.preferredWidth: Theme.dp(100)
                     label: "OpenGL"
                     selected: ZaloClient.render.backendChoice !== "vulkan"
                     onChosen: ZaloClient.render.backendChoice = "opengl"
@@ -181,7 +174,7 @@ ColumnLayout {
 
                 SettingsSegmentedOption {
                     objectName: "renderVulkanOption"
-                    width: Theme.dp(100)
+                    Layout.preferredWidth: Theme.dp(100)
                     label: "Vulkan"
                     available: ZaloClient.render.vulkanSupport === 1
                     tip: renderBackendRow.vulkanTip

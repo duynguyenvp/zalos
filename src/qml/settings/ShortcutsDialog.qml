@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -172,7 +171,7 @@ Item {
             contentWidth: width
             contentHeight: columns.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
-            T.ScrollBar.vertical: ZScrollBar { width: 6 }
+            ZScroll.vertical: ZScrollBar { width: 6 }
 
             Row {
                 id: columns

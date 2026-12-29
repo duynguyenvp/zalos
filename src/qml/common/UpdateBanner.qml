@@ -1,11 +1,11 @@
-import QtQuick.Templates as T
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Zalos
 
 Rectangle {
     id: root
-    readonly property bool notesOpen: notesPopup.visible
+    readonly property bool notesOpen: notesLazy.item !== null
     objectName: "updateBanner"
 
     readonly property bool showUpdate: ZaloClient.updates.updateBannerVisible
@@ -17,6 +17,10 @@ Rectangle {
     visible: root.showUpdate || root.showWhatsNew
     implicitHeight: visible ? content.implicitHeight + 20 : 0
     color: ThemeManager.infoBackgroundColor
+
+    function openNotes(): void {
+        notesLazy.open();
+    }
 
     function titleText(): string {
         if (root.showWhatsNew)
@@ -132,7 +136,7 @@ Rectangle {
                 onClicked: {
                     if (root.restart) ZaloClient.restartApp();
                     else if (ZaloClient.updates.canInAppUpdate) ZaloClient.updates.installAvailableUpdate();
-                    else ZaloClient.openExternalUrl(ZaloClient.updates.updateUrl);
+                    else ZaloClient.links.openExternalUrl(ZaloClient.updates.updateUrl);
                 }
             }
 
@@ -143,87 +147,92 @@ Rectangle {
                 variant: root.showWhatsNew ? "tonal" : "secondary"
                 text: root.showWhatsNew ? I18n.t("Có gì mới", "What's new") : I18n.t("Xem thay đổi", "What changed")
                 onClicked: {
-                    if (root.showWhatsNew) ZaloClient.openExternalUrl(ZaloClient.updates.whatsNewUrl);
-                    else if (ZaloClient.updates.updateNotes !== "") notesPopup.open();
-                    else ZaloClient.openExternalUrl(ZaloClient.updates.updateUrl);
+                    if (root.showWhatsNew) ZaloClient.links.openExternalUrl(ZaloClient.updates.whatsNewUrl);
+                    else if (ZaloClient.updates.updateNotes !== "") root.openNotes();
+                    else ZaloClient.links.openExternalUrl(ZaloClient.updates.updateUrl);
                 }
             }
         }
     }
 
-    ZPopup {
-        id: notesPopup
-        objectName: "updateNotesPopup"
-        parent: T.Overlay.overlay
-        anchors.centerIn: T.Overlay.overlay
-        width: Math.min(T.Overlay.overlay ? T.Overlay.overlay.width - 32 : 480, 480)
-        height: Math.min(T.Overlay.overlay ? T.Overlay.overlay.height - 40 : 520, 520)
-        modal: true
-        padding: 16
-        closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
-        background: Rectangle {
-            color: ThemeManager.surfaceColor
-            radius: 12
-            border.color: ThemeManager.popupBorderColor
-        }
-        contentItem: ColumnLayout {
-            spacing: 12
+    LazyPopup {
+        id: notesLazy
+        destroyOnClose: true
+        ZPopup {
+            id: notesPopup
+            objectName: "updateNotesPopup"
+            parent: ZOverlay.overlay
+            x: ZOverlay.overlay ? Math.round((ZOverlay.overlay.width - notesPopup.width) / 2) : 0
+            y: ZOverlay.overlay ? Math.round((ZOverlay.overlay.height - notesPopup.height) / 2) : 0
+            width: Math.min(ZOverlay.overlay ? ZOverlay.overlay.width - 32 : 480, 480)
+            height: Math.min(ZOverlay.overlay ? ZOverlay.overlay.height - 40 : 520, 520)
+            modal: true
+            padding: 16
+            closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
+            background: Rectangle {
+                color: ThemeManager.surfaceColor
+                radius: 12
+                border.color: ThemeManager.popupBorderColor
+            }
+            contentItem: ColumnLayout {
+                spacing: 12
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                ZText {
+                RowLayout {
                     Layout.fillWidth: true
-                    text: I18n.t("Có gì mới trong Zalos %1", "What's new in Zalos %1").arg(ZaloClient.updates.latestVersion)
-                    elide: Text.ElideRight
-                    font.pixelSize: Theme.fontSubtitle
-                    font.weight: Font.DemiBold
+                    spacing: 8
+
+                    ZText {
+                        Layout.fillWidth: true
+                        text: I18n.t("Có gì mới trong Zalos %1", "What's new in Zalos %1").arg(ZaloClient.updates.latestVersion)
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSubtitle
+                        font.weight: Font.DemiBold
+                    }
+
+                    ZIconButton {
+                        iconName: "close"
+                        iconSize: 16
+                        tooltip: I18n.t("Đóng", "Close")
+                        onClicked: notesPopup.close()
+                    }
                 }
 
-                ZIconButton {
-                    iconName: "close"
-                    iconSize: 16
-                    tooltip: I18n.t("Đóng", "Close")
-                    onClicked: notesPopup.close()
-                }
-            }
+                ZScrollView {
+                    id: notesScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    contentWidth: availableWidth
 
-            ZScrollView {
-                id: notesScroll
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                contentWidth: availableWidth
-
-                ZText {
-                    width: notesScroll.contentWidth
-                    text: ZaloClient.updates.updateNotes
-                    wrapMode: Text.WordWrap
-                    lineHeight: 1.2
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                ZButton {
-                    variant: "secondary"
-                    iconName: "open_external"
-                    text: I18n.t("Trang phát hành", "Release page")
-                    onClicked: ZaloClient.openExternalUrl(ZaloClient.updates.updateUrl)
+                    ZText {
+                        width: notesScroll.contentWidth
+                        text: ZaloClient.updates.updateNotes
+                        wrapMode: Text.WordWrap
+                        lineHeight: 1.2
+                    }
                 }
 
-                Item { Layout.fillWidth: true }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
 
-                ZButton {
-                    visible: ZaloClient.updates.updateAvailable && !ZaloClient.updates.updatingApp && !ZaloClient.updates.updateInstalledRestartRequired
-                    text: ZaloClient.updates.canInAppUpdate ? I18n.t("Cập nhật", "Update") : I18n.t("Tải về", "Download")
-                    onClicked: {
-                        notesPopup.close();
-                        if (ZaloClient.updates.canInAppUpdate) ZaloClient.updates.installAvailableUpdate();
-                        else ZaloClient.openExternalUrl(ZaloClient.updates.updateUrl);
+                    ZButton {
+                        variant: "secondary"
+                        iconName: "open_external"
+                        text: I18n.t("Trang phát hành", "Release page")
+                        onClicked: ZaloClient.links.openExternalUrl(ZaloClient.updates.updateUrl)
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    ZButton {
+                        visible: ZaloClient.updates.updateAvailable && !ZaloClient.updates.updatingApp && !ZaloClient.updates.updateInstalledRestartRequired
+                        text: ZaloClient.updates.canInAppUpdate ? I18n.t("Cập nhật", "Update") : I18n.t("Tải về", "Download")
+                        onClicked: {
+                            notesPopup.close();
+                            if (ZaloClient.updates.canInAppUpdate) ZaloClient.updates.installAvailableUpdate();
+                            else ZaloClient.links.openExternalUrl(ZaloClient.updates.updateUrl);
+                        }
                     }
                 }
             }

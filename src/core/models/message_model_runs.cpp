@@ -2,6 +2,7 @@
 
 #include "base/file_name_policy.h"
 
+#include <QSet>
 #include <QUrl>
 #include <algorithm>
 
@@ -125,16 +126,26 @@ QVector<int> MessageModel::albumRows(const QString& msgId) const {
     const MessageItem& anchor = m_items.at(row);
     const QString layout = groupLayoutIdOf(anchor);
     if (!layout.isEmpty()) {
-        for (int r = 0; r < m_items.size(); ++r) {
-            const MessageItem& m = m_items.at(r);
-            if (m.senderId == anchor.senderId && groupLayoutIdOf(m) == layout) rows.append(r);
+        int first = row;
+        while (first > 0 && m_items.at(first - 1).senderId == anchor.senderId
+               && groupLayoutIdOf(m_items.at(first - 1)) == layout) {
+            --first;
         }
+        int last = row;
+        while (last + 1 < m_items.size() && m_items.at(last + 1).senderId == anchor.senderId
+               && groupLayoutIdOf(m_items.at(last + 1)) == layout) {
+            ++last;
+        }
+        rows.reserve(last - first + 1);
+        for (int r = first; r <= last; ++r) rows.append(r);
         return rows;
     }
     int first = row;
     while (first > 0 && joinsPrevious(first)) --first;
-    rows.append(first);
-    for (int r = first + 1; r < m_items.size() && joinsPrevious(r); ++r) rows.append(r);
+    int last = row;
+    while (last + 1 < m_items.size() && joinsPrevious(last + 1)) ++last;
+    rows.reserve(last - first + 1);
+    for (int r = first; r <= last; ++r) rows.append(r);
     return rows;
 }
 
@@ -185,6 +196,20 @@ QStringList MessageModel::albumUrls(const QString& msgId) const {
         if (!url.isEmpty()) urls.append(url);
     }
     return urls;
+}
+
+QVariantList MessageModel::saveItems(const QStringList& msgIds) const {
+    const QSet<QString> wanted(msgIds.cbegin(), msgIds.cend());
+    QVariantList out;
+    for (const auto& m : m_items) {
+        if (m.isRecalled || !wanted.contains(m.id)) continue;
+        const bool isFile = m.messageType == QLatin1String("file");
+        const QString url = fullMediaUrlOf(m);
+        if (url.isEmpty() || (!isFile && !isMediaEntry(m))) continue;
+        out.append(QVariantMap{{"url", url}, {"isVideo", m.messageType == QLatin1String("video")},
+                               {"isFile", isFile}, {"name", isFile ? m.text : QString()}});
+    }
+    return out;
 }
 
 QVariantList MessageModel::mediaItems() const {

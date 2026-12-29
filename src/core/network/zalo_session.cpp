@@ -81,6 +81,7 @@ ZaloSession::ZaloSession(QNetworkAccessManager* nam, SessionCookieJar* jar, QObj
             m_pingTimer.stop();
             m_realtimeReady = false;
             m_cipherKey.clear();
+            m_cipherKeyBytes.clear();
             m_serverQueues.clear();
             m_pullPages.clear();
             m_pullRequested.clear();
@@ -118,8 +119,11 @@ void ZaloSession::reset() {
     m_wsReconnectTimer.stop();
     disconnectRealtime();
     m_pendingWsFrames.clear();
-    m_photoSendExtras.clear();
+    auto waiters = std::move(m_uploadWaiters);
     m_uploadWaiters.clear();
+    for (auto it = waiters.cbegin(); it != waiters.cend(); ++it) {
+        if (it.value()) it.value()(QJsonObject{});
+    }
     m_inAppLinkWaiters.clear();
     m_earlyFileDone.clear();
     m_pullPages.clear();
@@ -129,6 +133,7 @@ void ZaloSession::reset() {
     m_queueCursorsLoaded = false;
     m_preferredHost.clear();
     m_secretKey.clear();
+    m_secretKeyBytes.clear();
     m_uid.clear();
     m_loginInfo = {};
     m_send2meId.clear();
@@ -438,6 +443,7 @@ void ZaloSession::requestLoginInfo(quint64 gen) {
         m_loginInfo = info;
         m_send2meId = info.value("send2me_id").toString();
         m_secretKey = info.value("zpw_enk").toString();
+        m_secretKeyBytes = QByteArray::fromBase64(m_secretKey.toLatin1());
         m_uid = info.value("uid").toVariant().toString();
         requestServerInfo();
     });
@@ -527,6 +533,9 @@ QStringList ZaloSession::serviceUrls(const QString& service) const {
     }
     if (urls.isEmpty() && service == QLatin1String("aext")) {
         urls = QJsonArray{QStringLiteral("https://aextra-wpa.chat.zalo.me")};
+    }
+    if (urls.isEmpty() && service == QLatin1String("voice_call")) {
+        urls = QJsonArray{QStringLiteral("https://voicecall-wpa.zaloapp.com")};
     }
     QStringList out;
     for (const QJsonValue& v : urls) {
@@ -641,7 +650,7 @@ void ZaloSession::sendApi(const QString& service, const QString& path, bool post
 
     const bool rawParams = extraQuery.contains("__raw_params");
     const QString encrypted = ZaloCrypto::encodeAES(
-        m_secretKey, rawParams ? extraQuery.value("__raw_params").toUtf8() : compactJson(params).toUtf8());
+        QByteArrayView(m_secretKeyBytes), rawParams ? extraQuery.value("__raw_params").toUtf8() : compactJson(params).toUtf8());
     const bool paramsInQuery = !post || extraQuery.value("__params_in_query") == "1";
     QList<QPair<QString, QString>> query;
     for (auto it = extraQuery.cbegin(); it != extraQuery.cend(); ++it) {
@@ -669,7 +678,9 @@ void ZaloSession::sendApi(const QString& service, const QString& path, bool post
             || netError == QNetworkReply::HostNotFoundError
             || netError == QNetworkReply::ProxyConnectionRefusedError
             || netError == QNetworkReply::TemporaryNetworkFailureError;
-        const bool mayHaveLanded = post && status == 0 && netError != QNetworkReply::NoError && !connectPhase;
+        const bool startsCall = service == QLatin1String("voice_call")
+            && (path.endsWith(QLatin1String("/requestcall")) || path.endsWith(QLatin1String("/request")));
+        const bool mayHaveLanded = (post || startsCall) && status == 0 && netError != QNetworkReply::NoError && !connectPhase;
         if ((reply->error() != QNetworkReply::NoError || status == 404 || status == 429)
             && transient && !mayHaveLanded && attempt + 1 < maxAttempts) {
             reply->deleteLater();
@@ -697,27 +708,35 @@ void ZaloSession::handleApiReply(QNetworkReply* reply, Callback cb) {
         cb(false, {}, reply->errorString(), -1);
         return;
     }
-    const QJsonObject outer = QJsonDocument::fromJson(reply->readAll()).object();
-    const int outerCode = outer.value("error_code").toInt(-1);
-    if (outerCode != 0) {
-        cb(false, parseMaybeJsonString(outer.value("data")), outer.value("error_message").toString(), outerCode);
-        return;
-    }
-    const QJsonValue rawData = outer.value("data");
-    if (!rawData.isString()) {
-        cb(true, rawData, QString(), 0);
-        return;
-    }
+    const QByteArray rawBytes = reply->readAll();
     struct DecodedApiReply {
+        bool outerError{false};
+        int outerCode{-1};
+        bool encrypted{false};
         bool ok{false};
         bool innerEmpty{true};
         int innerCode{-1};
         QJsonValue data;
         QString errMsg;
     };
-    const auto decodePayload = [](const auto& key, const QString& payload) {
+    const auto decodeRaw = [](const QString& key, const QByteArray& bytes) {
         DecodedApiReply res;
-        const QByteArray plain = ZaloCrypto::decodeAES(key, payload, &res.ok);
+        const QJsonObject outer = QJsonDocument::fromJson(bytes).object();
+        res.outerCode = outer.value("error_code").toInt(-1);
+        if (res.outerCode != 0) {
+            res.outerError = true;
+            res.data = parseMaybeJsonString(outer.value("data"));
+            res.errMsg = outer.value("error_message").toString();
+            return res;
+        }
+        const QJsonValue rawData = outer.value("data");
+        if (!rawData.isString()) {
+            res.ok = true;
+            res.data = rawData;
+            return res;
+        }
+        res.encrypted = true;
+        const QByteArray plain = ZaloCrypto::decodeAES(key, rawData.toString(), &res.ok);
         const QJsonObject inner = QJsonDocument::fromJson(plain).object();
         res.innerEmpty = inner.isEmpty();
         if (!res.ok || res.innerEmpty) return res;
@@ -727,6 +746,14 @@ void ZaloSession::handleApiReply(QNetworkReply* reply, Callback cb) {
         return res;
     };
     const auto dispatchReply = [](const Callback& fn, const DecodedApiReply& res) {
+        if (res.outerError) {
+            fn(false, res.data, res.errMsg, res.outerCode);
+            return;
+        }
+        if (!res.encrypted) {
+            fn(true, res.data, QString(), 0);
+            return;
+        }
         if (!res.ok || res.innerEmpty) {
             fn(false, {}, QStringLiteral("decrypt_failed"), -1);
             return;
@@ -737,13 +764,12 @@ void ZaloSession::handleApiReply(QNetworkReply* reply, Callback cb) {
         }
         fn(true, res.data, QString(), 0);
     };
-    const QString encoded = rawData.toString();
-    if (encoded.size() > 32768) {
+    if (rawBytes.size() > 32768) {
         const auto secretKey = m_secretKey;
         const quint64 gen = m_sessionGen;
         QPointer<ZaloSession> self(this);
-        QThreadPool::globalInstance()->start([self, secretKey, gen, encoded, cb, decodePayload, dispatchReply]() {
-            const DecodedApiReply res = decodePayload(secretKey, encoded);
+        QThreadPool::globalInstance()->start([self, secretKey, gen, rawBytes, cb, decodeRaw, dispatchReply]() {
+            const DecodedApiReply res = decodeRaw(secretKey, rawBytes);
             QObject* app = QCoreApplication::instance();
             if (!app) return;
             QMetaObject::invokeMethod(
@@ -760,12 +786,11 @@ void ZaloSession::handleApiReply(QNetworkReply* reply, Callback cb) {
         });
         return;
     }
-    dispatchReply(cb, decodePayload(m_secretKey, encoded));
+    dispatchReply(cb, decodeRaw(m_secretKey, rawBytes));
 }
 
-void ZaloSession::applyUrgency(QJsonObject& params) {
-    if (m_nextUrgency == 1 || m_nextUrgency == 2) params.insert("metaData", QJsonObject{{"urgency", m_nextUrgency}});
-    m_nextUrgency = 0;
+void ZaloSession::applyUrgency(QJsonObject& params, int urgency) {
+    if (urgency == 1 || urgency == 2) params.insert("metaData", QJsonObject{{"urgency", urgency}});
 }
 
 int ZaloSession::sharefileSetting(const char* key, int fallback) const {
@@ -774,13 +799,8 @@ int ZaloSession::sharefileSetting(const char* key, int fallback) const {
 }
 
 void ZaloSession::sendAttachment(const QString& threadId, bool isGroup, const QString& filePath,
-                                 const QString& caption, Callback cb, const QString& sendClientId, qint64 ttl) {
-    if (!sendClientId.isEmpty() && m_photoSendExtras.contains(sendClientId)) {
-        cb = [this, done = std::move(cb), sendClientId](bool ok, const QJsonValue& data, const QString& error, int code) {
-            m_photoSendExtras.remove(sendClientId);
-            done(ok, data, error, code);
-        };
-    }
+                                 const QString& caption, Callback cb, const QString& sendClientId, qint64 ttl,
+                                 const QJsonObject& photoExtras) {
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         cb(false, {}, QStringLiteral("file_unreadable"), -1);
@@ -812,7 +832,7 @@ void ZaloSession::sendAttachment(const QString& threadId, bool isGroup, const QS
     }
     const UploadKind kind = isImage ? UploadKind::Photo : (isVideo ? UploadKind::Video : UploadKind::File);
     uploadChunks(threadId, isGroup, filePath, info.fileName(), kind,
-                 size.width(), size.height(), caption, cb, sendClientId, ttl);
+                 size.width(), size.height(), caption, cb, sendClientId, ttl, photoExtras);
 }
 
 ZaloSession::GifUpload ZaloSession::prepareGifUpload(const QString& filePath) {
@@ -884,7 +904,7 @@ void ZaloSession::sendPreparedGif(const QString& threadId, bool isGroup, const Q
     const qint64 clientId = sendClientId.isEmpty() ? QDateTime::currentMSecsSinceEpoch() : sendClientId.toLongLong();
     const quint64 gen = m_sessionGen;
     const QString thumbEnc = ZaloCrypto::encodeAES(
-        m_secretKey, compactJson(QJsonObject{{"clientId", clientId}, {"imei", m_imei}}).toUtf8());
+        QByteArrayView(m_secretKeyBytes), compactJson(QJsonObject{{"clientId", clientId}, {"imei", m_imei}}).toUtf8());
     QNetworkRequest thumbReq(makeUrl(base + QStringLiteral("/api/message/upthumb?"),
                                      {qMakePair(QStringLiteral("params"), thumbEnc)}));
     applyHeaders(thumbReq, false);
@@ -901,13 +921,17 @@ void ZaloSession::sendPreparedGif(const QString& threadId, bool isGroup, const Q
     const QString checksum = prepared.checksum;
     const int gifW = width > 0 ? width : (prepared.frameSize.width() > 0 ? prepared.frameSize.width() : 320);
     const int gifH = height > 0 ? height : (prepared.frameSize.height() > 0 ? prepared.frameSize.height() : 240);
-    connect(thumbReply, &QNetworkReply::finished, this, [=, this]() {
+    connect(thumbReply, &QNetworkReply::finished, this,
+            [this, thumbReply, gen, cb, clientId, fileName, totalSize, gifW, gifH, caption, ttl, checksum, isGroup,
+             threadId, base, gifBytes]() {
         if (gen != m_sessionGen) {
             thumbReply->deleteLater();
             cb(false, {}, QStringLiteral("not_logged_in"), -1);
             return;
         }
-        handleApiReply(thumbReply, [=, this](bool ok, const QJsonValue& data, const QString& err, int code) {
+        handleApiReply(thumbReply,
+                       [this, gen, cb, clientId, fileName, totalSize, gifW, gifH, caption, ttl, checksum, isGroup,
+                        threadId, base, gifBytes](bool ok, const QJsonValue& data, const QString& err, int code) {
             if (gen != m_sessionGen) {
                 cb(false, {}, QStringLiteral("not_logged_in"), -1);
                 return;
@@ -937,7 +961,7 @@ void ZaloSession::sendPreparedGif(const QString& threadId, bool isGroup, const Q
             } else {
                 params["toid"] = threadId;
             }
-            const QString enc = ZaloCrypto::encodeAES(m_secretKey, compactJson(params).toUtf8());
+            const QString enc = ZaloCrypto::encodeAES(QByteArrayView(m_secretKeyBytes), compactJson(params).toUtf8());
             const QString path = isGroup ? QStringLiteral("/api/group/gif?") : QStringLiteral("/api/message/gif?");
             QNetworkRequest req(makeUrl(base + path,
                                         {qMakePair(QStringLiteral("nretry"), QStringLiteral("0")),
@@ -981,7 +1005,8 @@ void ZaloSession::sendVoice(const QString& threadId, bool isGroup, const QString
 
 void ZaloSession::uploadChunks(const QString& threadId, bool isGroup, const QString& filePath,
                                const QString& fileName, UploadKind kind, int width, int height, const QString& caption,
-                               Callback cb, const QString& sendClientId, qint64 ttl) {
+                               Callback cb, const QString& sendClientId, qint64 ttl,
+                               const QJsonObject& photoExtras) {
     const bool isProduct = kind == UploadKind::ProductPhoto;
     const bool isImage = kind == UploadKind::Photo || isProduct;
     auto source = std::make_shared<QFile>(filePath);
@@ -1028,6 +1053,7 @@ void ZaloSession::uploadChunks(const QString& threadId, bool isGroup, const QStr
     auto hashedChunk = std::make_shared<int>(0);
     auto uploadOne = std::make_shared<std::function<void(int)>>();
     const std::weak_ptr<std::function<void(int)>> weakUpload = uploadOne;
+    QPointer<ZaloSession> self(this);
     *uploadOne = [=, this](int index) {
         if (gen != m_sessionGen) {
             cb(false, {}, QStringLiteral("not_logged_in"), -1);
@@ -1035,110 +1061,127 @@ void ZaloSession::uploadChunks(const QString& threadId, bool isGroup, const QStr
         }
         const auto keep = weakUpload.lock();
         if (!keep) return;
-        QJsonObject params = baseParams;
-        params["chunkId"] = index + 1;
-        const QString encrypted = ZaloCrypto::encodeAES(m_secretKey, compactJson(params).toUtf8());
-        QList<QPair<QString, QString>> query;
-        if (!isProduct) query.append(qMakePair(QStringLiteral("type"), QString(isGroup ? "11" : "2")));
-        query.append(qMakePair(QStringLiteral("params"), encrypted));
-        QNetworkRequest req(makeUrl(uploadUrl, query));
-        applyHeaders(req, false);
-        req.setHeader(QNetworkRequest::ContentTypeHeader, QVariant());
-
-        auto* multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
-        QHttpPart part;
-        part.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
-        part.setHeader(QNetworkRequest::ContentDispositionHeader,
-                       QStringLiteral("form-data; name=\"chunkContent\"; filename=\"%1\"")
-                           .arg(sanitizeUploadFilename(fileName)));
-        QByteArray chunk;
-        if (source->seek(qint64(index) * chunkSize)) chunk = source->read(chunkSize);
-        if (chunk.isEmpty()) {
-            delete multi;
-            cb(false, {}, QStringLiteral("file_unreadable"), -1);
-            return;
-        }
-        if (!isImage && *hashedChunk == index) {
-            md5->addData(chunk);
-            ++(*hashedChunk);
-        }
-        part.setBody(chunk);
-        multi->append(part);
-
-        QNetworkReply* reply = m_nam->post(req, multi);
-        multi->setParent(reply);
-        connect(reply, &QNetworkReply::finished, this, [=, this]() {
-            if (gen != m_sessionGen) {
-                reply->deleteLater();
-                cb(false, {}, QStringLiteral("not_logged_in"), -1);
-                return;
+        QThreadPool::globalInstance()->start([=, this]() {
+            QByteArray chunk;
+            if (source->seek(qint64(index) * chunkSize)) chunk = source->read(chunkSize);
+            if (!chunk.isEmpty() && !isImage && *hashedChunk == index) {
+                md5->addData(chunk);
+                ++(*hashedChunk);
             }
-            handleApiReply(reply, [=, this](bool ok, const QJsonValue& data, const QString& error, int code) {
-                if (gen != m_sessionGen) {
-                    cb(false, {}, QStringLiteral("not_logged_in"), -1);
-                    return;
-                }
-                if (!ok) {
-                    cb(false, {}, error, code);
-                    return;
-                }
-                if (index + 1 < totalChunk) {
-                    (*keep)(index + 1);
-                    return;
-                }
-                const QJsonObject res = data.toObject();
-                if (isProduct) {
-                    source->close();
-                    if (res.value("normalUrl").toString().isEmpty() && res.value("hdUrl").toString().isEmpty()) {
-                        cb(false, {}, QStringLiteral("upload_rejected"), -1);
+            QObject* app = QCoreApplication::instance();
+            if (!app) return;
+            QMetaObject::invokeMethod(
+                app,
+                [=, this]() {
+                    if (!self) return;
+                    if (gen != self->m_sessionGen) {
+                        cb(false, {}, QStringLiteral("not_logged_in"), -1);
                         return;
                     }
-                    cb(true, res, {}, 0);
-                    return;
-                }
-                if (isImage) {
-                    QJsonObject send{
-                        {"photoId", res.value("photoId")},
-                        {"clientId", QString::number(clientId)},
-                        {"desc", caption},
-                        {"width", width},
-                        {"height", height},
-                        {"rawUrl", res.value("normalUrl")},
-                        {"hdUrl", res.value("hdUrl")},
-                        {"thumbUrl", res.value("thumbUrl")},
-                        {"hdSize", QString::number(totalSize)},
-                        {"zsource", -1},
-                        {"ttl", ttl},
-                        {"jcp", "{\"convertible\":\"jxl\"}"},
-                    };
-                    const QJsonObject albumProps = m_photoSendExtras.take(QString::number(clientId));
-                    for (auto it = albumProps.constBegin(); it != albumProps.constEnd(); ++it) send.insert(it.key(), it.value());
-                    if (isGroup) {
-                        send["grid"] = threadId;
-                        send["oriUrl"] = res.value("normalUrl");
-                    } else {
-                        send["toid"] = threadId;
-                        send["normalUrl"] = res.value("normalUrl");
+                    if (chunk.isEmpty()) {
+                        cb(false, {}, QStringLiteral("file_unreadable"), -1);
+                        return;
                     }
-                    const QString cdnUrl = res.value("normalUrl").toString().isEmpty()
-                                               ? res.value("hdUrl").toString()
-                                               : res.value("normalUrl").toString();
-                    apiPost("file", QString("/api/%1/photo_original/send?").arg(isGroup ? "group" : "message"),
-                            send, [cb, cdnUrl](bool ok, const QJsonValue& data, const QString& error, int errorCode) {
-                                QJsonObject out = data.toObject();
-                                if (ok && !cdnUrl.isEmpty()) out["cdnUrl"] = cdnUrl;
-                                cb(ok, out, error, errorCode);
-                            }, {{"nretry", "0"}});
-                    return;
-                }
-                const QString fileId = res.value("fileId").toVariant().toString();
-                if (fileId.isEmpty() || fileId == "-1") {
-                    cb(false, {}, QStringLiteral("upload_rejected"), -1);
-                    return;
-                }
-                const QString checksum = QString::fromLatin1(md5->result().toHex());
-                source->close();
-                auto awaitFileDone = [this, cb, gen](const QString& fid, std::function<void(const QJsonObject&)> onDone) {
+                    QJsonObject params = baseParams;
+                    params["chunkId"] = index + 1;
+                    const QString encrypted = ZaloCrypto::encodeAES(QByteArrayView(m_secretKeyBytes), compactJson(params).toUtf8());
+                    QList<QPair<QString, QString>> query;
+                    if (!isProduct) query.append(qMakePair(QStringLiteral("type"), QString(isGroup ? "11" : "2")));
+                    query.append(qMakePair(QStringLiteral("params"), encrypted));
+                    QNetworkRequest req(makeUrl(uploadUrl, query));
+                    applyHeaders(req, false);
+                    req.setHeader(QNetworkRequest::ContentTypeHeader, QVariant());
+
+                    auto* multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+                    QHttpPart part;
+                    part.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+                    part.setHeader(QNetworkRequest::ContentDispositionHeader,
+                                   QStringLiteral("form-data; name=\"chunkContent\"; filename=\"%1\"")
+                                       .arg(sanitizeUploadFilename(fileName)));
+                    part.setBody(chunk);
+                    multi->append(part);
+
+                    QNetworkReply* reply = m_nam->post(req, multi);
+                    multi->setParent(reply);
+                    connect(reply, &QNetworkReply::finished, this,
+                            [this, reply, gen, cb, index, totalChunk, keep, source, md5, isProduct, isImage, kind,
+                             clientId, sendClientId, caption, width, height, totalSize, ttl, photoExtras, isGroup,
+                             threadId, fileName]() {
+                        if (gen != m_sessionGen) {
+                            reply->deleteLater();
+                            cb(false, {}, QStringLiteral("not_logged_in"), -1);
+                            return;
+                        }
+                        handleApiReply(reply,
+                                       [this, gen, cb, index, totalChunk, keep, source, md5, isProduct, isImage, kind,
+                                        clientId, sendClientId, caption, width, height, totalSize, ttl, photoExtras,
+                                        isGroup, threadId, fileName](bool ok, const QJsonValue& data,
+                                                                     const QString& error, int code) {
+                            if (gen != m_sessionGen) {
+                                cb(false, {}, QStringLiteral("not_logged_in"), -1);
+                                return;
+                            }
+                            if (!ok) {
+                                cb(false, {}, error, code);
+                                return;
+                            }
+                            if (index + 1 < totalChunk) {
+                                (*keep)(index + 1);
+                                return;
+                            }
+                            const QJsonObject res = data.toObject();
+                            if (isProduct) {
+                                source->close();
+                                if (res.value("normalUrl").toString().isEmpty() && res.value("hdUrl").toString().isEmpty()) {
+                                    cb(false, {}, QStringLiteral("upload_rejected"), -1);
+                                    return;
+                                }
+                                cb(true, res, {}, 0);
+                                return;
+                            }
+                            if (isImage) {
+                                QJsonObject send{
+                                    {"photoId", res.value("photoId")},
+                                    {"clientId", QString::number(clientId)},
+                                    {"desc", caption},
+                                    {"width", width},
+                                    {"height", height},
+                                    {"rawUrl", res.value("normalUrl")},
+                                    {"hdUrl", res.value("hdUrl")},
+                                    {"thumbUrl", res.value("thumbUrl")},
+                                    {"hdSize", QString::number(totalSize)},
+                                    {"zsource", -1},
+                                    {"ttl", ttl},
+                                    {"jcp", "{\"convertible\":\"jxl\"}"},
+                                };
+                                for (auto it = photoExtras.constBegin(); it != photoExtras.constEnd(); ++it)
+                                    send.insert(it.key(), it.value());
+                                if (isGroup) {
+                                    send["grid"] = threadId;
+                                    send["oriUrl"] = res.value("normalUrl");
+                                } else {
+                                    send["toid"] = threadId;
+                                    send["normalUrl"] = res.value("normalUrl");
+                                }
+                                const QString cdnUrl = res.value("normalUrl").toString().isEmpty()
+                                                           ? res.value("hdUrl").toString()
+                                                           : res.value("normalUrl").toString();
+                                apiPost("file", QString("/api/%1/photo_original/send?").arg(isGroup ? "group" : "message"),
+                                        send, [cb, cdnUrl](bool ok, const QJsonValue& data, const QString& error, int errorCode) {
+                                            QJsonObject out = data.toObject();
+                                            if (ok && !cdnUrl.isEmpty()) out["cdnUrl"] = cdnUrl;
+                                            cb(ok, out, error, errorCode);
+                                        }, {{"nretry", "0"}});
+                                return;
+                            }
+                            const QString fileId = res.value("fileId").toVariant().toString();
+                            if (fileId.isEmpty() || fileId == "-1") {
+                                cb(false, {}, QStringLiteral("upload_rejected"), -1);
+                                return;
+                            }
+                            const QString checksum = QString::fromLatin1(md5->result().toHex());
+                            source->close();
+                            auto awaitFileDone = [this, cb, gen](const QString& fid, std::function<void(const QJsonObject&)> onDone) {
                     if (gen != m_sessionGen) {
                         cb(false, {}, QStringLiteral("not_logged_in"), -1);
                         return;
@@ -1158,7 +1201,7 @@ void ZaloSession::uploadChunks(const QString& threadId, bool isGroup, const QStr
                     });
                 };
                 if (kind == UploadKind::Voice) {
-                    awaitFileDone(fileId, [=, this](const QJsonObject& fileData) {
+                    awaitFileDone(fileId, [this, gen, cb, totalSize, ttl, sendClientId, isGroup, threadId](const QJsonObject& fileData) {
                         if (gen != m_sessionGen) {
                             cb(false, {}, QStringLiteral("not_logged_in"), -1);
                             return;
@@ -1194,7 +1237,11 @@ void ZaloSession::uploadChunks(const QString& threadId, bool isGroup, const QStr
                     });
                     return;
                 }
-                awaitFileDone(fileId, [=, this](const QJsonObject& fileData) {
+                awaitFileDone(fileId, [this, gen, cb, fileId, checksum, fileName, totalSize, res, ttl, isGroup, threadId](const QJsonObject& fileData) {
+                    if (gen != m_sessionGen) {
+                        cb(false, {}, QStringLiteral("not_logged_in"), -1);
+                        return;
+                    }
                     const QString fileUrl = fileData.value("url").toString();
                     QJsonObject send{
                         {"fileId", fileId},
@@ -1214,8 +1261,11 @@ void ZaloSession::uploadChunks(const QString& threadId, bool isGroup, const QStr
                     send[isGroup ? "grid" : "toid"] = threadId;
                     apiPost("file", QString("/api/%1/asyncfile/msg?").arg(isGroup ? "group" : "message"),
                             send, cb, {{"nretry", "0"}});
+                        });
+                    });
                 });
-            });
+            },
+            Qt::QueuedConnection);
         });
     };
     (*uploadOne)(0);
@@ -1275,8 +1325,9 @@ void ZaloSession::uploadProductPhoto(const QString& filePath, Callback cb) {
 
 void ZaloSession::uploadProfileAvatar(const QString& imagePath, Callback cb) {
     QPointer<ZaloSession> self(this);
-    avatarJpegAsync(imagePath, [self, cb](bool ok, const QByteArray& jpeg, const QSize& size) {
-        if (!self) return;
+    const quint64 gen = m_sessionGen;
+    avatarJpegAsync(imagePath, [self, gen, cb](bool ok, const QByteArray& jpeg, const QSize& size) {
+        if (!self || gen != self->m_sessionGen) return;
         const QString base = self->avatarUploadBase(ok, cb);
         if (base.isEmpty()) return;
         const QJsonObject dims{{"width", size.width()}, {"height", size.height()}};
@@ -1294,8 +1345,9 @@ void ZaloSession::uploadProfileAvatar(const QString& imagePath, Callback cb) {
 
 void ZaloSession::uploadGroupAvatar(const QString& groupId, const QString& imagePath, Callback cb) {
     QPointer<ZaloSession> self(this);
-    avatarJpegAsync(imagePath, [self, groupId, cb](bool ok, const QByteArray& jpeg, const QSize& size) {
-        if (!self) return;
+    const quint64 gen = m_sessionGen;
+    avatarJpegAsync(imagePath, [self, gen, groupId, cb](bool ok, const QByteArray& jpeg, const QSize& size) {
+        if (!self || gen != self->m_sessionGen) return;
         const QString base = self->avatarUploadBase(ok, cb);
         if (base.isEmpty()) return;
         const QJsonObject params{
@@ -1312,7 +1364,7 @@ void ZaloSession::uploadGroupAvatar(const QString& groupId, const QString& image
 
 void ZaloSession::postMultipartFile(const QString& url, const QJsonObject& params, const QByteArray& content,
                                    Callback cb) {
-    const QString encrypted = ZaloCrypto::encodeAES(m_secretKey, compactJson(params).toUtf8());
+    const QString encrypted = ZaloCrypto::encodeAES(QByteArrayView(m_secretKeyBytes), compactJson(params).toUtf8());
     QNetworkRequest req(makeUrl(url, {qMakePair(QStringLiteral("params"), encrypted)}));
     applyHeaders(req, false);
     req.setHeader(QNetworkRequest::ContentTypeHeader, QVariant());
@@ -1322,9 +1374,16 @@ void ZaloSession::postMultipartFile(const QString& url, const QJsonObject& param
     part.setHeader(QNetworkRequest::ContentDispositionHeader, QStringLiteral("form-data; name=\"fileContent\"; filename=\"blob\""));
     part.setBody(content);
     multi->append(part);
+    const quint64 gen = m_sessionGen;
     QNetworkReply* reply = m_nam->post(req, multi);
     multi->setParent(reply);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, cb]() { handleApiReply(reply, cb); });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, gen, cb]() {
+        if (gen != m_sessionGen) {
+            reply->deleteLater();
+            return;
+        }
+        handleApiReply(reply, cb);
+    });
 }
 
 }

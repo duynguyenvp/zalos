@@ -204,6 +204,18 @@ private slots:
                 if (property.metaType() == QMetaType::fromType<QColor>())
                     colors.insert(QString::fromLatin1(property.name()), property.read(&theme).value<QColor>());
             }
+            const std::initializer_list<std::pair<const char*, QColor (ThemeManager::*)() const>> drawnOnly{
+                {"pinnedHoverColor", &ThemeManager::pinnedHoverColor},
+                {"disabledButtonFillColor", &ThemeManager::disabledButtonFillColor},
+                {"disabledButtonTextColor", &ThemeManager::disabledButtonTextColor},
+                {"secondaryButtonFillColor", &ThemeManager::secondaryButtonFillColor},
+                {"secondaryButtonHoverColor", &ThemeManager::secondaryButtonHoverColor},
+                {"secondaryButtonBorderColor", &ThemeManager::secondaryButtonBorderColor},
+                {"secondaryButtonTextColor", &ThemeManager::secondaryButtonTextColor},
+                {"tonalButtonFillColor", &ThemeManager::tonalButtonFillColor},
+                {"tonalButtonHoverColor", &ThemeManager::tonalButtonHoverColor},
+                {"tonalButtonTextColor", &ThemeManager::tonalButtonTextColor}};
+            for (const auto& [name, read] : drawnOnly) colors.insert(QString::fromLatin1(name), (theme.*read)());
             return colors;
         };
         const auto portal = [](ThemeManager& theme, const QString& key, const QVariant& value) {

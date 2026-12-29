@@ -1,4 +1,5 @@
 #include "base/epoch_time.h"
+#include "network/conversation_actions.h"
 #include "network/group_admin.h"
 #include "network/hidden_chats.h"
 #include "network/pin_board.h"
@@ -10,6 +11,9 @@
 #include "reaction_board.h"
 #include "bank_catalog.h"
 #include "read_state.h"
+#include "held_notices.h"
+#include "incoming_batch.h"
+#include "reminder_board.h"
 #include "base/app_settings.h"
 #include "base/json_view.h"
 #include "guarded_network_access_manager.h"
@@ -23,6 +27,26 @@
 namespace Zalos::Core::Network {
 
 using namespace Detail;
+
+namespace {
+
+constexpr qint64 kMinuteMs = 60000;
+
+QString reminderKey(const QString& groupId, const QString& reminderId, qint64 minute) {
+    return groupId + QLatin1Char('|') + reminderId + QLatin1Char('|') + QString::number(minute);
+}
+
+template <typename Entries>
+QString reminderKeyNear(const Entries& entries, const QString& groupId, const QString& reminderId, qint64 ts) {
+    for (const qint64 shift : {0, -1, 1}) {
+        const QString key = reminderKey(groupId, reminderId, ts / kMinuteMs + shift);
+        if (entries.contains(key)) return key;
+    }
+    return {};
+}
+
+}
+
 void ZaloClient::resyncAfterReconnect() {
     if (!m_isLoggedIn) return;
     loadAccountData();
@@ -58,9 +82,12 @@ void ZaloClient::backfillReceipts() {
         const bool isGroup = isGroupThread(convId);
         QStringList members;
         if (isGroup) {
-            const auto roster = m_groupRosters.constFind(convId);
-            if (roster == m_groupRosters.constEnd()) continue;
-            for (const QString& uid : roster->members) {
+            const QStringList roster = m_groupRosters.value(convId).members;
+            if (roster.isEmpty()) {
+                requestGroupRoster(convId);
+                continue;
+            }
+            for (const QString& uid : roster) {
                 if (!uid.isEmpty() && uid != m_myUid) members.append(uid);
             }
         }
@@ -85,12 +112,16 @@ void ZaloClient::refreshMyCloud() {
     fetchInitialConversationHistory(cloudId);
 }
 
+QString ZaloClient::systemNoticeId(const QString& threadId, const QString& text, qint64 ts) {
+    return QStringLiteral("sys-%1-%2-%3").arg(threadId).arg(ts).arg(qHash(text), 0, 16);
+}
+
 void ZaloClient::addSystemNotice(const QString& threadId, bool isGroup, const QString& text, qint64 ts,
                                  const QVariantMap& extra) {
     if (threadId.isEmpty() || text.isEmpty() || isGroupChatDeleted(threadId)) return;
     if (ts < kMinPlausibleEpochMs) ts = QDateTime::currentMSecsSinceEpoch();
     Models::MessageItem notice;
-    notice.id = QStringLiteral("sys-%1-%2-%3").arg(threadId).arg(ts).arg(qHash(text), 0, 16);
+    notice.id = systemNoticeId(threadId, text, ts);
     notice.messageType = QStringLiteral("system");
     notice.senderId = QStringLiteral("system");
     notice.text = text;
@@ -105,6 +136,7 @@ void ZaloClient::addSystemNotice(const QString& threadId, bool isGroup, const QS
 
 void ZaloClient::handleRemoteDeletes(const QJsonArray& entries, const QString& actor, bool isGroup) {
     const bool ownActor = actor == QLatin1String("0") || (!m_myUid.isEmpty() && actor == m_myUid);
+    bool changed = false;
     for (const QJsonValue& v : entries) {
         const QJsonObject e = v.toObject();
         const QString from = idOf(e.value("uidFrom"));
@@ -114,29 +146,98 @@ void ZaloClient::handleRemoteDeletes(const QJsonArray& entries, const QString& a
         if (thread.isEmpty() || target.isEmpty()) continue;
         const int type = e.value("type").toInt();
         if ((type == 2 || type == 4) && !ownActor) continue;
+        changed = true;
         if (type == 2 || type == 4) {
-            m_messageModel->removeMessagesUpTo(thread, target);
-            deleteLocalHistoryAsync(thread, target, false, [](bool) {});
-            revalidateReplyTarget();
-            m_reactionBoard->refreshUnread();
-            if (m_messageModel->threadSize(thread) == 0) {
-                if (thread == m_currentConvId) openWelcomeScreen();
-                m_conversationModel->removeConversation(thread);
-                m_cacheMerged.remove(thread);
-                deleteLocalHistoryAsync(thread, QString(), true, [](bool) {});
-            }
+            m_heldNotices->forgetUpTo(thread, target);
+            clearThreadUpTo(thread, target);
         } else {
+            m_heldNotices->forget(thread, target);
             m_messageModel->removeMessage(thread, target);
             m_rawMessages.remove(target);
             if (m_offlineStore) m_offlineStore->deleteMessage(target);
             if (m_mediaArchive) m_mediaArchive->removeForMessage(thread, target);
-            revalidateReplyTarget();
-            m_reactionBoard->refreshUnread();
         }
+    }
+    if (changed) {
+        revalidateReplyTarget();
+        m_reactionBoard->refreshUnread();
     }
 }
 
-void ZaloClient::handleGroupControl(const QString& act, const QJsonObject& data) {
+void ZaloClient::clearThreadUpTo(const QString& threadId, const QString& lastMsgId) {
+    m_messageModel->removeMessagesUpTo(threadId, lastMsgId);
+    deleteLocalHistoryAsync(threadId, lastMsgId, false, [this, threadId, gen = m_logoutGen](bool ok) {
+        const bool cached = cacheUsable();
+        if ((!ok && cached) || gen != m_logoutGen) return;
+        const auto& shown = m_messageModel->threadOf(threadId);
+        const bool keeps = std::any_of(shown.cbegin(), shown.cend(), [](const Models::MessageItem& item) {
+            return !item.id.startsWith(QLatin1String("sys-"));
+        });
+        if (keeps || (cached && !m_offlineStore->dropEmptyConversation(threadId))) return;
+        forgetConversation(threadId);
+        m_cacheMerged.remove(threadId);
+        m_reactionBoard->refreshUnread();
+    });
+}
+
+void ZaloClient::handleReminderDue(const QString& groupId, const QJsonObject& data, bool replayed) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const ReminderBoard::Due due = ReminderBoard::dueFromJson(data, now);
+    if ((due.id.isEmpty() && due.title.isEmpty()) || (due.at == 0 && replayed)) return;
+    const qint64 at = due.at > 0 ? due.at : now;
+    const QString event = reminderKey(groupId, due.id.isEmpty() ? due.title : due.id, at / kMinuteMs) + QLatin1Char('|')
+                          + QString::number(static_cast<int>(due.lead));
+    if (m_reminderEvents.contains(event)) return;
+    m_reminderEvents.insert(event);
+
+    const QString head = due.lead == ReminderBoard::Lead::HalfHour ? L("Nhắc hẹn - 30 phút nữa", "Reminder - In 30 minutes")
+                         : due.lead == ReminderBoard::Lead::Day    ? L("Nhắc hẹn - 1 ngày nữa", "Reminder - In 1 day")
+                                                                   : L("Nhắc hẹn", "Reminder");
+    const QString text = due.title.isEmpty() ? head : head + QStringLiteral(": \"") + due.title + QLatin1Char('"');
+    const bool alert = !replayed || now - at < 2 * kMinuteMs;
+    QTimer::singleShot(m_reminderWaitMs, this, [this, gen = m_logoutGen, groupId, id = due.id, text, at, alert]() {
+        if (gen == m_logoutGen) postReminderNotice(groupId, id, text, at, alert);
+    });
+}
+
+void ZaloClient::postReminderNotice(const QString& groupId, const QString& reminderId, const QString& text, qint64 at, bool alert) {
+    if (isGroupChatDeleted(groupId) || !reminderKeyNear(m_reminderCards, groupId, reminderId, at).isEmpty()) return;
+    Models::MessageItem row;
+    row.id = systemNoticeId(groupId, text, at);
+    if (m_messageModel->contains(groupId, row.id)) return;
+    if (m_offlineStore && !m_offlineStore->savedMessageSenders({row.id}).isEmpty()) return;
+    addSystemNotice(groupId, true, text, at, reminderId.isEmpty() ? QVariantMap{} : QVariantMap{{"reminderEventId", reminderId}});
+    m_reminderNotices.insert(reminderKey(groupId, reminderId, at / kMinuteMs), row.id);
+    if (!alert) return;
+    row.messageType = QStringLiteral("system");
+    row.senderId = QStringLiteral("system");
+    row.text = text;
+    row.ts = at;
+    IncomingBatch batch{.isGroup = true, .isOld = false};
+    queueNotice(batch, groupId, row, text);
+    announceIncoming(batch);
+}
+
+bool ZaloClient::noteReminderCard(const QString& groupId, const Models::MessageItem& item) {
+    if (item.messageType != QLatin1String("ecard")) return false;
+    const QString reminderId = item.extra.value(QStringLiteral("reminderEventId")).toString();
+    if (reminderId.isEmpty()) return false;
+    bool alerted = false;
+    for (const QString& id : {reminderId, QString()}) {
+        m_reminderCards.insert(reminderKey(groupId, id, item.ts / kMinuteMs));
+        const QString key = reminderKeyNear(m_reminderNotices, groupId, id, item.ts);
+        if (key.isEmpty()) continue;
+        const QString noticeId = m_reminderNotices.take(key);
+        m_messageModel->removeMessage(groupId, noticeId);
+        if (m_offlineStore) m_offlineStore->deleteMessage(noticeId);
+        if (m_notifiedMsgIds.value(groupId) != noticeId) continue;
+        m_notifiedMsgIds.insert(groupId, item.id);
+        alerted = true;
+    }
+    return alerted;
+}
+
+void ZaloClient::handleGroupControl(const QString& act, const QJsonObject& data, bool replayed) {
     const QString gid = idOf(data.value("groupId").isUndefined() ? data.value("group_id") : data.value("groupId"));
     if (gid.isEmpty()) return;
     const QString actor = idOf(data.value("sourceId"));
@@ -210,11 +311,13 @@ void ZaloClient::handleGroupControl(const QString& act, const QJsonObject& data)
         addSystemNotice(gid, true, actor.isEmpty() || names.contains(actorName)
                                        ? L("%1 đã tham gia nhóm", "%1 joined the group").arg(who)
                                        : L("%1 đã thêm %2 vào nhóm", "%1 added %2").arg(actorName, who), ts, waveExtra);
+    } else if (act == "remind_topic") {
+        handleReminderDue(gid, data, replayed);
     } else if (act == "join_request") {
         m_groupAdmin->refreshPendingCount(gid);
     } else if (act == "leave" || act == "remove_member" || act == "block_member") {
         if (meAffected) {
-            markThreadReadOnly(gid, QStringLiteral("removed"), ts);
+            markThreadReadOnly(gid, act == "leave" ? QStringLiteral("left") : QStringLiteral("removed"), ts);
             return;
         }
         loadGroupInfo({gid});
@@ -243,9 +346,7 @@ void ZaloClient::handleGroupControl(const QString& act, const QJsonObject& data)
         if (raw.isUndefined()) raw = data.value("data").toObject().value("ttl");
         qint64 ttl = raw.toVariant().toLongLong();
         if (ttl > 0 && ttl < 10000000) ttl *= 1000;
-        if (ttl > 0) m_autoDeleteTtl.insert(gid, ttl);
-        else m_autoDeleteTtl.remove(gid);
-        emit conversationFlagsChanged();
+        m_conversationActions->noteAutoDelete(gid, ttl);
         addSystemNotice(gid, true, ttl > 0
                                        ? L("%1 đã đặt thời gian tự xóa cho tin nhắn là %2", "%1 set disappearing messages to %2")
                                              .arg(actorName, ttlText(ttl))
@@ -271,15 +372,16 @@ void ZaloClient::handleGroupControl(const QString& act, const QJsonObject& data)
 
 void ZaloClient::markThreadReadOnly(const QString& id, const QString& reason, qint64 ts) {
     if (id.isEmpty() || isGroupChatDeleted(id)) return;
-    const bool fresh = m_readOnlyThreads.value(id) != reason;
+    const QString current = m_readOnlyThreads.value(id);
+    const bool disbanded = reason == QLatin1String("disbanded");
+    if (!current.isEmpty() && (current == reason || !disbanded)) return;
     m_readOnlyThreads.insert(id, reason);
     saveReadOnlyThreads();
     dropLockedDraft(id);
-    if (fresh) {
-        addSystemNotice(id, true, reason == QLatin1String("disbanded")
-                                      ? L("Trưởng nhóm đã giải tán nhóm", "The owner disbanded the group")
-                                      : L("Bạn đã được xóa khỏi nhóm", "You were removed from the group"), ts);
-    }
+    addSystemNotice(id, true, disbanded ? L("Trưởng nhóm đã giải tán nhóm", "The owner disbanded the group")
+                              : reason == QLatin1String("left")
+                                  ? L("Bạn đã rời nhóm", "You left the group")
+                                  : L("Bạn đã được xóa khỏi nhóm", "You were removed from the group"), ts);
     if (id == m_currentConvId) emit composerStateChanged();
 }
 
@@ -338,16 +440,17 @@ QString ZaloClient::composerLockReason() const {
 QString ZaloClient::composerLockReasonFor(const QString& convId) const {
     if (convId.isEmpty()) return {};
     if (m_readOnlyThreads.contains(convId)) {
-        if (m_readOnlyThreads.value(convId) == QLatin1String("disbanded")) {
+        const QString reason = m_readOnlyThreads.value(convId);
+        if (reason == QLatin1String("disbanded")) {
             return L("Trưởng nhóm đã giải tán nhóm", "The owner disbanded the group");
         }
-        if (isGroupChatDeleted(convId)) return L("Bạn đã rời nhóm", "You left the group");
+        if (reason == QLatin1String("left") || isGroupChatDeleted(convId)) return L("Bạn đã rời nhóm", "You left the group");
         return L("Bạn đã bị xóa khỏi nhóm", "You were removed from the group");
     }
     if (!isGroupThread(convId)) return {};
     if (m_groupAdmin->settingsOf(convId).value("lockSendMsg").toVariant().toInt() != 1) return {};
     const auto roster = m_groupRosters.constFind(convId);
-    if (roster != m_groupRosters.cend() && (roster->creator == m_myUid || roster->admins.contains(m_myUid))) return {};
+    if (roster == m_groupRosters.cend() || roster->memberKeys.isEmpty() || roster->isManagedBy(m_myUid)) return {};
     return L("Nhóm không cho phép thành viên gửi tin nhắn", "Only admins can send messages in this group");
 }
 
@@ -385,63 +488,34 @@ void ZaloClient::handleSyncControl(const QString& actType, const QString& act, c
         if (const qint64 pollId = groupTopicPollId(obj); pollId > 0) m_polls->refresh(pollId, true);
     }
     if (m_pinBoard->handleControl(act, data)) return;
+    auto scheduleControlRefresh = [this](int flag) {
+        m_controlRefreshPending |= flag;
+        if (m_controlRefreshTimer && !m_controlRefreshTimer->isActive()) m_controlRefreshTimer->start();
+    };
     if (actType == "group") {
-        handleGroupControl(act, obj);
+        handleGroupControl(act, obj, replayed);
     } else if (actType == "alias") {
-        loadAliases();
+        scheduleControlRefresh(RefreshAlias);
     } else if (actType == "profile") {
-        if (act == "update") loadAccountData();
-        else if (act == "online_status") refreshPresence();
+        if (act == "update") scheduleControlRefresh(RefreshAccount);
+        else if (act == "online_status") scheduleControlRefresh(RefreshPresence);
     } else if (actType == "mute") {
-        if (replayed) {
-            requestMuteSnapshot();
-            return;
-        }
-        QString id = normalizeMuteId(idOf(obj.value("toId")));
-        if (id.isEmpty()) id = muteEntryId(obj);
-        if (id.isEmpty()) return;
-        const qint64 muteMode = jsonInt(obj.value("muteMode"));
-        const qint64 duration = jsonInt(obj.value("duration"));
-        ++m_muteSyncEpoch;
-        const bool clears = act != "set" || (duration == 0 && muteMode != 2 && muteMode != 3);
-        if (clears) {
-            m_mutedIds.remove(id);
-            m_muteUntil.remove(id);
-        } else {
-            const MuteWindow window = muteWindowFor(duration, muteMode, jsonInt(obj.value("startTime")),
-                                                    jsonInt(obj.value("systemTime")), jsonInt(obj.value("currentTime")),
-                                                    QDateTime::currentSecsSinceEpoch());
-            if (!window.muted) return;
-            m_mutedIds.insert(id);
-            m_muteUntil.insert(id, window.untilMs);
-        }
-        m_conversationModel->setMuted(id, !clears);
-        if (m_offlineStore && m_conversationModel->contains(id)) m_offlineStore->saveConversation(m_conversationModel->conversation(id));
-        if (id == m_currentConvId) emit currentConversationFlagsChanged();
+        if (replayed) scheduleControlRefresh(RefreshMute);
+        else m_conversationActions->applyRemoteMute(act, obj);
     } else if (actType == "pinned_convers") {
-        const bool pin = obj.value("action").toInt() == 1;
-        for (const QJsonValue& v : obj.value("pinIds").toArray()) {
-            QString raw = idOf(v);
-            const bool isGroup = raw.startsWith('g');
-            if (raw.startsWith('g') || raw.startsWith('u')) raw.remove(0, 1);
-            if (raw.isEmpty()) continue;
-            if (pin) ensureConversation(raw, isGroup);
-            m_conversationModel->setPinned(raw, pin);
-            if (m_offlineStore && m_conversationModel->contains(raw)) m_offlineStore->saveConversation(m_conversationModel->conversation(raw));
-        }
-        emit currentConversationFlagsChanged();
+        m_conversationActions->applyRemotePins(obj.value("pinIds").toArray(), obj.value("action").toInt() == 1);
     } else if (actType == "label_convers") {
         m_labelDebounce->start();
     } else if (actType == "mark_unread") {
         m_readState->applyRemoteMarks(act == "add", obj);
     } else if (actType == "archived_chat") {
-        loadArchivedChats();
+        scheduleControlRefresh(RefreshArchived);
     } else if (actType == "conv_settings") {
-        loadAutoDeleteSettings();
+        scheduleControlRefresh(RefreshAutoDelete);
     } else if (actType == "my_settings") {
-        loadServerSettings();
+        scheduleControlRefresh(RefreshServerSettings);
     } else if (actType == "quick_message") {
-        m_quickMessages->load();
+        scheduleControlRefresh(RefreshQuickMessages);
     }
 }
 

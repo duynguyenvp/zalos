@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -64,8 +63,10 @@ Rectangle {
             Layout.alignment: soundPicker.wideRow ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignLeft
             spacing: Theme.dp(6)
 
-            T.ComboBox {
+            ZComboBox {
                 id: soundCombo
+                measureLabels: false
+                chromeMinimumWidth: Theme.dp(120)
                 Layout.preferredWidth: soundPicker.wideRow
                                        ? Math.min(Theme.dp(230), Math.max(Theme.dp(150), soundPicker.width * 0.42))
                                        : Math.max(Theme.dp(120), Math.min(soundLayout.width - Theme.dp(soundPicker.allowCustomFile ? 76 : 40), Theme.dp(320)))
@@ -74,68 +75,6 @@ Rectangle {
                 textRole: "label"
                 currentIndex: soundPicker.options.count > 0 ? soundPicker.options.indexOfValue(soundPicker.selectedKey) : 0
                 onActivated: function(index: int): void { soundPicker.selectAndPreview(soundPicker.options.valueAt(index)); }
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontBody
-                background: Rectangle {
-                    radius: Theme.radiusSmall
-                    color: soundCombo.hovered ? ThemeManager.controlFillHoverColor : ThemeManager.controlFillColor
-                    border.color: soundCombo.activeFocus ? Theme.zaloBlue : ThemeManager.controlBorderColor
-                    border.width: 1
-                }
-                contentItem: ZText {
-                    leftPadding: Theme.dp(10)
-                    rightPadding: Theme.dp(24)
-                    width: soundCombo.availableWidth
-                    text: soundCombo.displayText
-                    font: soundCombo.font
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                }
-                indicator: ZIcon {
-                    anchors.right: soundCombo.right
-                    anchors.rightMargin: Theme.dp(8)
-                    anchors.verticalCenter: soundCombo.verticalCenter
-                    name: "arrow_down"
-                    size: 14
-                    color: ThemeManager.secondaryTextColor
-                }
-                popup: T.Popup {
-                    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding)
-                    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding)
-                    y: soundCombo.height + Theme.dp(4)
-                    width: soundCombo.width
-                    padding: Theme.dp(4)
-                    contentItem: ListView {
-                        clip: true
-                        implicitHeight: Math.min(Theme.dp(200), contentHeight)
-                        model: soundCombo.popup.visible ? soundCombo.delegateModel : null
-                        currentIndex: soundCombo.highlightedIndex
-                        T.ScrollBar.vertical: ZScrollBar {}
-                    }
-                    background: ZSurface {
-                        border.color: ThemeManager.popupBorderColor
-                        radius: Theme.radiusSmall
-                    }
-                }
-                delegate: T.ItemDelegate {
-                    id: soundDel
-                    required property string label
-                    required property int index
-                    width: soundCombo.width - Theme.dp(8)
-                    height: Theme.dp(32)
-                    highlighted: soundCombo.highlightedIndex === soundDel.index
-                    contentItem: ZText {
-                        text: soundDel.label
-                        color: soundCombo.currentIndex === soundDel.index ? Theme.zaloBlueTonalText : ThemeManager.textColor
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                    }
-                    background: Rectangle {
-                        radius: Theme.dp(4)
-                        color: soundDel.highlighted ? ThemeManager.hoverColor
-                             : (soundCombo.currentIndex === soundDel.index ? ThemeManager.selectedColor : ThemeManager.hoverClearColor)
-                    }
-                }
             }
 
             ZIconButton {

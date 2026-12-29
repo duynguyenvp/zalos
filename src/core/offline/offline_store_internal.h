@@ -64,9 +64,8 @@ public:
         if (dbPath.isEmpty() || !QFileInfo::exists(dbPath)) return;
         m_db = Db::Database::open(dbPath, Db::OpenMode::ReadWriteCreate);
         if (!m_db.isOpen()) return;
-        Db::Query pragmas(m_db);
-        pragmas.exec(QStringLiteral("PRAGMA busy_timeout=5000;"));
-        if (!writable) pragmas.exec(QStringLiteral("PRAGMA query_only=ON;"));
+        m_db.applyOptions({});
+        if (!writable) m_db.exec(u"PRAGMA query_only=ON;");
     }
     WorkerConnection(const WorkerConnection&) = delete;
     WorkerConnection& operator=(const WorkerConnection&) = delete;
@@ -76,6 +75,32 @@ public:
 private:
     Db::Database m_db;
 };
+
+constexpr int kInChunkValues = 500;
+
+template <typename OnRow>
+bool selectInChunks(const Db::Database& db, const QString& prefixSql, const QString& suffixSql, const QStringList& values,
+                    OnRow onRow, const QString& fixedBind = QString()) {
+    for (int start = 0; start < values.size(); start += kInChunkValues) {
+        const int end = qMin(start + kInChunkValues, static_cast<int>(values.size()));
+        const int count = end - start;
+        QStringList marks;
+        marks.reserve(count);
+        for (int i = 0; i < count; ++i) marks.append(QStringLiteral("?"));
+        Db::Query q(db);
+        if (!q.prepare(prefixSql + marks.join(QLatin1Char(',')) + suffixSql)) return false;
+        if (!fixedBind.isEmpty()) q.addBindValue(fixedBind);
+        for (int i = start; i < end; ++i) q.addBindValue(values.at(i));
+        if (!q.exec()) return false;
+        while (q.next()) onRow(q);
+    }
+    return true;
+}
+
+inline bool execInChunks(const Db::Database& db, const QString& prefixSql, const QString& suffixSql,
+                         const QStringList& values, const QString& fixedBind = QString()) {
+    return selectInChunks(db, prefixSql, suffixSql, values, [](const Db::Query&) {}, fixedBind);
+}
 
 inline QStringList mergeSeenUids(const QStringList& existing, const QStringList& incoming) {
     QStringList merged;

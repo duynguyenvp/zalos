@@ -13,13 +13,13 @@ IconButtonItem {
     Accessible.focusable: true
     Accessible.onPressAction: root.click()
 
-    Loader {
-        anchors.fill: root
-        active: root.hovered && root.tooltip !== ""
-        sourceComponent: ZTip {
-            shown: true
-            openDelay: root.tooltipDelay
-            text: root.tooltip
-        }
+    onHoveredChanged: {
+        if (root.hovered && root.tooltip !== "") UiWindow.showTooltip(root, root.tooltip, root.tooltipDelay);
+        else UiWindow.hideTooltip(root);
     }
+    onTooltipChanged: {
+        if (root.hovered && root.tooltip !== "") UiWindow.showTooltip(root, root.tooltip, root.tooltipDelay);
+        else if (UiWindow.tooltipItem === root) UiWindow.hideTooltip(root);
+    }
+    Component.onDestruction: UiWindow.hideTooltip(root)
 }

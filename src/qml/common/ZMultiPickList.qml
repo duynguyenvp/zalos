@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ColumnLayout {
@@ -152,7 +151,7 @@ ColumnLayout {
             clip: true
             reuseItems: true
             spacing: 2
-            T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+            ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
             onActivated: function(index: int): void {
                 picker.rowActivated(index);
             }

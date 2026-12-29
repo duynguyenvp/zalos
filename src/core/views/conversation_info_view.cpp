@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "models/message_model.h"
+#include "network/conversation_actions.h"
 #include "network/group_admin.h"
 #include "network/reminder_board.h"
 #include "network/shared_media.h"
@@ -17,7 +18,25 @@
 namespace Zalos::Core::Views {
 
 namespace {
+
+constexpr int kViewerReachItems = 2000;
 constexpr std::array<qint64, 4> kTtlOptions{0, 86400000, 604800000, 1209600000};
+
+bool sharedRowIsVideo(const void* row) {
+    return static_cast<const Models::SharedItem*>(row)->isVideo();
+}
+}
+
+std::span<const Models::RowColumn> SharedPreviewModel::columns() const {
+    static constexpr Models::RowColumn kColumns[] = {
+        Models::column<&Models::SharedItem::id>("msgId"),
+        Models::column<&Models::SharedItem::title>("title"),
+        Models::column<&Models::SharedItem::url>("url"),
+        Models::column<&Models::SharedItem::thumb>("thumb"),
+        {"isVideo", [](const void* row) { return QVariant(sharedRowIsVideo(row)); },
+         [](const void* a, const void* b) { return sharedRowIsVideo(a) == sharedRowIsVideo(b); }},
+    };
+    return kColumns;
 }
 
 ConversationInfoView::ConversationInfoView(QObject* parent) : QObject(parent) {
@@ -57,6 +76,9 @@ void ConversationInfoView::setClient(Network::ZaloClient* client) {
     });
     connect(client->ui(), &Platform::UiState::conversationInfoSectionRequested,
             this, &ConversationInfoView::consumeSectionRequest);
+    connect(client->reminderBoard(), &Network::ReminderBoard::changed, this, [this]() {
+        if (m_client) syncDetail(QStringLiteral("reminders"), m_client->reminderBoard()->items());
+    });
     connect(client->groupAdmin(), &Network::GroupAdmin::settingsChanged, this, &ConversationInfoView::updateFlags);
     connect(client->groupAdmin(), &Network::GroupAdmin::groupMetaChanged, this, &ConversationInfoView::updateFlags);
     const auto restartSharedTimer = [this]() { m_sharedTimer.start(); };
@@ -89,7 +111,46 @@ void ConversationInfoView::setActive(bool active) {
 void ConversationInfoView::setDetailSection(const QString& section) {
     if (m_detailSection == section) return;
     m_detailSection = section;
+    m_detailModel.clear();
+    if (m_client) syncDetail(QStringLiteral("reminders"), m_client->reminderBoard()->items());
+    syncDetail(QStringLiteral("members"), m_members);
+    syncSharedDetail();
     emit detailSectionChanged();
+}
+
+void ConversationInfoView::syncDetail(const QString& section, const QVariantList& rows) {
+    if (m_detailSection == section) m_detailModel.setCategoryItems(section, rows);
+}
+
+void ConversationInfoView::syncSharedDetail() {
+    const QVector<Models::SharedItem>* rows = m_detailSection == QLatin1String("media")   ? &m_sharedMedia
+                                              : m_detailSection == QLatin1String("files") ? &m_sharedFiles
+                                              : m_detailSection == QLatin1String("links") ? &m_sharedLinks
+                                                                                          : nullptr;
+    if (!rows) return;
+    QVector<Models::ConversationSharedItem> next;
+    next.reserve(rows->size());
+    for (const Models::SharedItem& row : *rows) {
+        Models::ConversationSharedItem item;
+        item.id = row.id;
+        item.title = row.title;
+        item.sender = row.senderName;
+        item.url = row.url;
+        item.thumb = row.thumb;
+        item.timestamp = double(row.ts);
+        item.fileSize = double(row.fileSize);
+        item.setVideo(row.isVideo());
+        next.append(std::move(item));
+    }
+    m_detailModel.setCategoryTypedItems(m_detailSection, std::move(next));
+}
+
+void ConversationInfoView::publishShared() {
+    m_mediaPreview.setRows(m_sharedMedia.first(std::min<qsizetype>(kMediaPreviewLimit, m_sharedMedia.size())));
+    m_filePreview.setRows(m_sharedFiles.first(std::min<qsizetype>(kFilePreviewLimit, m_sharedFiles.size())));
+    m_linkPreview.setRows(m_sharedLinks.first(std::min<qsizetype>(kFilePreviewLimit, m_sharedLinks.size())));
+    syncSharedDetail();
+    emit sharedChanged();
 }
 
 int ConversationInfoView::ttlIndex() const {
@@ -101,7 +162,7 @@ int ConversationInfoView::ttlIndex() const {
 
 void ConversationInfoView::setTtlIndex(int index) {
     if (!m_client || index < 0 || index >= int(kTtlOptions.size())) return;
-    m_client->setConversationAutoDelete(m_client->currentConversationId(), kTtlOptions[size_t(index)]);
+    m_client->conversationActions()->setConversationAutoDelete(m_client->currentConversationId(), kTtlOptions[size_t(index)]);
     refreshTtl();
 }
 
@@ -113,9 +174,21 @@ void ConversationInfoView::openViewer(const QString& msgId) {
         emit viewerRequested(model->mediaItems(), found);
         return;
     }
-    const QVariantList items = m_client->sharedMedia()->items(m_client->currentConversationId(),
-                                                               QStringLiteral("media"), 60);
-    if (!items.isEmpty()) emit viewerRequested(items, std::max(0, m_client->msgIndexIn(items, msgId)));
+    const QVector<Models::SharedItem> shared = m_client->sharedMedia()->items(m_client->currentConversationId(),
+                                                                              Models::SharedKind::Media, kViewerReachItems);
+    if (shared.isEmpty()) return;
+    QVariantList items;
+    items.reserve(shared.size());
+    int index = -1;
+    for (const Models::SharedItem& row : shared) {
+        if (index < 0 && row.id == msgId) index = int(items.size());
+        items.append(QVariantMap{{QStringLiteral("url"), row.url},
+                                 {QStringLiteral("thumb"), row.thumb},
+                                 {QStringLiteral("senderName"), row.senderName},
+                                 {QStringLiteral("ts"), row.ts},
+                                 {QStringLiteral("isVideo"), row.isVideo()}});
+    }
+    emit viewerRequested(items, std::max(0, index));
 }
 
 void ConversationInfoView::saveReminder(const QString& reminderId, const QString& title, const QString& dateText,
@@ -185,18 +258,27 @@ void ConversationInfoView::refreshMembers() {
         m_myRole = m_client->myGroupRole(cid);
     }
     m_memberPreview = m_members.mid(0, kMemberPreviewLimit);
+    syncDetail(QStringLiteral("members"), m_members);
     emit membersChanged();
     updateFlags();
 }
 
 void ConversationInfoView::refreshShared() {
-    if (!m_client || !m_active) return;
+    if (!m_client) return;
+    if (!m_active) {
+        if (m_sharedMedia.isEmpty() && m_sharedFiles.isEmpty() && m_sharedLinks.isEmpty()) return;
+        m_sharedMedia.clear();
+        m_sharedFiles.clear();
+        m_sharedLinks.clear();
+        publishShared();
+        return;
+    }
     const QString cid = m_client->currentConversationId();
     const Network::SharedMedia* shared = m_client->sharedMedia();
-    m_sharedMedia = shared->items(cid, QStringLiteral("media"), 200);
-    m_sharedFiles = shared->items(cid, QStringLiteral("file"), 100);
-    m_sharedLinks = shared->items(cid, QStringLiteral("link"), 100);
-    emit sharedChanged();
+    m_sharedMedia = shared->items(cid, Models::SharedKind::Media, 200);
+    m_sharedFiles = shared->items(cid, Models::SharedKind::File, 100);
+    m_sharedLinks = shared->items(cid, Models::SharedKind::Link, 100);
+    publishShared();
 }
 
 void ConversationInfoView::requestServerShared() {
@@ -206,7 +288,7 @@ void ConversationInfoView::requestServerShared() {
 
 void ConversationInfoView::refreshTtl() {
     if (!m_client) return;
-    const qint64 ttl = m_client->conversationAutoDelete(m_client->currentConversationId());
+    const qint64 ttl = m_client->conversationActions()->conversationAutoDelete(m_client->currentConversationId());
     if (m_ttl == ttl) return;
     m_ttl = ttl;
     emit ttlChanged();

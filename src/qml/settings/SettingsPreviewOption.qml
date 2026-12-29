@@ -9,12 +9,10 @@ ColumnLayout {
     property string label: ""
     property color previewColor: "transparent"
     default property alias preview: previewHost.data
-    readonly property Item previewArea: previewHost
     signal chosen()
 
     Layout.fillWidth: true
     Layout.preferredWidth: Theme.dp(140)
-    Layout.maximumWidth: Theme.dp(180)
     spacing: Theme.dp(8)
 
     Rectangle {

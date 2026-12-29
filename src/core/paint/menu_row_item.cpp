@@ -13,9 +13,9 @@ using Platform::InputActivity;
 
 namespace {
 
-constexpr int kFadeMs = 120;
+constexpr int kMenuRowFadeMs = 120;
 constexpr int kSpacing = 10;
-constexpr int kSideMargin = 10;
+constexpr int kMenuRowSideMargin = 10;
 constexpr int kSheetWidth = 600;
 
 QFont labelFont() {
@@ -29,7 +29,7 @@ QFont shortcutFont() {
 }
 
 MenuRowItem::MenuRowItem(QQuickItem* parent) : PressableItem(parent) {
-    setHoverFade(kFadeMs);
+    setHoverFade(kMenuRowFadeMs);
     if (auto* input = InputActivity::s_instance) {
         connect(input, &InputActivity::touchActiveChanged, this, &MenuRowItem::refresh);
     }
@@ -44,7 +44,7 @@ void MenuRowItem::measure() {
     if (!m_shortcut.isEmpty()) content += ScenePaint::TextLine(m_shortcut, shortcutFont()).width() + spacing;
     if (m_checkable) content += ScenePaint::dp(14) + spacing;
     if (m_hasSubmenu) content += ScenePaint::dp(16) + spacing;
-    setImplicitSize(content + 2 * ScenePaint::dp(kSideMargin), ScenePaint::dp(touchSheet ? 48 : 34));
+    setImplicitSize(content + 2 * ScenePaint::dp(kMenuRowSideMargin), ScenePaint::dp(touchSheet ? 48 : 34));
 }
 
 MenuRowItem::Parts MenuRowItem::layoutParts() const {
@@ -53,8 +53,8 @@ MenuRowItem::Parts MenuRowItem::layoutParts() const {
     const auto box = [this](qreal left, qreal boxWidth, qreal boxHeight) {
         return QRectF(left, qRound((height() - boxHeight) / 2.0), boxWidth, boxHeight);
     };
-    qreal left = ScenePaint::dp(kSideMargin);
-    qreal right = width() - ScenePaint::dp(kSideMargin);
+    qreal left = ScenePaint::dp(kMenuRowSideMargin);
+    qreal right = width() - ScenePaint::dp(kMenuRowSideMargin);
     const int side = ScenePaint::dp(16);
     if (m_showDot || !m_icon.isEmpty()) {
         (m_showDot ? parts.dot : parts.icon) = box(left, side, side);

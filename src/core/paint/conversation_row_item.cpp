@@ -5,12 +5,15 @@
 #include "scene_paint.h"
 #include "platform/theme_manager.h"
 
+#include <QFontMetricsF>
 #include <QMatrix4x4>
 #include <QQuickWindow>
 #include <QSGNode>
-#include <QSGRectangleNode>
+#include <QtMath>
 
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace Zalos::Core::Paint {
 
@@ -18,15 +21,22 @@ using Platform::ThemeManager;
 
 namespace {
 
-constexpr int kSideMargin = 12;
-constexpr int kColumnSpacing = 12;
+constexpr int kConversationSideMargin = 12;
+constexpr int kConversationColumnSpacing = 12;
 constexpr int kTitleSpacing = 5;
 constexpr int kLineSpacing = 4;
 constexpr int kLayerFadeMs = 130;
 constexpr int kBadgePopMs = 180;
 
-struct RowNode : QSGTransformNode {
-    std::array<QSGRectangleNode*, 3> layers{};
+struct FillLayer {
+    QSGOpacityNode* fade{nullptr};
+    QSGNode* fill{nullptr};
+    QColor base;
+    QRectF rect;
+};
+
+struct ConversationRowNode : QSGTransformNode {
+    std::array<FillLayer, 3> layers{};
     QSGNode* content{nullptr};
     QSGTransformNode* badge{nullptr};
 };
@@ -54,7 +64,7 @@ void ConversationRowItem::repaint() {
 }
 
 void ConversationRowItem::placeAvatar() {
-    const qreal left = kSideMargin + (m_selectionMode ? ScenePaint::dp(20) + kColumnSpacing : 0);
+    const qreal left = kConversationSideMargin + (m_selectionMode ? ScenePaint::dp(20) + kConversationColumnSpacing : 0);
     const int side = m_avatar->scaledSize();
     m_avatar->setPosition(QPointF(left + m_swipeX, qRound((height() - side) / 2.0)));
 }
@@ -159,16 +169,16 @@ ConversationRowItem::Parts ConversationRowItem::layoutParts() const {
     const int gap = ScenePaint::dp(6);
     const auto middle = [](qreal top, qreal available, qreal size) { return top + qRound((available - size) / 2.0); };
 
-    qreal left = kSideMargin;
+    qreal left = kConversationSideMargin;
     if (m_selectionMode) {
         const int mark = ScenePaint::dp(20);
         parts.pickMark = QRectF(left, middle(0.0, height(), mark), mark, mark);
-        left += mark + kColumnSpacing;
+        left += mark + kConversationColumnSpacing;
     }
     const int avatarSide = m_avatar->scaledSize();
     parts.avatar = QRectF(left, middle(0.0, height(), avatarSide), avatarSide, avatarSide);
-    left += avatarSide + kColumnSpacing;
-    const qreal right = qMax(left, width() - kSideMargin);
+    left += avatarSide + kConversationColumnSpacing;
+    const qreal right = qMax(left, width() - kConversationSideMargin);
     const qreal titleTop = middle(0.0, height(), titleHeight + kLineSpacing + subtitleHeight);
     const qreal subtitleTop = titleTop + titleHeight + kLineSpacing;
 
@@ -178,8 +188,8 @@ ConversationRowItem::Parts ConversationRowItem::layoutParts() const {
         parts.time = QRectF(right - time.width(), middle(titleTop, titleHeight, time.height()), time.width(), time.height());
         titleRight = parts.time.left() - kTitleSpacing;
     }
-    const ScenePaint::TextLine titleLine(QStringLiteral(" "), titleFont());
-    parts.title = QRectF(left, middle(titleTop, titleHeight, titleLine.height()), qMax(0.0, titleRight - left), titleLine.height());
+    const qreal titleLineHeight = qCeil(QFontMetricsF(titleFont()).height());
+    parts.title = QRectF(left, middle(titleTop, titleHeight, titleLineHeight), qMax(0.0, titleRight - left), titleLineHeight);
 
     qreal edge = right;
     const auto takeBox = [&](qreal boxWidth, qreal boxHeight) {
@@ -205,15 +215,14 @@ ConversationRowItem::Parts ConversationRowItem::layoutParts() const {
         parts.tagElided = text.elided();
         parts.tagPill = takeBox(qMin<qreal>(text.naturalWidth() + inset, widest), ScenePaint::dp(16));
     }
-    const ScenePaint::TextLine subtitleLine(QStringLiteral(" "), subtitleFont());
-    parts.subtitle = QRectF(left, middle(subtitleTop, subtitleHeight, subtitleLine.height()), qMax(0.0, edge - left), subtitleLine.height());
+    const qreal subtitleLineHeight = qCeil(QFontMetricsF(subtitleFont()).height());
+    parts.subtitle = QRectF(left, middle(subtitleTop, subtitleHeight, subtitleLineHeight), qMax(0.0, edge - left), subtitleLineHeight);
     return parts;
 }
 
-void ConversationRowItem::paintContent(QSGNode* root, qreal dpr) const {
+void ConversationRowItem::paintContent(QSGNode* root, const Parts& parts, qreal dpr) const {
     const auto* theme = ThemeManager::s_instance;
     if (!theme) return;
-    const Parts parts = layoutParts();
     const QColor accent = theme->accentColor();
     const QColor muted = theme->secondaryTextColor();
     if (!parts.pickMark.isEmpty()) {
@@ -258,9 +267,9 @@ QSGNode* ConversationRowItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
         m_contentDirty = true;
         return nullptr;
     }
-    auto* root = static_cast<RowNode*>(oldNode);
+    auto* root = static_cast<ConversationRowNode*>(oldNode);
     if (!root) {
-        root = new RowNode;
+        root = new ConversationRowNode;
         root->content = new QSGNode;
         root->appendChildNode(root->content);
         m_contentDirty = true;
@@ -270,40 +279,48 @@ QSGNode* ConversationRowItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeD
     if (root->matrix() != shift) root->setMatrix(shift);
 
     for (int i = 0; i < LayerCount; ++i) {
-        QSGRectangleNode*& layer = root->layers[size_t(i)];
+        FillLayer& layer = root->layers[size_t(i)];
         const qreal opacity = m_layers[size_t(i)].value();
         if (opacity <= 0.0) {
-            delete layer;
-            layer = nullptr;
+            delete layer.fade;
+            layer = {};
             continue;
         }
-        if (!layer) {
-            layer = window()->createRectangleNode();
+        const QColor base = layerColor(Layer(i));
+        if (!layer.fade) {
+            layer.fade = new QSGOpacityNode;
             QSGNode* below = nullptr;
-            for (int j = i - 1; j >= 0 && !below; --j) below = root->layers[size_t(j)];
-            if (below) root->insertChildNodeAfter(layer, below);
-            else root->prependChildNode(layer);
+            for (int j = i - 1; j >= 0 && !below; --j) below = root->layers[size_t(j)].fade;
+            if (below) root->insertChildNodeAfter(layer.fade, below);
+            else root->prependChildNode(layer.fade);
         }
-        QColor color = layerColor(Layer(i));
-        color.setAlphaF(float(color.alphaF() * opacity));
-        if (layer->rect() != boundingRect()) layer->setRect(boundingRect());
-        if (layer->color() != color) layer->setColor(color);
+        if (!layer.fill || layer.base != base || layer.rect != boundingRect()) {
+            delete layer.fill;
+            layer.fill = ScenePaint::addFill(layer.fade, window(), boundingRect(), base);
+            layer.base = base;
+            layer.rect = boundingRect();
+        }
+        if (!qFuzzyCompare(1.0 + layer.fade->opacity(), 1.0 + opacity)) {
+            layer.fade->setOpacity(opacity);
+        }
     }
 
     const qreal dpr = ScenePaint::pixelRatio(this);
     const bool rebuilt = m_contentDirty;
+    const bool needBadge = m_unread > 0 && (rebuilt || m_badgePop.running() || (root->badge && !root->badge->matrix().isIdentity()));
+    Parts parts;
+    if (rebuilt || needBadge) parts = layoutParts();
+    std::unique_ptr<QSGNode> replacedContent;
+    std::unique_ptr<QSGNode> replacedBadge;
     if (rebuilt) {
-        root->removeChildNode(root->content);
-        delete root->content;
-        delete root->badge;
-        root->badge = nullptr;
-        root->content = new QSGNode;
-        paintContent(root->content, dpr);
+        replacedContent.reset(std::exchange(root->content, new QSGNode));
+        replacedBadge.reset(std::exchange(root->badge, nullptr));
+        paintContent(root->content, parts, dpr);
         root->appendChildNode(root->content);
         m_contentDirty = false;
     }
-    if (m_unread > 0 && (rebuilt || m_badgePop.running() || (root->badge && !root->badge->matrix().isIdentity()))) {
-        const QRectF box = layoutParts().unreadBadge;
+    if (needBadge) {
+        const QRectF box = parts.unreadBadge;
         if (!root->badge) {
             root->badge = new QSGTransformNode;
             BadgeItem::paint(root->badge, window(), box, m_unread,

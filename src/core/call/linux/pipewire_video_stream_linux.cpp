@@ -1,22 +1,10 @@
-#include "portal_screen_cast.h"
-
-#include "camera_sender.h"
-
-#include <QDateTime>
-#include <QDBusArgument>
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusObjectPath>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
-#include <QDBusUnixFileDescriptor>
-#include <QPointer>
+// SPDX-License-Identifier: MIT
+#include "../pipewire_video_stream.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -261,18 +249,28 @@ void appendPropHeader(QByteArray& buf, quint32 key, quint32 valueSize, quint32 v
 }
 
 void onPwStateChanged(void* data, int, int state, const char* error) {
-    auto* self = static_cast<PortalScreenCast*>(data);
-    if (self) self->handleStreamStateChanged(state, error);
+    auto* self = static_cast<PipeWireVideoStream*>(data);
+    if (self) self->handleStateChanged(state, error);
 }
 
 void onPwParamChanged(void* data, quint32 id, const void* param) {
-    auto* self = static_cast<PortalScreenCast*>(data);
-    if (self) self->handleStreamParamChanged(id, param);
+    auto* self = static_cast<PipeWireVideoStream*>(data);
+    if (self) self->handleParamChanged(id, param);
+}
+
+void onPwAddBuffer(void* data, PwBuffer* buf) {
+    auto* self = static_cast<PipeWireVideoStream*>(data);
+    if (self) self->handleAddBuffer(buf);
+}
+
+void onPwRemoveBuffer(void* data, PwBuffer* buf) {
+    auto* self = static_cast<PipeWireVideoStream*>(data);
+    if (self) self->handleRemoveBuffer(buf);
 }
 
 void onPwProcess(void* data) {
-    auto* self = static_cast<PortalScreenCast*>(data);
-    if (self) self->handleStreamProcess();
+    auto* self = static_cast<PipeWireVideoStream*>(data);
+    if (self) self->handleProcess();
 }
 
 const PwStreamEvents kStreamEvents = {
@@ -282,37 +280,39 @@ const PwStreamEvents kStreamEvents = {
     nullptr,
     nullptr,
     onPwParamChanged,
-    nullptr,
-    nullptr,
+    onPwAddBuffer,
+    onPwRemoveBuffer,
     onPwProcess,
     nullptr,
     nullptr,
     nullptr,
 };
 
-QString portalSenderName(const QDBusConnection& bus) {
-    QString sender = bus.baseService().mid(1);
-    sender.replace(QLatin1Char('.'), QLatin1Char('_'));
-    return sender;
 }
 
+PipeWireVideoStream::PipeWireVideoStream(Callbacks callbacks) : m_callbacks(std::move(callbacks)) {}
+
+PipeWireVideoStream::~PipeWireVideoStream() {
+    teardown();
 }
 
-PortalScreenCast::PortalScreenCast(QObject* parent) : QObject(parent) {}
-
-PortalScreenCast::~PortalScreenCast() {
-    stop();
-}
-
-bool PortalScreenCast::pipeWireAvailable() {
+bool PipeWireVideoStream::available() {
     return PipeWireApi::instance().ok;
 }
 
-bool PortalScreenCast::available() {
-    return pipeWireAvailable() && QDBusConnection::sessionBus().isConnected();
+void PipeWireVideoStream::setMaxFrameSize(int maxSide, int maxShort) {
+    m_maxSide.store(maxSide);
+    m_maxShort.store(maxShort);
 }
 
-QByteArray PortalScreenCast::buildVideoFormatPod() {
+void PipeWireVideoStream::resetStreamingState() {
+    m_streamingStarted = false;
+    m_videoFormat = 0;
+    m_videoWidth = 0;
+    m_videoHeight = 0;
+}
+
+QByteArray PipeWireVideoStream::buildVideoFormatPod() {
     QByteArray buf;
     const SpaPod objPod{0u, kSpaTypeObject};
     const SpaPodObjectBody objBody{kSpaTypeObjectFormat, kSpaParamEnumFormat};
@@ -372,7 +372,7 @@ QByteArray PortalScreenCast::buildVideoFormatPod() {
     return buf;
 }
 
-QByteArray PortalScreenCast::buildBuffersParamPod() {
+QByteArray PipeWireVideoStream::buildBuffersParamPod() {
     QByteArray buf;
     const SpaPod objPod{0u, kSpaTypeObject};
     const SpaPodObjectBody objBody{kSpaTypeObjectParamBuffers, kSpaParamBuffers};
@@ -389,7 +389,7 @@ QByteArray PortalScreenCast::buildBuffersParamPod() {
     return buf;
 }
 
-bool PortalScreenCast::parseVideoFormatPod(const void* pod, quint32* formatOut, int* widthOut, int* heightOut) {
+bool PipeWireVideoStream::parseVideoFormatPod(const void* pod, quint32* formatOut, int* widthOut, int* heightOut) {
     if (!pod) return false;
     const auto* top = static_cast<const SpaPod*>(pod);
     if (top->type != kSpaTypeObject || top->size < sizeof(SpaPodObjectBody)) return false;
@@ -447,12 +447,12 @@ bool PortalScreenCast::parseVideoFormatPod(const void* pod, quint32* formatOut, 
     return true;
 }
 
-QImage PortalScreenCast::convertVideoBuffer(quint32 spaFormat, int width, int height,
-                                            const uchar* data, int stride, int size) {
+QImage PipeWireVideoStream::convertVideoBuffer(quint32 spaFormat, int width, int height,
+                                               const uchar* data, int stride, int size) {
     return convertVideoBuffer(spaFormat, width, height, data, stride, size, 0, 0);
 }
 
-int PortalScreenCast::downscaleFactor(int width, int height, int maxSide, int maxShort) {
+int PipeWireVideoStream::downscaleFactor(int width, int height, int maxSide, int maxShort) {
     double scale = 1.0;
     const int maxDim = std::max(width, height);
     const int minDim = std::min(width, height);
@@ -461,24 +461,8 @@ int PortalScreenCast::downscaleFactor(int width, int height, int maxSide, int ma
     return std::clamp(int(1.0 / scale), 1, 4);
 }
 
-void PortalScreenCast::setMaxFrameSize(int maxSide, int maxShort) {
-    m_maxSide.store(maxSide);
-    m_maxShort.store(maxShort);
-}
-
-void PortalScreenCast::setMaxFrameRate(int fps) {
-    m_maxFps.store(fps);
-}
-
-bool PortalScreenCast::admitFrame(qint64 nowMs) {
-    const int fps = m_maxFps.load();
-    if (!CameraSender::frameDue(nowMs, m_nextDueMs, fps)) return false;
-    m_nextDueMs = CameraSender::nextFrameDue(nowMs, m_nextDueMs, fps);
-    return true;
-}
-
-QImage PortalScreenCast::convertVideoBuffer(quint32 spaFormat, int width, int height,
-                                            const uchar* data, int stride, int size, int maxSide, int maxShort) {
+QImage PipeWireVideoStream::convertVideoBuffer(quint32 spaFormat, int width, int height,
+                                               const uchar* data, int stride, int size, int maxSide, int maxShort) {
     if (!data || width <= 0 || height <= 0 || size <= 0) return {};
     QImage::Format imgFormat = QImage::Format_Invalid;
     switch (spaFormat) {
@@ -538,283 +522,33 @@ QImage PortalScreenCast::convertVideoBuffer(quint32 spaFormat, int width, int he
     return out;
 }
 
-bool PortalScreenCast::start() {
-    stop();
-    if (!available()) return false;
-    m_active = true;
-    m_streamingStarted = false;
-    callCreateSession();
-    return true;
-}
-
-void PortalScreenCast::stop() {
-    ++m_generation;
-    m_stage = Stage::Idle;
-    m_active = false;
-    m_streamingStarted = false;
-    clearPortalRequest();
-    teardownPipeWire();
-    closePortalSession();
-    m_videoFormat = 0;
-    m_videoWidth = 0;
-    m_videoHeight = 0;
-    m_nextDueMs = -1;
-}
-
-void PortalScreenCast::bindPortalRequest(const QString& path) {
-    clearPortalRequest();
-    m_requestPath = path;
-    QDBusConnection::sessionBus().connect(
-        QStringLiteral("org.freedesktop.portal.Desktop"), m_requestPath,
-        QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"),
-        this, SLOT(onPortalResponse(uint,QVariantMap)));
-}
-
-void PortalScreenCast::clearPortalRequest() {
-    if (m_requestPath.isEmpty()) return;
-    QDBusConnection::sessionBus().disconnect(
-        QStringLiteral("org.freedesktop.portal.Desktop"), m_requestPath,
-        QStringLiteral("org.freedesktop.portal.Request"), QStringLiteral("Response"),
-        this, SLOT(onPortalResponse(uint,QVariantMap)));
-    m_requestPath.clear();
-}
-
-void PortalScreenCast::closePortalSession() {
-    if (m_sessionHandle.isEmpty()) return;
-    const QString handle = m_sessionHandle;
-    m_sessionHandle.clear();
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.portal.Desktop"), handle,
-        QStringLiteral("org.freedesktop.portal.Session"), QStringLiteral("Close"));
-    QDBusConnection::sessionBus().asyncCall(msg);
-}
-
-void PortalScreenCast::callCreateSession() {
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const QString token = QStringLiteral("zalos_sc_req_%1_%2").arg(now).arg(m_generation.load());
-    const QString sessionToken = QStringLiteral("zalos_sc_sess_%1_%2").arg(now).arg(m_generation.load());
-    m_stage = Stage::CreateSession;
-    bindPortalRequest(QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
-                          .arg(portalSenderName(bus), token));
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.portal.Desktop"),
-        QStringLiteral("/org/freedesktop/portal/desktop"),
-        QStringLiteral("org.freedesktop.portal.ScreenCast"),
-        QStringLiteral("CreateSession"));
-    msg << QVariantMap{{QStringLiteral("handle_token"), token},
-                       {QStringLiteral("session_handle_token"), sessionToken}};
-
-    const quint64 gen = m_generation;
-    const QPointer<PortalScreenCast> self(this);
-    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, self, gen](QDBusPendingCallWatcher* w) {
-        w->deleteLater();
-        if (!self || gen != m_generation || m_stage != Stage::CreateSession) return;
-        if (w->isError()) {
-            stop();
-            emit failed(QStringLiteral("portal_create_session_failed"));
-            return;
-        }
-        QDBusPendingReply<QDBusObjectPath> reply = *w;
-        if (reply.isValid() && !reply.value().path().isEmpty() && reply.value().path() != m_requestPath) {
-            bindPortalRequest(reply.value().path());
-        }
-    });
-}
-
-void PortalScreenCast::callSelectSources() {
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    const QString token = QStringLiteral("zalos_sc_sel_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(m_generation.load());
-    m_stage = Stage::SelectSources;
-    bindPortalRequest(QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
-                          .arg(portalSenderName(bus), token));
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.portal.Desktop"),
-        QStringLiteral("/org/freedesktop/portal/desktop"),
-        QStringLiteral("org.freedesktop.portal.ScreenCast"),
-        QStringLiteral("SelectSources"));
-    msg << QDBusObjectPath(m_sessionHandle)
-        << QVariantMap{{QStringLiteral("handle_token"), token},
-                       {QStringLiteral("types"), quint32(3)},
-                       {QStringLiteral("multiple"), false},
-                       {QStringLiteral("cursor_mode"), quint32(2)}};
-
-    const quint64 gen = m_generation;
-    const QPointer<PortalScreenCast> self(this);
-    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, self, gen](QDBusPendingCallWatcher* w) {
-        w->deleteLater();
-        if (!self || gen != m_generation || m_stage != Stage::SelectSources) return;
-        if (w->isError()) {
-            stop();
-            emit failed(QStringLiteral("portal_select_sources_failed"));
-            return;
-        }
-        QDBusPendingReply<QDBusObjectPath> reply = *w;
-        if (reply.isValid() && !reply.value().path().isEmpty() && reply.value().path() != m_requestPath) {
-            bindPortalRequest(reply.value().path());
-        }
-    });
-}
-
-void PortalScreenCast::callStart() {
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    const QString token = QStringLiteral("zalos_sc_start_%1_%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(m_generation.load());
-    m_stage = Stage::Start;
-    bindPortalRequest(QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2")
-                          .arg(portalSenderName(bus), token));
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.portal.Desktop"),
-        QStringLiteral("/org/freedesktop/portal/desktop"),
-        QStringLiteral("org.freedesktop.portal.ScreenCast"),
-        QStringLiteral("Start"));
-    msg << QDBusObjectPath(m_sessionHandle) << QString()
-        << QVariantMap{{QStringLiteral("handle_token"), token}};
-
-    const quint64 gen = m_generation;
-    const QPointer<PortalScreenCast> self(this);
-    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, self, gen](QDBusPendingCallWatcher* w) {
-        w->deleteLater();
-        if (!self || gen != m_generation || m_stage != Stage::Start) return;
-        if (w->isError()) {
-            stop();
-            emit failed(QStringLiteral("portal_start_failed"));
-            return;
-        }
-        QDBusPendingReply<QDBusObjectPath> reply = *w;
-        if (reply.isValid() && !reply.value().path().isEmpty() && reply.value().path() != m_requestPath) {
-            bindPortalRequest(reply.value().path());
-        }
-    });
-}
-
-void PortalScreenCast::onPortalResponse(uint response, const QVariantMap& results) {
-    clearPortalRequest();
-    const Stage finishedStage = m_stage;
-    if (finishedStage == Stage::Idle) return;
-
-    if (response != 0) {
-        const bool wasSelectOrStart = (finishedStage == Stage::SelectSources || finishedStage == Stage::Start);
-        stop();
-        if (wasSelectOrStart) emit cancelled();
-        else emit failed(QStringLiteral("portal_rejected"));
-        return;
-    }
-
-    if (finishedStage == Stage::CreateSession) {
-        m_sessionHandle = results.value(QStringLiteral("session_handle")).toString();
-        if (m_sessionHandle.isEmpty()) {
-            stop();
-            emit failed(QStringLiteral("portal_missing_session"));
-            return;
-        }
-        callSelectSources();
-        return;
-    }
-
-    if (finishedStage == Stage::SelectSources) {
-        callStart();
-        return;
-    }
-
-    if (finishedStage == Stage::Start) {
-        quint32 nodeId = 0;
-        const QVariant streamsVar = results.value(QStringLiteral("streams"));
-        if (streamsVar.canConvert<QDBusArgument>()) {
-            const auto arg = streamsVar.value<QDBusArgument>();
-            arg.beginArray();
-            while (!arg.atEnd()) {
-                quint32 sid = 0;
-                QVariantMap props;
-                arg.beginStructure();
-                arg >> sid >> props;
-                arg.endStructure();
-                if (sid != 0 && nodeId == 0) nodeId = sid;
-            }
-            arg.endArray();
-        }
-        if (nodeId == 0) {
-            stop();
-            emit cancelled();
-            return;
-        }
-        callOpenPipeWireRemote(nodeId);
-    }
-}
-
-void PortalScreenCast::callOpenPipeWireRemote(quint32 nodeId) {
-    m_stage = Stage::OpenRemote;
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.freedesktop.portal.Desktop"),
-        QStringLiteral("/org/freedesktop/portal/desktop"),
-        QStringLiteral("org.freedesktop.portal.ScreenCast"),
-        QStringLiteral("OpenPipeWireRemote"));
-    msg << QDBusObjectPath(m_sessionHandle) << QVariantMap{};
-
-    const quint64 gen = m_generation;
-    const QPointer<PortalScreenCast> self(this);
-    auto* watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, self, gen, nodeId](QDBusPendingCallWatcher* w) {
-        w->deleteLater();
-        if (!self || gen != m_generation || m_stage != Stage::OpenRemote) return;
-        if (w->isError()) {
-            stop();
-            emit failed(QStringLiteral("portal_open_remote_failed"));
-            return;
-        }
-        QDBusPendingReply<QDBusUnixFileDescriptor> reply = *w;
-        if (!reply.isValid() || !reply.value().isValid()) {
-            stop();
-            emit failed(QStringLiteral("portal_invalid_fd"));
-            return;
-        }
-        const int dupFd = ::fcntl(reply.value().fileDescriptor(), F_DUPFD_CLOEXEC, 0);
-        if (dupFd < 0) {
-            stop();
-            emit failed(QStringLiteral("portal_fd_dup_failed"));
-            return;
-        }
-        startPipeWireStream(dupFd, nodeId);
-    });
-}
-
-void PortalScreenCast::startPipeWireStream(int fd, quint32 nodeId) {
+bool PipeWireVideoStream::start(int fd, quint32 nodeId, QString* errorOut) {
     auto& api = PipeWireApi::instance();
     if (!api.ok) {
         ::close(fd);
-        stop();
-        emit failed(QStringLiteral("pipewire_unavailable"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_unavailable");
+        return false;
     }
 
-    m_stage = Stage::Streaming;
     m_pwLoop = api.threadLoopNew("zalos-pw-screen", nullptr);
     if (!m_pwLoop) {
         ::close(fd);
-        stop();
-        emit failed(QStringLiteral("pipewire_loop_failed"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_loop_failed");
+        return false;
     }
 
     m_pwContext = api.contextNew(api.threadLoopGetLoop(m_pwLoop), nullptr, 0);
     if (!m_pwContext) {
         ::close(fd);
-        stop();
-        emit failed(QStringLiteral("pipewire_context_failed"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_context_failed");
+        return false;
     }
 
     m_pwCore = api.contextConnectFd(m_pwContext, fd, nullptr, 0);
     if (!m_pwCore) {
         ::close(fd);
-        stop();
-        emit failed(QStringLiteral("pipewire_connect_failed"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_connect_failed");
+        return false;
     }
 
     void* props = api.propertiesNew("media.type", "Video",
@@ -824,9 +558,8 @@ void PortalScreenCast::startPipeWireStream(int fd, quint32 nodeId) {
     m_pwStream = api.streamNew(m_pwCore, "zalos-screencast", props);
     if (!m_pwStream) {
         if (props) api.propertiesFree(props);
-        stop();
-        emit failed(QStringLiteral("pipewire_stream_failed"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_stream_failed");
+        return false;
     }
 
     auto* hook = new SpaHook{};
@@ -838,19 +571,18 @@ void PortalScreenCast::startPipeWireStream(int fd, quint32 nodeId) {
     if (api.streamConnect(m_pwStream, kSpaDirectionInput, nodeId,
                           kPwStreamFlagAutoconnect | kPwStreamFlagMapBuffers,
                           params, 1) < 0) {
-        stop();
-        emit failed(QStringLiteral("pipewire_stream_connect_failed"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_stream_connect_failed");
+        return false;
     }
 
     if (api.threadLoopStart(m_pwLoop) != 0) {
-        stop();
-        emit failed(QStringLiteral("pipewire_loop_start_failed"));
-        return;
+        if (errorOut) *errorOut = QStringLiteral("pipewire_loop_start_failed");
+        return false;
     }
+    return true;
 }
 
-void PortalScreenCast::teardownPipeWire() {
+void PipeWireVideoStream::teardown() {
     auto& api = PipeWireApi::instance();
     if (m_pwLoop && api.ok) {
         api.threadLoopStop(m_pwLoop);
@@ -874,9 +606,37 @@ void PortalScreenCast::teardownPipeWire() {
         api.threadLoopDestroy(m_pwLoop);
         m_pwLoop = nullptr;
     }
+    clearMappedBuffers();
 }
 
-void PortalScreenCast::handleStreamParamChanged(quint32 id, const void* param) {
+void PipeWireVideoStream::clearMappedBuffers() {
+    for (const auto& [buf, m] : m_mappedBuffers) {
+        Q_UNUSED(buf);
+        if (m.addr && m.len > 0) ::munmap(m.addr, m.len);
+    }
+    m_mappedBuffers.clear();
+}
+
+void PipeWireVideoStream::handleAddBuffer(void* rawBuf) {
+    auto* buf = static_cast<PwBuffer*>(rawBuf);
+    if (!buf || !buf->buffer || buf->buffer->n_datas == 0 || !buf->buffer->datas) return;
+    const SpaData& d = buf->buffer->datas[0];
+    if (d.data || d.type != kSpaDataMemFd || d.fd < 0 || d.maxsize == 0) return;
+    const size_t mappedLen = size_t(d.maxsize) + size_t(d.mapoffset);
+    void* mapped = ::mmap(nullptr, mappedLen, PROT_READ, MAP_SHARED, int(d.fd), 0);
+    if (mapped != MAP_FAILED && mapped) {
+        m_mappedBuffers.insert_or_assign(buf, MappedBuffer{mapped, mappedLen, d.mapoffset});
+    }
+}
+
+void PipeWireVideoStream::handleRemoveBuffer(void* rawBuf) {
+    const auto it = m_mappedBuffers.find(rawBuf);
+    if (it == m_mappedBuffers.end()) return;
+    if (it->second.addr && it->second.len > 0) ::munmap(it->second.addr, it->second.len);
+    m_mappedBuffers.erase(it);
+}
+
+void PipeWireVideoStream::handleParamChanged(quint32 id, const void* param) {
     if (id != kSpaParamFormat || !param || !m_pwStream) return;
     quint32 fmt = 0;
     int width = 0;
@@ -891,33 +651,20 @@ void PortalScreenCast::handleStreamParamChanged(quint32 id, const void* param) {
     PipeWireApi::instance().streamUpdateParams(m_pwStream, params, 1);
 }
 
-void PortalScreenCast::handleStreamStateChanged(int state, const char* error) {
-    const quint64 gen = m_generation;
-    const QPointer<PortalScreenCast> self(this);
+void PipeWireVideoStream::handleStateChanged(int state, const char* error) {
     if (state == kPwStreamStateStreaming) {
         if (!m_streamingStarted.exchange(true)) {
-            QMetaObject::invokeMethod(this, [this, self, gen]() {
-                if (!self || gen != m_generation) return;
-                emit started();
-            }, Qt::QueuedConnection);
+            if (m_callbacks.onStarted) m_callbacks.onStarted();
         }
     } else if (state == kPwStreamStateError) {
         const QString msg = error ? QString::fromUtf8(error) : QStringLiteral("pipewire_stream_error");
-        QMetaObject::invokeMethod(this, [this, self, gen, msg]() {
-            if (!self || gen != m_generation) return;
-            stop();
-            emit failed(msg);
-        }, Qt::QueuedConnection);
+        if (m_callbacks.onFailed) m_callbacks.onFailed(msg);
     } else if (state == kPwStreamStateUnconnected && m_streamingStarted) {
-        QMetaObject::invokeMethod(this, [this, self, gen]() {
-            if (!self || gen != m_generation) return;
-            stop();
-            emit stoppedBySystem();
-        }, Qt::QueuedConnection);
+        if (m_callbacks.onStoppedBySystem) m_callbacks.onStoppedBySystem();
     }
 }
 
-void PortalScreenCast::handleStreamProcess() {
+void PipeWireVideoStream::handleProcess() {
     auto& api = PipeWireApi::instance();
     if (!m_pwStream || !api.ok) return;
 
@@ -939,17 +686,11 @@ void PortalScreenCast::handleStreamProcess() {
         if (!corrupted) {
             const qint64 nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (admitFrame(nowMs)) {
+            if (!m_callbacks.admitFrame || m_callbacks.admitFrame(nowMs)) {
                 const uchar* base = static_cast<const uchar*>(d.data);
-                void* mapped = nullptr;
-                size_t mappedLen = 0;
-                if (!base && d.type == kSpaDataMemFd && d.fd >= 0 && d.maxsize > 0) {
-                    mappedLen = size_t(d.maxsize) + size_t(d.mapoffset);
-                    mapped = ::mmap(nullptr, mappedLen, PROT_READ, MAP_SHARED, int(d.fd), 0);
-                    if (mapped != MAP_FAILED && mapped) {
-                        base = static_cast<const uchar*>(mapped) + d.mapoffset;
-                    } else {
-                        mapped = nullptr;
+                if (!base) {
+                    if (const auto it = m_mappedBuffers.find(newest); it != m_mappedBuffers.end()) {
+                        base = static_cast<const uchar*>(it->second.addr) + it->second.mapoffset;
                     }
                 }
                 if (base) {
@@ -960,20 +701,14 @@ void PortalScreenCast::handleStreamProcess() {
                     frame = convertVideoBuffer(m_videoFormat, m_videoWidth, m_videoHeight,
                                                base + offset, stride, int(dataSize), m_maxSide.load(), m_maxShort.load());
                 }
-                if (mapped) ::munmap(mapped, mappedLen);
             }
         }
     }
 
     api.streamQueueBuffer(m_pwStream, newest);
 
-    if (!frame.isNull()) {
-        const quint64 gen = m_generation;
-        const QPointer<PortalScreenCast> self(this);
-        QMetaObject::invokeMethod(this, [this, self, gen, frame]() {
-            if (!self || gen != m_generation || m_stage != Stage::Streaming) return;
-            emit frameReady(frame);
-        }, Qt::QueuedConnection);
+    if (!frame.isNull() && m_callbacks.onFrameReady) {
+        m_callbacks.onFrameReady(frame);
     }
 }
 

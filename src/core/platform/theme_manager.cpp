@@ -200,8 +200,8 @@ void ThemeManager::setDarkMode(bool dark) {
 }
 
 void ThemeManager::notifyThemeColorsChanged() {
-    refreshThemeTokens();
     refreshSystemPreview();
+    refreshThemeTokens();
     emit themeColorsChanged();
 }
 

@@ -75,6 +75,7 @@ Item {
         active: root.animatedUrl !== "" && root.playing
         sourceComponent: AnimatedImage {
             source: root.animatedUrl
+            asynchronous: true
             cache: false
             fillMode: Image.PreserveAspectFit
             playing: root.playing && visible && UiWindow.showing

@@ -3,6 +3,9 @@
 #include "scene_paint.h"
 #include "platform/theme_manager.h"
 
+#include <QMatrix4x4>
+#include <QSGNode>
+
 namespace Zalos::Core::Paint {
 
 using Platform::ThemeManager;
@@ -52,8 +55,14 @@ void ToggleItem::setChecked(bool checked) {
     const int duration = m_kind == Switch ? kMoveMs : 0;
     run(m_track, checked ? 1.0 : 0.0, duration);
     run(m_knob, checked ? 1.0 : 0.0, duration);
-    repaintBack();
+    if (m_kind == Switch) update();
+    else repaintBack();
     emit checkedChanged();
+}
+
+void ToggleItem::frame() {
+    if (m_kind == Switch) update();
+    else repaintBack();
 }
 
 void ToggleItem::activate() {
@@ -80,7 +89,7 @@ void ToggleItem::paintBack(QSGNode* parent, qreal dpr) const {
         return;
     }
     if (m_kind == Radio) {
-        paintRadio(parent, dpr);
+        paintRing(parent, window(), boundingRect(), {.checked = m_checked, .hovered = hovered()}, dpr);
         return;
     }
     const int side = ScenePaint::dp(kBox);
@@ -101,26 +110,53 @@ void ToggleItem::paintSwitch(QSGNode* parent, qreal dpr) const {
     const QRectF track(QPointF(0.0, ScenePaint::centered(boundingRect(), size).y()), size);
     const QColor off = isEnabled() ? theme->inactiveSubtleColor() : theme->inactiveDisabledColor();
     const QColor on = isEnabled() ? theme->uiAccentColor() : theme->activeDisabledColor();
-    ScenePaint::addBox(parent, window(), track,
-                       {.fill = ScenePaint::blend(off, on, m_track.value()), .radius = track.height() / 2.0,
-                        .border = theme->accentColor(), .borderWidth = hasActiveFocus() ? 2.0 : 0.0}, dpr);
+    const qreal trackRadius = track.height() / 2.0;
+    ScenePaint::addBox(parent, window(), track, {.fill = off, .radius = trackRadius}, dpr);
+    auto* fade = new QSGOpacityNode;
+    fade->setOpacity(m_track.value());
+    ScenePaint::addBox(fade, window(), track, {.fill = on, .radius = trackRadius}, dpr);
+    parent->appendChildNode(fade);
+    if (hasActiveFocus()) {
+        ScenePaint::addBox(parent, window(), track,
+                           {.fill = Qt::transparent, .radius = trackRadius, .border = theme->accentColor(), .borderWidth = 2.0}, dpr);
+    }
     const qreal knob = ScenePaint::dp(kKnob);
     const qreal inset = ScenePaint::dp(kKnobInset);
-    const qreal x = inset + (track.width() - knob - 2.0 * inset) * m_knob.value();
-    ScenePaint::addBox(parent, window(), QRectF(track.x() + x, track.y() + qRound((track.height() - knob) / 2.0), knob, knob),
+    const qreal travel = track.width() - knob - 2.0 * inset;
+    auto* slide = new QSGTransformNode;
+    QMatrix4x4 matrix;
+    matrix.translate(float(travel * m_knob.value()), 0.0F);
+    slide->setMatrix(matrix);
+    ScenePaint::addBox(slide, window(),
+                       QRectF(track.x() + inset, track.y() + qRound((track.height() - knob) / 2.0), knob, knob),
                        {.fill = Qt::white, .radius = knob / 2.0, .border = QColor(0, 0, 0, 0x14), .borderWidth = 1.0}, dpr);
+    parent->appendChildNode(slide);
 }
 
-void ToggleItem::paintRadio(QSGNode* parent, qreal dpr) const {
+void ToggleItem::patchBack(QSGNode* back) const {
+    if (m_kind != Switch) return;
+    const qreal travel = ScenePaint::dp(kTrackWidth) - ScenePaint::dp(kKnob) - 2.0 * ScenePaint::dp(kKnobInset);
+    for (QSGNode* child = back->firstChild(); child; child = child->nextSibling()) {
+        if (child->type() == QSGNode::OpacityNodeType) {
+            static_cast<QSGOpacityNode*>(child)->setOpacity(m_track.value());
+        } else if (child->type() == QSGNode::TransformNodeType) {
+            QMatrix4x4 matrix;
+            matrix.translate(float(travel * m_knob.value()), 0.0F);
+            static_cast<QSGTransformNode*>(child)->setMatrix(matrix);
+        }
+    }
+}
+
+void ToggleItem::paintRing(QSGNode* parent, QQuickWindow* window, const QRectF& slot, const CheckLook& look, qreal dpr) {
     const auto* theme = ThemeManager::s_instance;
     const QSizeF ring(ScenePaint::dp(kRing), ScenePaint::dp(kRing));
-    const QRectF area(ScenePaint::centered(boundingRect(), ring), ring);
-    ScenePaint::addBox(parent, window(), area,
+    const QRectF area(ScenePaint::centered(slot, ring), ring);
+    ScenePaint::addBox(parent, window, area,
                        {.fill = Qt::transparent, .radius = ring.width() / 2.0,
-                        .border = m_checked || hovered() ? theme->uiAccentColor() : theme->inactiveSubtleColor(), .borderWidth = kThinRing}, dpr);
-    if (!m_checked) return;
+                        .border = look.checked || look.hovered ? theme->uiAccentColor() : theme->inactiveSubtleColor(), .borderWidth = kThinRing}, dpr);
+    if (!look.checked) return;
     const QSizeF dot(ScenePaint::dp(kRingDot), ScenePaint::dp(kRingDot));
-    ScenePaint::addBox(parent, window(), QRectF(ScenePaint::centered(area, dot), dot), {.fill = theme->uiAccentColor(), .radius = dot.width() / 2.0}, dpr);
+    ScenePaint::addBox(parent, window, QRectF(ScenePaint::centered(area, dot), dot), {.fill = theme->uiAccentColor(), .radius = dot.width() / 2.0}, dpr);
 }
 
 void ToggleItem::paintCheck(QSGNode* parent, QQuickWindow* window, const QRectF& box, const CheckLook& look, qreal dpr) {

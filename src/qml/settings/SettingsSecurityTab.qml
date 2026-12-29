@@ -5,7 +5,7 @@ import Zalos
 
 ColumnLayout {
     id: securityTab
-    spacing: Theme.dp(14)
+    spacing: Theme.dp(12)
 
     component StatusPill: Rectangle {
         id: pill
@@ -100,25 +100,22 @@ ColumnLayout {
         }
     }
 
-    PasscodePopup { id: passcodePopup }
+    function openPasscode(mode: string): void {
+        (passcodePopupLazy.ensure() as PasscodePopup).start(mode);
+    }
+    LazyPopup {
+        id: passcodePopupLazy
+        PasscodePopup {}
+    }
 
-    Rectangle {
+    SettingsGroupCard {
         id: sessionCard
         visible: ZaloClient.isLoggedIn
-        Layout.fillWidth: true
-        implicitHeight: sessionRow.implicitHeight + Theme.dp(28)
-        radius: Theme.radiusMedium
-        color: ThemeManager.cardBackgroundColor
+        padding: Theme.dp(14)
 
         readonly property bool sessionProtected: ZaloClient.apiClient.sessionProtection === "protected"
 
         CardHeader {
-            id: sessionRow
-            anchors.left: sessionCard.left
-            anchors.right: sessionCard.right
-            anchors.verticalCenter: sessionCard.verticalCenter
-            anchors.leftMargin: Theme.dp(14)
-            anchors.rightMargin: Theme.dp(14)
             iconName: "shield"
             title: I18n.t("Mã hoá phiên đăng nhập", "Sign-in session encryption")
             hint: sessionCard.sessionProtected
@@ -137,237 +134,324 @@ ColumnLayout {
         }
     }
 
-    Rectangle {
+    SettingsGroupCard {
         id: lockCard
-        Layout.fillWidth: true
-        implicitHeight: lockCol.implicitHeight + Theme.dp(28)
-        radius: Theme.radiusMedium
-        color: ThemeManager.cardBackgroundColor
+        padding: Theme.dp(14)
+        spacing: Theme.dp(12)
 
         readonly property string lockShortcut: ZaloClient.shortcuts.primaryText("app.lock") || "Ctrl+L"
 
-        ColumnLayout {
-            id: lockCol
-            anchors.left: lockCard.left
-            anchors.right: lockCard.right
-            anchors.verticalCenter: lockCard.verticalCenter
-            anchors.margins: Theme.dp(14)
-            spacing: Theme.dp(12)
+        CardHeader {
+            iconName: "lock"
+            title: I18n.t("Khóa ứng dụng bằng mã", "App passcode lock")
+            hint: I18n.t("Tự khóa khi mở app, nhấn %1 hoặc lúc rảnh; ẩn nội dung thông báo; chỉ khóa giao diện, không mã hóa thêm dữ liệu cục bộ",
+                         "Locks on launch, %1, or idle and hides notification previews; locks the UI only, local data is not encrypted further")
+                  .arg(lockCard.lockShortcut)
 
-            CardHeader {
+            StatusPill {
+                objectName: "passcodeStatusPill"
+                visible: ZaloClient.appLock.hasPasscode
+                active: true
+                label: I18n.t("Đang bật", "Enabled")
+            }
+
+            ZButton {
+                objectName: "setPasscodeButton"
+                Layout.alignment: Qt.AlignVCenter
+                visible: !ZaloClient.appLock.hasPasscode
+                variant: "accent"
+                text: I18n.t("Đặt mã khóa", "Set passcode")
+                onClicked: securityTab.openPasscode("set")
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: ZaloClient.appLock.hasPasscode
+            spacing: Theme.dp(8)
+
+            ZText {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: I18n.t("Tự khóa khi không dùng", "Auto-lock when idle")
+            }
+
+            ZComboBox {
+                id: autoLockBox
+                readonly property list<int> minutes: [0, 1, 5, 15, 60]
+                readonly property list<var> labels: [
+                    I18n.t("Tắt", "Off"),
+                    I18n.t("1 phút", "1 minute"),
+                    I18n.t("5 phút", "5 minutes"),
+                    I18n.t("15 phút", "15 minutes"),
+                    I18n.t("1 giờ", "1 hour")
+                ]
+                model: labels
+                currentIndex: Math.max(0, minutes.indexOf(ZaloClient.appLock.autoLockMinutes))
+                onActivated: function(index: int): void { ZaloClient.appLock.autoLockMinutes = autoLockBox.minutes[index]; }
+            }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            visible: ZaloClient.appLock.hasPasscode
+            spacing: Theme.dp(8)
+
+            ZButton {
+                variant: "tonal"
                 iconName: "lock"
-                title: I18n.t("Khóa ứng dụng bằng mã", "App passcode lock")
-                hint: I18n.t("Tự khóa khi mở app, nhấn %1 hoặc lúc rảnh; ẩn nội dung thông báo; chỉ khóa giao diện, không mã hóa thêm dữ liệu cục bộ",
-                             "Locks on launch, %1, or idle and hides notification previews; locks the UI only, local data is not encrypted further")
-                      .arg(lockCard.lockShortcut)
-
-                StatusPill {
-                    objectName: "passcodeStatusPill"
-                    visible: ZaloClient.appLock.hasPasscode
-                    active: true
-                    label: I18n.t("Đang bật", "Enabled")
-                }
-
-                ZButton {
-                    objectName: "setPasscodeButton"
-                    Layout.alignment: Qt.AlignVCenter
-                    visible: !ZaloClient.appLock.hasPasscode
-                    variant: "accent"
-                    text: I18n.t("Đặt mã khóa", "Set passcode")
-                    onClicked: passcodePopup.start("set")
+                text: I18n.t("Khóa ngay", "Lock now")
+                onClicked: {
+                    ZaloClient.ui.closeSettings();
+                    ZaloClient.appLock.lock();
                 }
             }
 
-            RowLayout {
+            ZButton {
+                variant: "secondary"
+                text: I18n.t("Đổi mã", "Change passcode")
+                onClicked: securityTab.openPasscode("change")
+            }
+
+            ZButton {
+                variant: "danger"
+                text: I18n.t("Xóa mã", "Remove passcode")
+                onClicked: securityTab.openPasscode("remove")
+            }
+        }
+    }
+
+    SettingsGroupCard {
+        id: hiddenCard
+        padding: Theme.dp(14)
+        spacing: Theme.dp(12)
+
+        CardHeader {
+            iconName: "eye_off"
+            title: I18n.t("Trò chuyện ẩn", "Hidden conversations")
+            hint: ZaloClient.hiddenChats.hasHiddenPin
+                  ? I18n.t("Chuột phải vào hội thoại → Ẩn trò chuyện, mở lại bằng cách nhập mã PIN hoặc tên vào ô tìm kiếm",
+                           "Right-click a chat → Hide conversation; reopen by typing your PIN or chat name in Search")
+                  : I18n.t("Đặt mã PIN rồi chuột phải vào hội thoại → Ẩn trò chuyện, mở lại bằng mã PIN trong ô tìm kiếm",
+                           "Set a PIN, then right-click a chat → Hide conversation; reopen with your PIN in Search")
+
+            StatusPill {
+                objectName: "hiddenPinStatusPill"
+                visible: ZaloClient.hiddenChats.hasHiddenPin
+                active: true
+                label: I18n.t("Đã đặt PIN", "PIN set")
+            }
+
+            ZButton {
+                objectName: "setHiddenPinButton"
+                Layout.alignment: Qt.AlignVCenter
+                visible: !ZaloClient.hiddenChats.hasHiddenPin
+                variant: "accent"
+                text: I18n.t("Đặt mã PIN", "Set PIN")
+                onClicked: ZaloClient.requestHiddenFlow("setPin", "", false)
+            }
+        }
+
+        Flow {
+            objectName: "hiddenPinSettings"
+            Layout.fillWidth: true
+            visible: ZaloClient.hiddenChats.hasHiddenPin
+            spacing: Theme.dp(8)
+
+            ZButton {
+                variant: "secondary"
+                text: I18n.t("Đổi mã PIN", "Change PIN")
+                onClicked: ZaloClient.requestHiddenFlow("changePin", "", false)
+            }
+
+            ZButton {
+                variant: "danger"
+                text: I18n.t("Xóa mã PIN", "Remove PIN")
+                onClicked: ZaloClient.requestHiddenFlow("resetPin", "", false)
+            }
+        }
+    }
+
+    SettingsGroupCard {
+        id: devicesCard
+        visible: ZaloClient.isLoggedIn
+        padding: Theme.dp(14)
+        spacing: Theme.dp(12)
+        Component.onCompleted: if (visible) ZaloClient.devices.refresh(false)
+        onVisibleChanged: if (visible) ZaloClient.devices.refresh(false)
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.dp(12)
+
+            SectionBadge {
+                iconName: "laptop"
+            }
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                visible: ZaloClient.appLock.hasPasscode
-                spacing: Theme.dp(8)
+                spacing: Theme.dp(2)
 
                 ZText {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: I18n.t("Tự khóa khi không dùng", "Auto-lock when idle")
+                    text: I18n.t("Thiết bị đã liên kết", "Linked devices")
+                    font.weight: Font.DemiBold
                 }
 
-                ZComboBox {
-                    id: autoLockBox
-                    readonly property list<int> minutes: [0, 1, 5, 15, 60]
-                    readonly property list<var> labels: [
-                        I18n.t("Tắt", "Off"),
-                        I18n.t("1 phút", "1 minute"),
-                        I18n.t("5 phút", "5 minutes"),
-                        I18n.t("15 phút", "15 minutes"),
-                        I18n.t("1 giờ", "1 hour")
-                    ]
-                    model: labels
-                    currentIndex: Math.max(0, minutes.indexOf(ZaloClient.appLock.autoLockMinutes))
-                    onActivated: function(index: int): void { ZaloClient.appLock.autoLockMinutes = autoLockBox.minutes[index]; }
+                ZText {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: I18n.t("Theo dõi thiết bị đang dùng tài khoản Zalo của bạn",
+                                 "Review devices currently linked to your Zalo account")
+                    font.pixelSize: Theme.fontSmall
+                    color: ThemeManager.secondaryTextColor
                 }
             }
 
-            Flow {
-                Layout.fillWidth: true
-                visible: ZaloClient.appLock.hasPasscode
-                spacing: Theme.dp(8)
-
-                ZButton {
-                    variant: "tonal"
-                    iconName: "lock"
-                    text: I18n.t("Khóa ngay", "Lock now")
-                    onClicked: {
-                        ZaloClient.ui.closeSettings();
-                        ZaloClient.appLock.lock();
-                    }
-                }
-
-                ZButton {
-                    variant: "secondary"
-                    text: I18n.t("Đổi mã", "Change passcode")
-                    onClicked: passcodePopup.start("change")
-                }
-
-                ZButton {
-                    variant: "danger"
-                    text: I18n.t("Xóa mã", "Remove passcode")
-                    onClicked: passcodePopup.start("remove")
-                }
-            }
-
-        }
-    }
-
-    Rectangle {
-        id: hiddenCard
-        Layout.fillWidth: true
-        implicitHeight: hiddenCol.implicitHeight + Theme.dp(28)
-        radius: Theme.radiusMedium
-        color: ThemeManager.cardBackgroundColor
-
-        ColumnLayout {
-            id: hiddenCol
-            anchors.left: hiddenCard.left
-            anchors.right: hiddenCard.right
-            anchors.verticalCenter: hiddenCard.verticalCenter
-            anchors.margins: Theme.dp(14)
-            spacing: Theme.dp(12)
-
-            CardHeader {
-                iconName: "eye_off"
-                title: I18n.t("Trò chuyện ẩn", "Hidden conversations")
-                hint: ZaloClient.hiddenChats.hasHiddenPin
-                      ? I18n.t("Chuột phải vào hội thoại → Ẩn trò chuyện, mở lại bằng cách nhập mã PIN hoặc tên vào ô tìm kiếm",
-                               "Right-click a chat → Hide conversation; reopen by typing your PIN or chat name in Search")
-                      : I18n.t("Đặt mã PIN rồi chuột phải vào hội thoại → Ẩn trò chuyện, mở lại bằng mã PIN trong ô tìm kiếm",
-                               "Set a PIN, then right-click a chat → Hide conversation; reopen with your PIN in Search")
-
-                StatusPill {
-                    objectName: "hiddenPinStatusPill"
-                    visible: ZaloClient.hiddenChats.hasHiddenPin
-                    active: true
-                    label: I18n.t("Đã đặt PIN", "PIN set")
-                }
-
-                ZButton {
-                    objectName: "setHiddenPinButton"
-                    Layout.alignment: Qt.AlignVCenter
-                    visible: !ZaloClient.hiddenChats.hasHiddenPin
-                    variant: "accent"
-                    text: I18n.t("Đặt mã PIN", "Set PIN")
-                    onClicked: ZaloClient.requestHiddenFlow("setPin", "", false)
-                }
-            }
-
-            Flow {
-                objectName: "hiddenPinSettings"
-                Layout.fillWidth: true
-                visible: ZaloClient.hiddenChats.hasHiddenPin
-                spacing: Theme.dp(8)
-
-                ZButton {
-                    variant: "secondary"
-                    text: I18n.t("Đổi mã PIN", "Change PIN")
-                    onClicked: ZaloClient.requestHiddenFlow("changePin", "", false)
-                }
-
-                ZButton {
-                    variant: "danger"
-                    text: I18n.t("Xóa mã PIN", "Remove PIN")
-                    onClicked: ZaloClient.requestHiddenFlow("resetPin", "", false)
-                }
+            ZIconButton {
+                objectName: "refreshLinkedDevicesButton"
+                iconName: "refresh"
+                iconSize: 18
+                enabled: !ZaloClient.devices.loading
+                opacity: enabled ? 1.0 : 0.45
+                tooltip: I18n.t("Làm mới danh sách", "Refresh list")
+                onClicked: ZaloClient.devices.refresh(true)
             }
         }
-    }
 
-    Rectangle {
-        id: devicesCard
-        visible: ZaloClient.isLoggedIn
-        Layout.fillWidth: true
-        implicitHeight: devicesCol.implicitHeight + Theme.dp(28)
-        radius: Theme.radiusMedium
-        color: ThemeManager.cardBackgroundColor
-        Component.onCompleted: if (visible) ZaloClient.devices.refresh(false)
-        onVisibleChanged: if (visible) ZaloClient.devices.refresh(false)
-
-        ColumnLayout {
-            id: devicesCol
-            anchors.left: devicesCard.left
-            anchors.right: devicesCard.right
-            anchors.verticalCenter: devicesCard.verticalCenter
-            anchors.margins: Theme.dp(14)
-            spacing: Theme.dp(12)
+        ZSurface {
+            id: currentDeviceCard
+            objectName: "currentZalosDeviceRow"
+            Layout.fillWidth: true
+            implicitHeight: currentDevRow.implicitHeight + Theme.dp(16)
+            radius: Theme.radiusSmall
 
             RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.dp(12)
+                id: currentDevRow
+                anchors.left: currentDeviceCard.left
+                anchors.right: currentDeviceCard.right
+                anchors.verticalCenter: currentDeviceCard.verticalCenter
+                anchors.margins: Theme.dp(10)
+                spacing: Theme.dp(10)
 
-                SectionBadge {
-                    iconName: "laptop"
+                Item {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Theme.dp(32)
+                    Layout.preferredHeight: Theme.dp(32)
+
+                    ZIcon {
+                        anchors.centerIn: parent
+                        name: "zalos"
+                        size: 17
+                        color: Theme.zaloBlueTonalText
+                    }
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.dp(2)
+                    spacing: Theme.dp(3)
 
                     ZText {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: I18n.t("Thiết bị đã liên kết", "Linked devices")
+                        text: "Zalos"
                         font.weight: Font.DemiBold
                     }
 
                     ZText {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: I18n.t("Theo dõi thiết bị đang dùng tài khoản Zalo của bạn",
-                                     "Review devices currently linked to your Zalo account")
-                        font.pixelSize: Theme.fontSmall
+                        text: ZaloClient.currentDeviceSummary
+                              + (ZaloClient.devices.currentTimeText !== "" ? " · " + ZaloClient.devices.currentTimeText : "")
+                        font.pixelSize: Theme.fontCaption
                         color: ThemeManager.secondaryTextColor
                     }
                 }
 
-                ZIconButton {
-                    objectName: "refreshLinkedDevicesButton"
-                    iconName: "refresh"
-                    iconSize: 18
-                    enabled: !ZaloClient.devices.loading
-                    opacity: enabled ? 1.0 : 0.45
-                    tooltip: I18n.t("Làm mới danh sách", "Refresh list")
-                    onClicked: ZaloClient.devices.refresh(true)
+                Rectangle {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: thisDeviceText.implicitWidth + Theme.dp(16)
+                    Layout.preferredHeight: Theme.dp(24)
+                    radius: Theme.radiusRound
+                    color: Theme.zaloBlue
+
+                    ZText {
+                        id: thisDeviceText
+                        anchors.centerIn: parent
+                        text: I18n.t("Thiết bị này", "This device")
+                        font.pixelSize: Theme.fontCaption
+                        font.weight: Font.DemiBold
+                        color: Theme.textOnColor
+                    }
                 }
             }
+        }
 
-            ZSurface {
-                id: currentDeviceCard
-                objectName: "currentZalosDeviceRow"
+        ZLoadingRow {
+            visible: devicesRepeater.count === 0 && ZaloClient.devices.loading
+            text: I18n.t("Đang tải danh sách thiết bị…", "Loading devices…")
+        }
+
+        ZText {
+            visible: devicesRepeater.count === 0 && !ZaloClient.devices.loading
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: I18n.t("Chưa có thiết bị liên kết nào khác", "No other linked devices")
+            font.pixelSize: Theme.fontSmall
+            color: ThemeManager.secondaryTextColor
+        }
+
+        Repeater {
+            id: devicesRepeater
+            model: VariantRowModel { rows: ZaloClient.devices.otherRows }
+            delegate: ZSurface {
+                id: devRow
+                objectName: "linkedDeviceRow"
+                required property bool isCompanion
+                required property string platformKind
+                required property string statusKind
+                required property string deviceName
+                required property string timeText
+                required property string expireText
+
+                readonly property string deviceTitle: {
+                    let base = "";
+                    if (!devRow.isCompanion) {
+                        base = I18n.t("Điện thoại chính", "Primary phone");
+                    } else if (devRow.platformKind === "pc") {
+                        base = "Zalo PC";
+                    } else if (devRow.platformKind === "web") {
+                        base = "Zalo Web";
+                    } else if (devRow.platformKind === "mobile") {
+                        base = I18n.t("Zalo di động", "Zalo Mobile");
+                    } else {
+                        base = I18n.t("Thiết bị đi kèm", "Linked device");
+                    }
+                    return devRow.deviceName !== "" ? base + " · " + devRow.deviceName : base;
+                }
+
+                readonly property string statusText: {
+                    if (devRow.statusKind === "stale") return I18n.t("Chưa đồng bộ", "Inactive");
+                    if (devRow.statusKind === "deactivated") return I18n.t("Đã vô hiệu", "Deactivated");
+                    return I18n.t("Đang liên kết", "Linked");
+                }
+
+                readonly property string metaLine: {
+                    let parts = devRow.statusText;
+                    if (devRow.timeText !== "") parts += " · " + I18n.t("Cập nhật %1", "Updated %1").arg(devRow.timeText);
+                    else if (devRow.expireText !== "") parts += " · " + I18n.t("Hết hạn %1", "Expires %1").arg(devRow.expireText);
+                    return parts;
+                }
+
                 Layout.fillWidth: true
-                implicitHeight: currentDevRow.implicitHeight + Theme.dp(16)
+                implicitHeight: devRowLayout.implicitHeight + Theme.dp(16)
                 radius: Theme.radiusSmall
 
                 RowLayout {
-                    id: currentDevRow
-                    anchors.left: currentDeviceCard.left
-                    anchors.right: currentDeviceCard.right
-                    anchors.verticalCenter: currentDeviceCard.verticalCenter
+                    id: devRowLayout
+                    anchors.left: devRow.left
+                    anchors.right: devRow.right
+                    anchors.verticalCenter: devRow.verticalCenter
                     anchors.margins: Theme.dp(10)
                     spacing: Theme.dp(10)
 
@@ -378,7 +462,10 @@ ColumnLayout {
 
                         ZIcon {
                             anchors.centerIn: parent
-                            name: "zalos"
+                            name: (!devRow.isCompanion || devRow.platformKind === "mobile")
+                                  ? "smartphone"
+                                  : (devRow.platformKind === "web" ? "globe"
+                                  : (devRow.platformKind === "pc" ? "zalos" : "laptop"))
                             size: 17
                             color: Theme.zaloBlueTonalText
                         }
@@ -386,171 +473,33 @@ ColumnLayout {
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: Theme.dp(3)
+                        spacing: Theme.dp(2)
 
-                        ZText {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: "Zalos"
-                            font.weight: Font.DemiBold
-                        }
-
-                        ZText {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: ZaloClient.currentDeviceSummary
-                                  + (ZaloClient.devices.currentTimeText !== "" ? " · " + ZaloClient.devices.currentTimeText : "")
-                            font.pixelSize: Theme.fontCaption
-                            color: ThemeManager.secondaryTextColor
-                        }
-                    }
-
-                    Rectangle {
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.preferredWidth: thisDeviceText.implicitWidth + Theme.dp(16)
-                        Layout.preferredHeight: Theme.dp(24)
-                        radius: Theme.radiusRound
-                        color: Theme.zaloBlue
-
-                        ZText {
-                            id: thisDeviceText
-                            anchors.centerIn: parent
-                            text: I18n.t("Thiết bị này", "This device")
-                            font.pixelSize: Theme.fontCaption
-                            font.weight: Font.DemiBold
-                            color: Theme.textOnColor
-                        }
-                    }
-                }
-            }
-
-            RowLayout {
-                id: linkedDevicesLoadingRow
-                visible: devicesRepeater.count === 0 && ZaloClient.devices.loading
-                Layout.fillWidth: true
-                spacing: Theme.dp(8)
-                ZBusyIndicator {
-                    width: Theme.dp(16)
-                    height: Theme.dp(16)
-                    running: linkedDevicesLoadingRow.visible
-                }
-                ZText {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: I18n.t("Đang tải danh sách thiết bị…", "Loading devices…")
-                    font.pixelSize: Theme.fontSmall
-                    color: ThemeManager.secondaryTextColor
-                }
-            }
-
-            ZText {
-                visible: devicesRepeater.count === 0 && !ZaloClient.devices.loading
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: I18n.t("Chưa có thiết bị liên kết nào khác", "No other linked devices")
-                font.pixelSize: Theme.fontSmall
-                color: ThemeManager.secondaryTextColor
-            }
-
-            Repeater {
-                id: devicesRepeater
-                model: VariantRowModel { rows: ZaloClient.devices.otherRows }
-                delegate: ZSurface {
-                    id: devRow
-                    objectName: "linkedDeviceRow"
-                    required property bool isCompanion
-                    required property string platformKind
-                    required property string statusKind
-                    required property string deviceName
-                    required property string timeText
-                    required property string expireText
-
-                    readonly property string deviceTitle: {
-                        let base = "";
-                        if (!devRow.isCompanion) {
-                            base = I18n.t("Điện thoại chính", "Primary phone");
-                        } else if (devRow.platformKind === "pc") {
-                            base = "Zalo PC";
-                        } else if (devRow.platformKind === "web") {
-                            base = "Zalo Web";
-                        } else if (devRow.platformKind === "mobile") {
-                            base = I18n.t("Zalo di động", "Zalo Mobile");
-                        } else {
-                            base = I18n.t("Thiết bị đi kèm", "Linked device");
-                        }
-                        return devRow.deviceName !== "" ? base + " · " + devRow.deviceName : base;
-                    }
-
-                    readonly property string statusText: {
-                        if (devRow.statusKind === "stale") return I18n.t("Chưa đồng bộ", "Inactive");
-                        if (devRow.statusKind === "deactivated") return I18n.t("Đã vô hiệu", "Deactivated");
-                        return I18n.t("Đang liên kết", "Linked");
-                    }
-
-                    readonly property string metaLine: {
-                        let parts = devRow.statusText;
-                        if (devRow.timeText !== "") parts += " · " + I18n.t("Cập nhật %1", "Updated %1").arg(devRow.timeText);
-                        else if (devRow.expireText !== "") parts += " · " + I18n.t("Hết hạn %1", "Expires %1").arg(devRow.expireText);
-                        return parts;
-                    }
-
-                    Layout.fillWidth: true
-                    implicitHeight: devRowLayout.implicitHeight + Theme.dp(16)
-                    radius: Theme.radiusSmall
-
-                    RowLayout {
-                        id: devRowLayout
-                        anchors.left: devRow.left
-                        anchors.right: devRow.right
-                        anchors.verticalCenter: devRow.verticalCenter
-                        anchors.margins: Theme.dp(10)
-                        spacing: Theme.dp(10)
-
-                        Item {
-                            Layout.alignment: Qt.AlignVCenter
-                            Layout.preferredWidth: Theme.dp(32)
-                            Layout.preferredHeight: Theme.dp(32)
-
-                            ZIcon {
-                                anchors.centerIn: parent
-                                name: (!devRow.isCompanion || devRow.platformKind === "mobile")
-                                      ? "smartphone"
-                                      : (devRow.platformKind === "web" ? "globe"
-                                      : (devRow.platformKind === "pc" ? "zalos" : "laptop"))
-                                size: 17
-                                color: Theme.zaloBlueTonalText
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.dp(2)
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.dp(6)
-
-                                ZText {
-                                    Layout.fillWidth: true
-                                    text: devRow.deviceTitle
-                                    elide: Text.ElideRight
-                                    font.weight: Font.DemiBold
-                                    font.pixelSize: Theme.fontSmall
-                                }
-
-                                StatusPill {
-                                    visible: !devRow.isCompanion
-                                    active: true
-                                    label: I18n.t("Thiết bị chính", "Primary")
-                                }
-                            }
+                            spacing: Theme.dp(6)
 
                             ZText {
                                 Layout.fillWidth: true
-                                text: devRow.metaLine
+                                text: devRow.deviceTitle
                                 elide: Text.ElideRight
-                                font.pixelSize: Theme.fontCaption
-                                color: ThemeManager.secondaryTextColor
+                                font.weight: Font.DemiBold
+                                font.pixelSize: Theme.fontSmall
                             }
+
+                            StatusPill {
+                                visible: !devRow.isCompanion
+                                active: true
+                                label: I18n.t("Thiết bị chính", "Primary")
+                            }
+                        }
+
+                        ZText {
+                            Layout.fillWidth: true
+                            text: devRow.metaLine
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.fontCaption
+                            color: ThemeManager.secondaryTextColor
                         }
                     }
                 }

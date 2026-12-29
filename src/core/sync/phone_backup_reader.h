@@ -49,13 +49,14 @@ struct Scan {
 
 class Reader {
 public:
-    explicit Reader(const QString& path);
+    explicit Reader(const QString& path, bool byTime = true);
     ~Reader();
 
     bool isOpen() const;
     QString error() const;
     int sourceRows() const;
     QVector<Row> next(int maxRows);
+    int countRows(QSet<QString>* users);
 
 private:
     struct Private;

@@ -1,4 +1,24 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include "core/views/file_state_views.h"
+#include "core/network/app_preferences.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/call/call_bridge.h"
+#include "core/views/label_views.h"
+#include "core/platform/file_picker.h"
+#include "core/network/file_transfers.h"
+#include "core/network/conversation_actions.h"
+#include "core/network/server_settings.h"
+#include "core/platform/icon_image_provider.h"
+#include "core/network/label_manager.h"
+#include "core/network/message_removal.h"
+#include "core/platform/swipe_back.h"
+#include "core/platform/theme_manager.h"
+#include "core/platform/ui_state.h"
+#include "core/network/update_controller.h"
+#include "core/network/user_profile.h"
+#include "core/platform/window_frame.h"
+#include "core/network/zalo_api_client.h"
 #include "paint/avatar_item.h"
 #include "core/network/message_copy_format.h"
 
@@ -272,11 +292,11 @@ private slots:
 
         convModel->recordMessage("u-old", "fixture unread", "", now + 2000, true);
         QVERIFY(convModel->conversation("u-old").unreadCount > 0);
-        client.markConversationRead("u-old");
+        client.conversationActions()->markConversationRead("u-old");
         QCOMPARE(convModel->conversation("u-old").unreadCount, 0);
         convModel->recordMessage("g-pin", "fixture mention", "", now + 3000, true, true);
         QVERIFY(convModel->conversation("g-pin").hasUnreadMention);
-        QVERIFY(client.markAllConversationsRead() >= 1);
+        QVERIFY(client.conversationActions()->markAllConversationsRead() >= 1);
         QCOMPARE(convModel->totalUnreadCount(), 0);
 
         const auto stamp = [](qint64 ms) {
@@ -394,30 +414,30 @@ private slots:
 
         {
             const QStringList picked{"u-old", "u-new", "g-pin", "u-old", "missing", ""};
-            QCOMPARE(client.selectableConversationIds(picked), (QStringList{"u-old", "u-new", "g-pin"}));
-            auto* bulk = client.bulkStateOf(picked);
+            QCOMPARE(client.conversationActions()->selectableConversationIds(picked), (QStringList{"u-old", "u-new", "g-pin"}));
+            auto* bulk = client.conversationActions()->bulkStateOf(picked);
             QCOMPARE(bulk->count(), 3);
             QVERIFY(!bulk->allPinned());
-            QVERIFY(client.bulkStateOf({"g-pin"})->allPinned());
-            QCOMPARE(client.bulkStateOf({"missing"})->count(), 0);
-            QVERIFY(!client.bulkStateOf({"missing"})->allPinned());
+            QVERIFY(client.conversationActions()->bulkStateOf({"g-pin"})->allPinned());
+            QCOMPARE(client.conversationActions()->bulkStateOf({"missing"})->count(), 0);
+            QVERIFY(!client.conversationActions()->bulkStateOf({"missing"})->allPinned());
             convModel->setUnreadCount("u-new", 2);
-            QVERIFY(client.bulkStateOf({"u-new", "g-pin"})->anyUnread());
+            QVERIFY(client.conversationActions()->bulkStateOf({"u-new", "g-pin"})->anyUnread());
             convModel->clearUnread("u-new");
-            QVERIFY(!client.bulkStateOf({"u-new", "g-pin"})->anyUnread());
+            QVERIFY(!client.conversationActions()->bulkStateOf({"u-new", "g-pin"})->anyUnread());
 
             client.setHiddenThreadsForTesting({"u-new"});
-            QCOMPARE(client.selectableConversationIds(picked), (QStringList{"u-old", "g-pin"}));
+            QCOMPARE(client.conversationActions()->selectableConversationIds(picked), (QStringList{"u-old", "g-pin"}));
             client.setHiddenThreadsForTesting({});
 
             QSignalSpy bulkNotices(&client, &ZaloClient::notice);
-            client.pinConversations({"u-old", "u-new"}, true);
+            client.conversationActions()->pinConversations({"u-old", "u-new"}, true);
             QCOMPARE(bulkNotices.count(), 1);
             QVERIFY(!convModel->conversation("u-old").isPinned);
-            client.pinConversations({"g-pin"}, true);
-            client.muteConversationsFor({"u-old"}, 0);
+            client.conversationActions()->pinConversations({"g-pin"}, true);
+            client.conversationActions()->muteConversationsFor({"u-old"}, 0);
             QCOMPARE(bulkNotices.count(), 1);
-            client.deleteConversationsWithUndo({"u-old", "u-new"});
+            client.conversationActions()->deleteConversationsWithUndo({"u-old", "u-new"});
             QCOMPARE(bulkNotices.count(), 2);
             QVERIFY(convModel->contains("u-old"));
             QVERIFY(convModel->contains("u-new"));
@@ -549,7 +569,7 @@ private slots:
         QVERIFY(rail != nullptr);
         auto* railAvatar = window->findChild<QQuickItem*>("railAvatar");
         QVERIFY(railAvatar != nullptr);
-        client.applyServerSettingsForTesting(QJsonObject{{"setting", QJsonObject{{"show_online_status", 0}}}});
+        client.serverSettings()->applyServerSettings(QJsonObject{{"setting", QJsonObject{{"show_online_status", 0}}}});
         QVERIFY(!railAvatar->property("isOnline").toBool());
         auto* railPicture = qobject_cast<Zalos::Core::Paint::AvatarItem*>(railAvatar);
         QVERIFY(railPicture != nullptr && railPicture->statusDotShown());

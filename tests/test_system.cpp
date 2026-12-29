@@ -1,7 +1,11 @@
-#include "test_system_support.h"
 #include <cstring>
+#include <memory>
 #include <vector>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QtQml/QQmlExtensionPlugin>
 
 Q_IMPORT_QML_PLUGIN(ZalosPlugin)

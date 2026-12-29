@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -9,9 +8,10 @@ ZDialog {
     required property string groupDesc
     signal changePhotoRequested()
     objectName: "infoEditDialog"
-    parent: T.Overlay.overlay
-    anchors.centerIn: T.Overlay.overlay
-    width: T.Overlay.overlay ? Math.min(Theme.dp(380), T.Overlay.overlay.width - Theme.dp(32)) : Theme.dp(380)
+    parent: ZOverlay.overlay
+    x: ZOverlay.overlay ? Math.round((ZOverlay.overlay.width - infoEditDialog.width) / 2) : 0
+    y: ZOverlay.overlay ? Math.round((ZOverlay.overlay.height - infoEditDialog.height) / 2) : 0
+    width: ZOverlay.overlay ? Math.min(Theme.dp(380), ZOverlay.overlay.width - Theme.dp(32)) : Theme.dp(380)
     title: ZaloClient.currentConversationIsGroup ? I18n.t("Sửa thông tin nhóm", "Edit group info") : I18n.t("Đổi biệt danh", "Edit alias")
     titleCentered: true
     contentSpacing: Theme.dp(12)

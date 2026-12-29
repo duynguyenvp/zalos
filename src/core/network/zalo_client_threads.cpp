@@ -2,6 +2,7 @@
 #include "call/call_bridge.h"
 #include "models/message_splitter.h"
 #include "models/rich_composer.h"
+#include "network/conversation_actions.h"
 #include "network/hidden_chats.h"
 #include "network/message_scheduler.h"
 #include "network/zalo_api_client.h"
@@ -248,7 +249,7 @@ void ZaloClient::onNotificationAction(const QString& key, const QString& action,
     const QString convId = key.mid(7);
     if (action == QLatin1String("mark-read")) {
         if (locked) return;
-        markThreadRead(convId);
+        m_conversationActions->markThreadsRead({convId});
         m_notifications->close(key);
         return;
     }
@@ -276,7 +277,7 @@ void ZaloClient::sendVoiceMessage(const QString& convId, const QString& filePath
         return;
     }
     const QString localId = local.id;
-    const qint64 ttl = m_autoDeleteTtl.value(convId, 0);
+    const qint64 ttl = m_conversationActions->conversationAutoDelete(convId);
     m_apiClient->session()->sendVoice(convId, isGroup, filePath, local.cliMsgId,
         [this, convId, localId](bool ok, const QJsonValue&, const QString& error, int code) {
             m_messageModel->setStatus(convId, localId, ok ? QStringLiteral("sent") : QStringLiteral("failed"));
@@ -363,13 +364,13 @@ void ZaloClient::saveComposerDraft(const QString& convId, const QString& text) {
 }
 
 QVariantList ZaloClient::currentMembersOnly(const QString& convId, const QVariantList& mentions) const {
-    const QStringList members = m_groupRosters.value(convId).members;
+    const GroupRoster roster = m_groupRosters.value(convId);
     const int total = m_groups.value(convId).memberCount;
-    if (mentions.isEmpty() || total <= 0 || members.size() < total) return mentions;
+    if (mentions.isEmpty() || total <= 0 || roster.memberKeys.size() < total) return mentions;
     QVariantList out;
     for (const QVariant& v : mentions) {
         const QString uid = v.toMap().value(QStringLiteral("uid")).toString();
-        if (uid == QLatin1String("-1") || members.contains(uid)) out.append(v);
+        if (uid == QLatin1String("-1") || roster.hasMember(uid)) out.append(v);
     }
     return out;
 }
@@ -430,22 +431,6 @@ void ZaloClient::openConversationById(const QString& id) {
     selectConversation(id, name, avatar);
 }
 
-void ZaloClient::markConversationRead(const QString& convId) {
-    if (convId.isEmpty()) return;
-    markReadAndDismiss({convId});
-}
-
-int ZaloClient::markAllConversationsRead() {
-    const QStringList ids = m_conversationModel->visibleUnreadIds();
-    markReadAndDismiss(ids);
-    return int(ids.size());
-}
-
-void ZaloClient::markReadAndDismiss(const QStringList& ids) {
-    markThreadsRead(ids);
-    for (const QString& id : ids) m_notifications->close(QStringLiteral("thread:") + id);
-}
-
 void ZaloClient::consumeMention(const QString& msgId) {
     if (m_currentMentionIds.removeAll(msgId) > 0) emit currentMentionsChanged();
 }
@@ -470,65 +455,6 @@ void ZaloClient::collectCurrentMentions(const QString& convId, int unreadCount) 
         m_currentMentionIds = ids;
         emit currentMentionsChanged();
     }
-}
-
-void ZaloClient::markThreadRead(const QString& convId) {
-    if (convId.isEmpty()) return;
-    markThreadsRead({convId});
-}
-
-void ZaloClient::markThreadsRead(const QStringList& ids) {
-    if (ids.isEmpty()) return;
-    const bool readable = m_offlineStore && m_offlineStore->isDatabaseOpen();
-    QVector<QPair<QString, qint64>> cold;
-    {
-        m_conversationModel->beginBatch();
-        const bool stored = m_offlineStore && m_offlineStore->beginBatch();
-        const auto batch = qScopeGuard([this, stored]() {
-            if (stored) m_offlineStore->endBatch();
-            m_conversationModel->endBatch();
-        });
-        for (const QString& convId : ids) {
-            if (convId.isEmpty()) continue;
-            qulonglong newest = 0;
-            for (const auto& m : m_messageModel->threadOf(convId)) {
-                bool ok = false;
-                const qulonglong id = m.id.toULongLong(&ok);
-                if (ok && id > newest) newest = id;
-            }
-            if (newest > 0) m_readState->advancePoint(convId, QString::number(newest));
-            const bool loaded = convId == m_currentConvId
-                                || (m_cacheMerged.contains(convId) && !m_cacheMergeWaiters.contains(convId));
-            if (readable && !loaded) cold.append({convId, m_conversationModel->lastTsOf(convId)});
-            m_conversationModel->clearUnread(convId);
-            if (m_offlineStore) m_offlineStore->saveConversation(m_conversationModel->conversation(convId));
-            if (m_readState->isMarkedUnread(convId)) m_readState->toggleMark(convId);
-            sendSeenFor(convId, isGroupThread(convId));
-        }
-    }
-    if (!cold.isEmpty()) readColdThreadTails(cold);
-}
-
-void ZaloClient::readColdThreadTails(const QVector<QPair<QString, qint64>>& queries) {
-    const int limit = m_readState->seenRowLimit();
-    const QString path = m_offlineStore->databasePath();
-    const QString owner = m_myUid;
-    const quint64 gen = m_logoutGen;
-    using Tails = QVector<Offline::ZaloOfflineStore::ReadTail>;
-    runInBackground<Tails>(
-        this,
-        [path, queries, limit]() { return Offline::ZaloOfflineStore::readTailsAt(path, queries, limit); },
-        [this, owner, gen](const Tails& tails) {
-            if (gen != m_logoutGen || owner != m_myUid) return;
-            const bool stored = m_offlineStore && m_offlineStore->beginBatch();
-            for (const auto& tail : tails) {
-                if (tail.newest > 0) m_readState->advancePoint(tail.convId, QString::number(tail.newest));
-            }
-            if (stored) m_offlineStore->endBatch();
-            for (const auto& tail : tails) {
-                m_readState->sendSeen(tail.convId, isGroupThread(tail.convId), tail.incoming, tail.raws);
-            }
-        });
 }
 
 QVariantList ZaloClient::scheduledMessages() const {
@@ -595,15 +521,6 @@ void ZaloClient::clearConversationMedia(const QStringList& ids) {
                                     "Cleared this chat's saved data on this computer.")
                                 : L("Đã dọn dữ liệu đã lưu của %1 hội thoại trên máy này.",
                                     "Cleared saved data of %1 chats on this computer.").arg(targets.size()));
-}
-
-void ZaloClient::markLabelConversationsRead(int labelId) {
-    if (!m_conversationModel || labelId <= 0) return;
-    QStringList ids;
-    for (const Models::ConversationItem& item : m_conversationModel->conversations()) {
-        if (item.labelId == labelId && item.unreadCount > 0) ids << item.id;
-    }
-    markReadAndDismiss(ids);
 }
 
 }

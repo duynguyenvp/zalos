@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 Rectangle {
@@ -19,6 +18,8 @@ Rectangle {
     Image {
         anchors.fill: parent
         anchors.margins: Theme.dp(4)
+        sourceSize.width: width > 0 ? width : Theme.dp(96)
+        sourceSize.height: height > 0 ? height : Theme.dp(96)
         source: root.imageUrl
         asynchronous: true
         smooth: false
@@ -38,11 +39,11 @@ Rectangle {
         sourceComponent: Component {
             ZPopup {
                 id: zoom
-                parent: T.Overlay.overlay
+                parent: ZOverlay.overlay
                 anchors.centerIn: parent
                 modal: true
                 padding: Theme.dp(20)
-                closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+                closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
                 onClosed: zoomLoader.active = false
                 Component.onCompleted: zoom.open()
 
@@ -64,7 +65,10 @@ Rectangle {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.preferredWidth: Theme.dp(300)
                         Layout.preferredHeight: Theme.dp(300)
+                        sourceSize.width: Theme.dp(300)
+                        sourceSize.height: Theme.dp(300)
                         source: root.imageUrl
+                        asynchronous: true
                         smooth: false
                         fillMode: Image.PreserveAspectFit
                     }

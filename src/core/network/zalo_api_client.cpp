@@ -59,7 +59,6 @@ ZaloApiClient::ZaloApiClient(QObject* parent)
     m_netManager->setCookieJar(m_jar);
     m_jar->setParent(this);
     m_session = new ZaloSession(m_netManager, m_jar, this);
-    connect(m_netManager, &QNetworkAccessManager::finished, this, &ZaloApiClient::onReplyFinished);
     m_qrRetryTimer.setSingleShot(true);
     connect(&m_qrRetryTimer, &QTimer::timeout, this, [this]() {
         if (m_isPollingScan) pollWaitingScan();
@@ -83,7 +82,9 @@ void ZaloApiClient::generateQrToken() {
     request.setRawHeader("sec-fetch-site", "same-site");
     request.setAttribute(kTagAttr, "qr_step1_load_page");
     request.setAttribute(kGenAttr, m_qrGeneration);
-    m_activeQrReply = m_netManager->get(request);
+    QNetworkReply* reply = m_netManager->get(request);
+    m_activeQrReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() { onReplyFinished(reply); });
 }
 
 void ZaloApiClient::cancelQrLogin() {
@@ -115,7 +116,9 @@ void ZaloApiClient::postIdForm(const QString& url, const QList<QPair<QString, QS
     req.setAttribute(kGenAttr, m_qrGeneration);
     if (tag == QLatin1String("qr_step5_waiting_scan") || tag == QLatin1String("qr_step6_waiting_confirm"))
         req.setTransferTimeout(kLongPollTimeoutMs);
-    m_activeQrReply = m_netManager->post(req, body);
+    QNetworkReply* reply = m_netManager->post(req, body);
+    m_activeQrReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() { onReplyFinished(reply); });
 }
 
 void ZaloApiClient::pollWaitingScan() {
@@ -142,7 +145,9 @@ void ZaloApiClient::checkSession() {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setAttribute(kTagAttr, "qr_step7_check_session");
     req.setAttribute(kGenAttr, m_qrGeneration);
-    m_activeQrReply = m_netManager->get(req);
+    QNetworkReply* reply = m_netManager->get(req);
+    m_activeQrReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() { onReplyFinished(reply); });
 }
 
 void ZaloApiClient::startSessionLogin(const QString& imei, const QString& userAgent, const QString& language) {

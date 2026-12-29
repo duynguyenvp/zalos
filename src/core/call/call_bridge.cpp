@@ -10,18 +10,10 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QProcess>
-#include <QRandomGenerator>
 #include <QSet>
 #include <QFileInfo>
-#include <QStandardPaths>
-#include <QTcpServer>
-#include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
-#include <QUuid>
-#include <QVideoFrame>
-#include <QVideoSink>
 
 #include "fs/file_utils.h"
 #include "base/app_settings.h"
@@ -38,10 +30,6 @@ namespace {
 constexpr qint64 kMaxUiFrameBytes = 4 * 1024 * 1024;
 constexpr qsizetype kQuickReplyChoiceLimit = 5;
 
-QString randomToken() {
-    return "zcall-" + QUuid::createUuid().toString(QUuid::Id128);
-}
-
 }
 
 bool CallBridge::openRecordingsFolder() const {
@@ -51,7 +39,7 @@ bool CallBridge::openRecordingsFolder() const {
 }
 
 CallBridge::CallBridge(Network::ZaloSession* session, QObject* parent)
-    : QObject(parent), m_session(session), m_groupTileModel(new GroupCallTileModel(this)) {
+    : QObject(parent), m_session(session), m_engine(this), m_groupTileModel(new GroupCallTileModel(this)) {
     connect(this, &CallBridge::stateChanged, this, &CallBridge::syncStateViews);
     connect(this, &CallBridge::groupVideoChanged, this, &CallBridge::syncGroupVideoViews);
 
@@ -85,9 +73,9 @@ CallBridge::CallBridge(Network::ZaloSession* session, QObject* parent)
         const bool savedVideo = m_isVideoMode;
         const bool savedBubble = m_bubbleEmitted;
         const int savedSeconds = connectedSeconds();
-        if (m_process && m_engineReady && m_sendSocket && m_sendSocket->state() == QAbstractSocket::ConnectedState) {
+        if (m_engine.isRunning() && m_engine.isEngineReady() && m_engine.isSendOpen()) {
             sendToEngine({{"type", "request"}, {"command", "endCall"}, {"data", QJsonObject()}});
-            m_sendSocket->flush();
+            m_engine.flushSend();
         }
         shutdown();
         m_ui = QJsonObject{{"phase", "ended"}, {"name", savedName}, {"avatar", savedAvatar},
@@ -111,32 +99,18 @@ CallCapture::Link CallBridge::captureLink() {
     link.prepareVideo = [this] { startVideoPipeline(); };
     link.sendAction = [this](const QJsonObject& action) { sendUi(action); };
     link.unsentBytes = [this]() -> qint64 {
-        const bool open = m_uiSocket && m_uiSocket->state() == QAbstractSocket::ConnectedState;
-        return open ? m_uiSocket->bytesToWrite() : -1;
+        return m_engine.uiBytesToWrite();
     };
     link.sendVideo = [this](const QJsonObject& head, const QByteArray& data) {
-        m_uiSocket->write(QJsonDocument(head).toJson(QJsonDocument::Compact) + '\n');
-        m_uiSocket->write(data);
+        m_engine.writeRawUi(QJsonDocument(head).toJson(QJsonDocument::Compact) + '\n', data);
     };
     return link;
 }
 
 CallBridge::~CallBridge() {
-    m_queuedStart = nullptr;
+    m_engine.clearQueuedStart();
     shutdown();
-    const QList<QProcess*> retiring = m_retiringEngines;
-    for (QProcess* p : retiring) {
-        if (p->state() != QProcess::NotRunning && !p->waitForFinished(1500)) {
-            p->kill();
-            p->waitForFinished(500);
-        }
-        p->disconnect();
-    }
-    if (m_videoThread) {
-        m_videoThread->quit();
-        m_videoThread->wait();
-        delete m_videoDecoder;
-    }
+    m_engine.drainRetiring();
 }
 
 bool CallBridge::videoSupported() { return OpenH264::instance().available(); }
@@ -162,9 +136,9 @@ void CallBridge::startVideoPipeline() {
     m_videoThread->start();
 }
 
-void CallBridge::setPeerVideoSink(QVideoSink* sink) { m_peerSink = sink; }
+void CallBridge::setPeerVideoSink(Media::ZVideoSink* sink) { m_peerSink = sink; }
 
-void CallBridge::setMemberVideoSink(int src, QVideoSink* sink) {
+void CallBridge::setMemberVideoSink(int src, Media::ZVideoSink* sink) {
     if (src == 0) return;
     if (sink) m_memberSinks.insert(src, sink);
     else m_memberSinks.remove(src);
@@ -234,7 +208,7 @@ void CallBridge::clearGroupVideo() {
     if (had) emit groupVideoChanged();
 }
 
-void CallBridge::onPeerFrame(const QVideoFrame& frame, int src) {
+void CallBridge::onPeerFrame(const Media::ZVideoFrame& frame, int src) {
     if (phase().isEmpty() || phase() == "ended") return;
     if (src != 0) {
         if (!isGroup()) return;
@@ -261,21 +235,9 @@ void CallBridge::requestKeyFrame(const QString& why, int src) {
 
 void CallBridge::refreshAvailability() {
     QString reason;
-    m_enginePath = CallWire::findEngine();
-    if (!m_keyFile) {
-        QByteArray key(16, '\0');
-        QRandomGenerator::system()->generate(reinterpret_cast<quint32*>(key.data()),
-                                             reinterpret_cast<quint32*>(key.data() + key.size()));
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-        m_keyFile = std::make_unique<QTemporaryFile>((dir.isEmpty() ? QDir::tempPath() : dir)
-                                                     + "/zalos-callv2-XXXXXX.key");
-        if (CallWire::writeKeyFile(m_keyFile.get(), key)) {
-            m_key = key;
-            m_keyFilePath = m_keyFile->fileName();
-        }
-    }
-    if (m_enginePath.isEmpty() || CallWire::audioEngineFor(m_enginePath).isEmpty()) reason = "engine_missing";
-    else if (m_key.size() != 16) reason = "key_missing";
+    const QString path = CallWire::findEngine();
+    m_engine.setEnginePath(path);
+    if (path.isEmpty() || CallWire::audioEngineFor(path).isEmpty()) reason = "engine_missing";
     if (reason != m_unavailableReason) {
         m_unavailableReason = reason;
         emit availabilityChanged();
@@ -284,7 +246,7 @@ void CallBridge::refreshAvailability() {
 
 void CallBridge::setLocalUser(const QString& uid, const QString& name, const QString& avatar) {
     m_local = QJsonObject{{"id", uid}, {"name", name}, {"avatar", avatar}};
-    if (m_engineReady) sendToEngine({{"type", "update"}, {"command", "updateLocal"}, {"data", QJsonObject{{"local", m_local}}}});
+    if (m_engine.isEngineReady()) sendToEngine({{"type", "update"}, {"command", "updateLocal"}, {"data", QJsonObject{{"local", m_local}}}});
     syncGroupTiles();
 }
 
@@ -304,98 +266,33 @@ void CallBridge::setGroupInfoResolver(std::function<QVariantMap(const QString& c
 
 bool CallBridge::ensureEngine() {
     if (m_idleShutdownTimer) m_idleShutdownTimer->stop();
-    if (m_process) return true;
-    if (!m_retiringEngines.isEmpty()) return false;
+    if (m_engine.isRunning()) return true;
+    if (m_engine.hasRetiring()) return false;
     refreshAvailability();
     if (!isAvailable()) return false;
-
-    m_token = randomToken();
-    m_uiToken = randomToken();
-    m_engineReady = false;
-    m_recvBuffer.clear();
-    m_uiBuffer.clear();
-    m_uiSkipBytes = 0;
-    m_uiDiscardBytes = 0;
-    m_chunks.clear();
-
-    m_recvServer = new QTcpServer(this);
-    m_sendServer = new QTcpServer(this);
-    m_uiServer = new QTcpServer(this);
-    if (!m_recvServer->listen(QHostAddress::LocalHost) || !m_sendServer->listen(QHostAddress::LocalHost)
-        || !m_uiServer->listen(QHostAddress::LocalHost)) {
-        shutdown();
+    if (!m_engine.ensureKeyFile()) {
+        if (m_unavailableReason != QLatin1String("key_missing")) {
+            m_unavailableReason = QStringLiteral("key_missing");
+            emit availabilityChanged();
+        }
         return false;
     }
 
-    const quint64 gen = ++m_engineGen;
-    const QPointer<CallBridge> self(this);
-    auto acceptOn = [this, self, gen](QTcpServer* server, int role) {
-        connect(server, &QTcpServer::newConnection, this, [this, self, gen, server, role]() {
-            if (!self || gen != m_engineGen) return;
-            while (QTcpSocket* sock = server->nextPendingConnection()) {
-                auto pending = std::make_shared<QByteArray>();
-                connect(sock, &QTcpSocket::readyRead, this, [this, self, gen, sock, pending, role]() {
-                    if (!self || gen != m_engineGen) return;
-                    if (!sock->property("authed").toBool()) {
-                        pending->append(sock->readAll());
-                        if (pending->size() > 4096) {
-                            sock->abort();
-                            return;
-                        }
-                        const int nl = pending->indexOf('\n');
-                        if (nl < 0) return;
-                        const QByteArray tok = pending->left(nl);
-                        const QByteArray rest = pending->mid(nl + 1);
-                        const QByteArray expected = (role == 2 ? m_uiToken : m_token).toLatin1();
-                        const QPointer<QTcpSocket>& bound = role == 0 ? m_recvSocket : role == 1 ? m_sendSocket : m_uiSocket;
-                        if (!CallWire::tokenMatches(tok, expected)
-                            || (bound && bound != sock && bound->state() == QAbstractSocket::ConnectedState)) {
-                            sock->abort();
-                            return;
-                        }
-                        sock->setProperty("authed", true);
-                        if (role == 0) { m_recvSocket = sock; m_recvBuffer = rest; }
-                        else if (role == 1) { m_sendSocket = sock; flushPending(); }
-                        else {
-                            m_uiSocket = sock;
-                            m_uiBuffer = rest;
-                            m_devices->sendSelection();
-                            sendTileWidths();
-                        }
-                    } else if (role == 0) {
-                        m_recvBuffer += sock->readAll();
-                    } else if (role == 2) {
-                        const qint64 incoming = sock->bytesAvailable();
-                        const qsizetype old = m_uiBuffer.size();
-                        m_uiBuffer.resize(old + incoming);
-                        m_uiBuffer.resize(old + sock->read(m_uiBuffer.data() + old, incoming));
-                    } else {
-                        sock->readAll();
-                    }
-                    if (role == 0) {
-                        for (const QJsonObject& f : CallWire::decodeFrames(m_recvBuffer, m_key, &m_chunks)) {
-                            if (!self || gen != m_engineGen) return;
-                            onEngineFrame(f);
-                        }
-                    } else if (role == 2) {
-                        drainUiBuffer();
-                    }
-                });
-                connect(sock, &QTcpSocket::disconnected, sock, [sock]() {
-                    sock->deleteLater();
-                });
-            }
-        });
-    };
-    acceptOn(m_recvServer, 0);
-    acceptOn(m_sendServer, 1);
-    acceptOn(m_uiServer, 2);
+    m_uiBuffer.clear();
+    m_uiSkipBytes = 0;
+    m_uiDiscardBytes = 0;
 
-    m_process = new QProcess(this);
-    m_process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    QProcess* proc = m_process;
-    connect(m_process, &QProcess::finished, this, [this, self, gen, proc]() {
-        if (!self || gen != m_engineGen || proc != m_process) return;
+    CallEngineProcess::Callbacks cbs;
+    cbs.onEngineFrame = [this](const QJsonObject& f) { onEngineFrame(f); };
+    cbs.onUiBytes = [this](const QByteArray& bytes) {
+        m_uiBuffer += bytes;
+        drainUiBuffer();
+    };
+    cbs.onUiAuthed = [this]() {
+        m_devices->sendSelection();
+        sendTileWidths();
+    };
+    cbs.onProcessFinished = [this]() {
         const bool wasInCall = !m_activePeer.isEmpty();
         const bool showing = !phase().isEmpty() && phase() != QLatin1String("ended");
         const QString peer = m_activePeer;
@@ -432,51 +329,21 @@ bool CallBridge::ensureEngine() {
             m_bubbleEmitted = true;
             emit callFinished(isGroup && !m_groupConvId.isEmpty() ? m_groupConvId : peer, outgoing, isGroup ? secondsBefore : 0, wasVideo, isGroup);
         }
-    });
-    connect(m_process, &QProcess::errorOccurred, this, [this, self, gen, proc](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart || !self || gen != m_engineGen || proc != m_process) return;
+    };
+    cbs.onStartFailed = [this]() {
         shutdown();
         m_ui = QJsonObject{{"phase", "ended"}, {"name", peerName()}, {"avatar", peerAvatar()}, {"statusCode", "disconnected"}};
         emit stateChanged();
-    });
-    m_process->setProcessEnvironment(CallWire::engineEnvironment(QProcessEnvironment::systemEnvironment(), m_token, m_uiToken));
-    m_process->start(m_enginePath, CallWire::engineArguments(m_recvServer->serverPort(), m_sendServer->serverPort(),
-                                                   m_uiServer->serverPort(), m_keyFilePath));
-    return true;
-}
-
-void CallBridge::retireEngine(QProcess* p) {
-    if (p->state() == QProcess::NotRunning) {
-        p->deleteLater();
-        return;
+    };
+    if (!m_engine.start(cbs)) {
+        shutdown();
+        return false;
     }
-    m_retiringEngines.append(p);
-    connect(p, &QProcess::stateChanged, p, [this, p](QProcess::ProcessState state) {
-        if (state != QProcess::NotRunning) return;
-        m_retiringEngines.removeAll(p);
-        p->deleteLater();
-        runQueuedStart();
-    });
-    p->terminate();
-    auto* killTimer = new QTimer(p);
-    killTimer->setSingleShot(true);
-    killTimer->setInterval(1500);
-    connect(killTimer, &QTimer::timeout, p, [p]() {
-        if (p->state() != QProcess::NotRunning) p->kill();
-    });
-    killTimer->start();
-}
-
-void CallBridge::runQueuedStart() {
-    if (!m_retiringEngines.isEmpty() || !m_queuedStart) return;
-    const std::function<void()> start = std::exchange(m_queuedStart, nullptr);
-    start();
+    return true;
 }
 
 bool CallBridge::deferUntilEngineRetired(std::function<void()> start) {
-    if (m_retiringEngines.isEmpty()) return false;
-    m_queuedStart = std::move(start);
-    return true;
+    return m_engine.deferUntilRetired(std::move(start));
 }
 
 int CallBridge::connectedSeconds() const {
@@ -516,38 +383,14 @@ void CallBridge::sendGroupEndFallback(const QJsonObject& params) {
 }
 
 void CallBridge::shutdown() {
-    ++m_engineGen;
     m_groupEndParams = QJsonObject();
     if (m_idleShutdownTimer) m_idleShutdownTimer->stop();
     if (m_hangupWatchdog) m_hangupWatchdog->stop();
     if (m_peerVideoIdle) m_peerVideoIdle->stop();
     m_devices->cancelPendingVolume();
-    if (m_process) {
-        QProcess* p = m_process;
-        m_process = nullptr;
-        p->disconnect(this);
-        retireEngine(p);
-    }
-    for (QPointer<QTcpSocket>* sock : {&m_recvSocket, &m_sendSocket, &m_uiSocket}) {
-        if (*sock) {
-            (*sock)->disconnect(this);
-            (*sock)->abort();
-            (*sock)->deleteLater();
-            *sock = nullptr;
-        }
-    }
-    for (QTcpServer** s : {&m_recvServer, &m_sendServer, &m_uiServer}) {
-        if (*s) {
-            (*s)->close();
-            (*s)->deleteLater();
-            *s = nullptr;
-        }
-    }
-    m_engineReady = false;
-    m_pending.clear();
-    m_recvBuffer.clear();
+    m_engine.stop();
     m_uiBuffer.clear();
-    m_chunks.clear();
+    m_uiBuffer.squeeze();
     m_activePeer.clear();
     m_activeCallId = QJsonValue();
     m_activeCallType = 0;
@@ -562,28 +405,37 @@ void CallBridge::shutdown() {
     m_cameraOffAnnounced = false;
     m_uiSkipBytes = 0;
     m_uiDiscardBytes = 0;
-    if (m_peerSink) m_peerSink->setVideoFrame(QVideoFrame());
+    if (m_peerSink) m_peerSink->setVideoFrame(Media::ZVideoFrame());
+    for (auto it = m_memberSinks.begin(); it != m_memberSinks.end();) {
+        if (it.value()) {
+            it.value()->setVideoFrame(Media::ZVideoFrame());
+            ++it;
+        } else {
+            it = m_memberSinks.erase(it);
+        }
+    }
     m_pendingVideoFrames.store(0, std::memory_order_relaxed);
     if (m_peerVideoActive) {
         m_peerVideoActive = false;
         emit peerVideoChanged();
     }
+    if (m_videoThread) {
+        m_videoThread->quit();
+        m_videoThread->wait();
+        delete m_videoDecoder;
+        m_videoDecoder = nullptr;
+        delete m_videoThread;
+        m_videoThread = nullptr;
+    }
+    if (m_peerVideoIdle) {
+        delete m_peerVideoIdle;
+        m_peerVideoIdle = nullptr;
+    }
     emit peerVideoResetRequested();
 }
 
 void CallBridge::sendToEngine(const QJsonObject& frame) {
-    if (!m_sendSocket || !m_engineReady) {
-        m_pending.append(frame);
-        return;
-    }
-    m_sendSocket->write(CallWire::encodeFrame(frame, m_key));
-}
-
-void CallBridge::flushPending() {
-    if (!m_sendSocket || !m_engineReady) return;
-    const QList<QJsonObject> pending = m_pending;
-    m_pending.clear();
-    for (const QJsonObject& f : pending) m_sendSocket->write(CallWire::encodeFrame(f, m_key));
+    m_engine.sendToEngine(frame);
 }
 
 void CallBridge::onEngineFrame(const QJsonObject& frame) {
@@ -593,10 +445,10 @@ void CallBridge::onEngineFrame(const QJsonObject& frame) {
 
     if (type == "update") {
         if (command == "native-ready") {
-            m_engineReady = true;
-            m_pending.prepend(QJsonObject{{"type", "update"}, {"command", "init"},
-                                          {"data", QJsonObject{{"local", m_local}}}});
-            flushPending();
+            m_engine.setEngineReady(true);
+            m_engine.prependPending(QJsonObject{{"type", "update"}, {"command", "init"},
+                                                {"data", QJsonObject{{"local", m_local}}}});
+            m_engine.flushPending();
         } else if (command == "callState" && data.value("state").toString() == "free") {
             m_activePeer.clear();
             clearGroupVideo();
@@ -609,7 +461,7 @@ void CallBridge::onEngineFrame(const QJsonObject& frame) {
                 m_capture->stop();
                 emit stateChanged();
                 emit m_capture->stateChanged();
-                if (m_process && m_idleShutdownTimer) m_idleShutdownTimer->start();
+                if (m_engine.isRunning() && m_idleShutdownTimer) m_idleShutdownTimer->start();
             }
         } else if (command == "bubble") {
             if (m_bubbleEmitted) return;
@@ -646,7 +498,7 @@ void CallBridge::onSendSignal(int command, const QJsonObject& d) {
     const std::optional<CallWire::SignalRequest> request = CallWire::signalRequest(command, d, m_session->imei());
     if (!request) return;
     noteSentSignal(command, d);
-    sendSignalRequest(command, request->path, request->params, d.value("callId"), m_engineGen, command == 12433);
+    sendSignalRequest(command, request->path, request->params, d.value("callId"), m_engine.gen(), command == 12433);
 }
 
 void CallBridge::noteSentSignal(int command, const QJsonObject& d) {
@@ -708,14 +560,14 @@ void CallBridge::sendSignalRequest(int command, const QString& path, const QJson
             if (!ok && (command == 405 || command == 406 || command == 409 || command == 12437 || command == 12438)) {
                 qWarning() << "CallBridge signal" << command << path << "failed:" << code << error;
             }
-            if (!self || gen != m_engineGen) return;
+            if (!self || gen != m_engine.gen()) return;
             if (ok && mayEnableGroup && m_session) {
                 QJsonObject answer = data.toObject();
                 if (answer.isEmpty() && data.isString()) answer = QJsonDocument::fromJson(data.toString().toUtf8()).object();
                 if (answer.value("status").toVariant().toInt() != 0) {
                     qInfo() << "CallBridge: group call refused for this session; enabling group calls and retrying";
                     m_session->enableGroupCalls([this, self, gen, command, path, params, callId](bool enabled) {
-                        if (!self || gen != m_engineGen) return;
+                        if (!self || gen != m_engine.gen()) return;
                         qInfo() << "CallBridge: group call enable" << (enabled ? "done" : "failed");
                         sendSignalRequest(command, path, params, callId, gen, false);
                     });
@@ -967,7 +819,7 @@ void CallBridge::handleVoipControl(const QJsonObject& rawContent) {
             m_isGroupMode = true;
         }
     }
-    if (!m_process && !incoming) return;
+    if (!m_engine.isRunning() && !incoming) return;
     if (!ensureEngine()) return;
     sendToEngine({{"type", "control"}, {"data", content}});
 }
@@ -1038,9 +890,7 @@ void CallBridge::drainUiBuffer() {
 
 void CallBridge::sendUi(const QJsonObject& action) {
     if (m_recordUiActions) m_sentUiActions.push_back(action);
-    if (!m_uiSocket || m_uiSocket->state() != QAbstractSocket::ConnectedState) return;
-    m_uiSocket->write(QJsonDocument(action).toJson(QJsonDocument::Compact) + '\n');
-    m_uiSocket->flush();
+    m_engine.sendUi(action);
 }
 
 void CallBridge::onUiLine(const QByteArray& line) {
@@ -1098,14 +948,22 @@ void CallBridge::onUiMessage(const QJsonObject& msg) {
         m_devices->resetMic();
         emit stateChanged();
         emit m_capture->stateChanged();
-        if (m_process && m_idleShutdownTimer) m_idleShutdownTimer->start();
+        if (m_engine.isRunning() && m_idleShutdownTimer) m_idleShutdownTimer->start();
     }
 }
 
 void CallBridge::resetUi() {
     if (m_hangupWatchdog) m_hangupWatchdog->stop();
     emit peerVideoResetRequested();
-    if (m_peerSink) m_peerSink->setVideoFrame(QVideoFrame());
+    if (m_peerSink) m_peerSink->setVideoFrame(Media::ZVideoFrame());
+    for (auto it = m_memberSinks.begin(); it != m_memberSinks.end();) {
+        if (it.value()) {
+            it.value()->setVideoFrame(Media::ZVideoFrame());
+            ++it;
+        } else {
+            it = m_memberSinks.erase(it);
+        }
+    }
     m_pendingVideoFrames.store(0, std::memory_order_relaxed);
     if (m_peerVideoIdle) m_peerVideoIdle->stop();
     if (m_peerVideoActive) {
@@ -1180,21 +1038,21 @@ void CallBridge::hangup() {
         resetUi();
         return;
     }
-    if (m_uiSocket && m_uiSocket->state() == QAbstractSocket::ConnectedState) {
+    if (m_engine.isUiOpen()) {
         sendUi({{"action", "hangup"}});
         if (m_hangupWatchdog) m_hangupWatchdog->start();
         return;
     }
-    if (m_process && m_engineReady && m_sendSocket && m_sendSocket->state() == QAbstractSocket::ConnectedState) {
+    if (m_engine.isRunning() && m_engine.isEngineReady() && m_engine.isSendOpen()) {
         sendToEngine({{"type", "request"}, {"command", "endCall"}, {"data", QJsonObject()}});
-        m_sendSocket->flush();
+        m_engine.flushSend();
         m_ui = QJsonObject{{"phase", "ended"}, {"name", peerName()}, {"avatar", peerAvatar()}, {"group", isGroup()},
                            {"statusCode", "ended"}};
         emit stateChanged();
         if (m_idleShutdownTimer) m_idleShutdownTimer->start();
         return;
     }
-    if (m_process) shutdown();
+    if (m_engine.isRunning()) shutdown();
     resetUi();
 }
 
@@ -1224,6 +1082,16 @@ QVariantList CallBridge::peerMemberAvatars() const {
         if (!local.isEmpty()) return local;
     }
     return m_groupMemberAvatars;
+}
+
+QString CallBridge::ringKind() const {
+    const QString now = phase();
+    if (now == QLatin1String("incoming")) return QStringLiteral("ringtone");
+    if (now != QLatin1String("outgoing")) return {};
+    static const QSet<QString> kFailures{QStringLiteral("groupCallFailed"), QStringLiteral("groupCallFailedReason"),
+                                         QStringLiteral("groupJoinRejected"), QStringLiteral("callFailed"),
+                                         QStringLiteral("serverUnreachable")};
+    return kFailures.contains(m_ui.value(QLatin1String("statusCode")).toString()) ? QString() : QStringLiteral("ringback");
 }
 
 CallNotice CallBridge::noticeOf(const char* codeKey, const char* paramsKey) const {

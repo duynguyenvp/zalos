@@ -69,10 +69,10 @@ RUN pip3 install --no-cache-dir aqtinstall==3.3.0 \
     && ARCH_EFF="${TARGETARCH:-$(uname -m)}" \
     && if [ "${ARCH_EFF}" = "arm64" ] || [ "${ARCH_EFF}" = "aarch64" ]; then \
          aqt install-qt linux_arm64 desktop 6.12.1 linux_gcc_arm64 -O /opt/qt \
-           -m qtimageformats qtmultimedia qtshadertools; \
+           -m qtimageformats qtshadertools; \
        else \
          aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O /opt/qt \
-           -m qtimageformats qtmultimedia qtshadertools; \
+           -m qtimageformats qtshadertools; \
        fi \
     && ln -sfn /opt/qt/6.12.1/gcc_* /opt/qt6
 
@@ -93,11 +93,12 @@ RUN curl -fsSL https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz -o /tmp/ffmpeg.tar.
         --enable-encoder=aac,opus,pcm_s16le \
         --enable-parser=aac,opus,vorbis,mpegaudio,h264,vp8,vp9,mjpeg \
         --enable-bsf=aac_adtstoasc \
-    && make -j"$(nproc)" && make install-libs \
-    && rm -f /opt/qt6/lib/libav*.so* /opt/qt6/lib/libsw*.so* /opt/qt6/lib/libQt6FFmpegStub-*.so* \
-    && cp -a /tmp/ff-out/lib/libav*.so* /tmp/ff-out/lib/libsw*.so* /opt/qt6/lib/ \
-    && LDD_CHK="$(LD_LIBRARY_PATH=/opt/qt6/lib ldd -r /opt/qt6/plugins/multimedia/libffmpegmediaplugin.so 2>&1)" \
-    && if printf '%s\n' "${LDD_CHK}" | grep -qE "not found|undefined symbol"; then printf '%s\n' "${LDD_CHK}" >&2; exit 1; fi \
+    && make -j"$(nproc)" && make install-libs install-headers \
+    && mkdir -p /opt/ffmpeg/include /opt/ffmpeg/lib \
+    && cp -a /tmp/ff-out/include/* /opt/ffmpeg/include/ \
+    && cp -a /tmp/ff-out/lib/libav*.so* /tmp/ff-out/lib/libsw*.so* /opt/ffmpeg/lib/ \
+    && ! LD_LIBRARY_PATH=/opt/ffmpeg/lib ldd -r /opt/ffmpeg/lib/libavcodec.so.63 2>&1 | grep -qE "not found|undefined symbol" \
+    && ! LD_LIBRARY_PATH=/opt/ffmpeg/lib ldd -r /opt/ffmpeg/lib/libavformat.so.63 2>&1 | grep -qE "not found|undefined symbol" \
     && rm -rf /tmp/ffmpeg.tar.xz /tmp/ff-src /tmp/ff-out
 
 RUN pip3 uninstall -y aqtinstall
@@ -150,6 +151,8 @@ ENV CMAKE_PREFIX_PATH=/opt/qt6
 ENV PATH="/opt/qt6/bin:${PATH}"
 ENV LD_LIBRARY_PATH="/opt/qt6/lib"
 ENV ZALOS_OPUS_PREBUILT_LIB="/opt/opus/libopus.a"
+ENV ZALOS_FFMPEG_ROOT="/opt/ffmpeg"
+ENV ZALOS_FFMPEG_INCLUDE_DIR="/opt/ffmpeg/include"
 
 WORKDIR /workspace
 

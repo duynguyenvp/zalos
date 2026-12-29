@@ -48,6 +48,7 @@ QByteArray waylandDecorationFor(const QByteArray& userDecoration, bool waylandSe
 }
 
 void applyPlatform() {
+#ifdef ZALOS_PLATFORM_LINUX
     const bool wayland = !qgetenv("WAYLAND_DISPLAY").isEmpty() || qgetenv("XDG_SESSION_TYPE").toLower() == "wayland";
     const QByteArray qpa = platformFor(qgetenv("QT_QPA_PLATFORM"), wayland, !qgetenv("DISPLAY").isEmpty());
     if (!qpa.isEmpty()) qputenv("QT_QPA_PLATFORM", qpa);
@@ -59,6 +60,7 @@ void applyPlatform() {
     if (!deco.isEmpty() && qEnvironmentVariableIsEmpty("QT_WAYLAND_DECORATION")) {
         qputenv("QT_WAYLAND_DECORATION", deco);
     }
+#endif
 }
 
 bool customFrameEnabled() {

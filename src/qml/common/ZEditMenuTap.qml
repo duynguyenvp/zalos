@@ -6,11 +6,11 @@ TapHandler {
     id: tap
     required property Item field
     property bool formattingEnabled: false
-    property ZEditMenu menu: null
     signal formatStyleRequested(string style)
     signal formatListRequested(string listStyle)
     signal clearFormattingRequested()
-    readonly property Component menuComponent: Component {
+    readonly property LazyPopup menu: LazyPopup {
+        destroyOnClose: true
         ZEditMenu {
             objectName: "editMenu"
             target: tap.field
@@ -20,15 +20,11 @@ TapHandler {
             onClearFormattingRequested: tap.clearFormattingRequested()
         }
     }
-    function ensureMenu(): ZEditMenu {
-        if (!tap.menu) tap.menu = tap.menuComponent.createObject(tap.field) as ZEditMenu;
-        return tap.menu;
-    }
     acceptedButtons: Qt.RightButton
     onTapped: function(point: QEventPoint): void {
         const x = point.position.x;
         const y = point.position.y;
-        const popup = tap.ensureMenu();
+        const popup = tap.menu.ensure() as ZEditMenu;
         popup.openAt(Qt.point(x, y));
     }
 }

@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "diag.h"
 #include "playout.h"
+#include "recorder.h"
 #include "serial_worker.h"
 
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -152,6 +158,46 @@ private slots:
         diag->requestStop();
         diag.reset();
         QVERIFY(timer.elapsed() < 100);
+    }
+
+    void recordingKeepsThePeerWhenTheMicrophoneIsSilent() {
+        const std::vector<int16_t> peer(size_t(kFrame), int16_t(1200));
+        const std::vector<int16_t> own(size_t(kFrame), int16_t(300));
+        const auto record = [&](const std::function<void(Recorder&)>& feed) -> std::vector<int16_t> {
+            QTemporaryDir dir;
+            if (!dir.isValid()) return {};
+            qputenv("ZCALL_RECORD_DIR", dir.path().toUtf8());
+            Recorder& rec = Recorder::instance();
+            rec.setEnabled(true);
+            feed(rec);
+            rec.setEnabled(false);
+            qunsetenv("ZCALL_RECORD_DIR");
+            const QStringList files = QDir(dir.path()).entryList({QStringLiteral("*.wav")}, QDir::Files);
+            if (files.size() != 1) return {};
+            QFile f(dir.filePath(files.first()));
+            if (!f.open(QIODevice::ReadOnly)) return {};
+            const QByteArray pcm = f.readAll().mid(44);
+            std::vector<int16_t> out(size_t(pcm.size()) / 2);
+            std::memcpy(out.data(), pcm.constData(), out.size() * 2);
+            return out;
+        };
+
+        const std::vector<int16_t> silentMic = record([&](Recorder& rec) {
+            for (int i = 0; i < 60; ++i) rec.played(peer.data(), kFrame);
+        });
+        QCOMPARE(silentMic.size(), size_t(50 * kFrame));
+        QCOMPARE(int(silentMic.front()), 1200);
+        QCOMPARE(int(silentMic.back()), 1200);
+
+        const std::vector<int16_t> bothSides = record([&](Recorder& rec) {
+            for (int i = 0; i < 60; ++i) {
+                rec.played(peer.data(), kFrame);
+                rec.mic(own.data(), kFrame);
+            }
+        });
+        QCOMPARE(bothSides.size(), size_t(60 * kFrame));
+        QCOMPARE(int(bothSides.front()), 1500);
+        QCOMPARE(int(bothSides.back()), 1500);
     }
 };
 

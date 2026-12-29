@@ -107,6 +107,7 @@ MessageRowItem {
 
     property bool scrolling: false
     property bool selectingText: false
+    property TextEdit selectedBody: null
     onSelectingTextChanged: if (!msgRow.selectingText) msgRow.bodyHidden = false
     property bool quickReactBarOpen: false
     onScrollingChanged: {
@@ -127,7 +128,6 @@ MessageRowItem {
     readonly property bool isPhoto: (msgRow.layoutFlags & ChatMessageRow.FlagPhoto) !== 0
     readonly property bool isSticker: (msgRow.layoutFlags & ChatMessageRow.FlagSticker) !== 0
     readonly property bool isSystem: msgRow.rowKind === ChatMessageRow.RowSystem
-    readonly property bool isEcard: msgRow.rowKind === ChatMessageRow.RowEcard
     readonly property bool isPoll: msgRow.rowKind === ChatMessageRow.RowPoll
     readonly property bool isBubble: msgRow.rowKind === ChatMessageRow.RowBubble
     readonly property bool hasMedia: msgRow.runHead || msgRow.isSticker
@@ -147,6 +147,9 @@ MessageRowItem {
                                                  || msgRow.messageType === "video" || msgRow.messageType === "link")
     readonly property string translationState: ZaloClient.translator.revision >= 0 && msgRow.translatableBody
                                               ? ZaloClient.translator.stateOf(msgRow.msgId) : ""
+    readonly property string transcriptState: ZaloClient.voiceTranscriber.revision >= 0 && !msgRow.isRecalled
+                                              && msgRow.cardKind === ChatMessageRow.CardVoice
+                                              ? ZaloClient.voiceTranscriber.stateOf(msgRow.msgId) : ""
     readonly property bool resendShown: msgRow.showStatus && msgRow.status === "failed" && msgRow.isMine
                                         && msgRow.messageType === "text" && msgRow.text !== "" && !msgRow.groupSeen
     readonly property bool groupSeen: ZaloClient.currentConversationIsGroup && msgRow.seenUids.length > 0
@@ -169,7 +172,8 @@ MessageRowItem {
     textShown: msgRow.isBubble && ((!msgRow.hasCard && msgRow.text !== "") || msgRow.isRecalled)
     dimmed: ZaloClient.settings.antiPeeking && !msgRow.hovered
     readonly property bool hostsRareParts: msgRow.unreadMarker
-                                           || (msgRow.isBubble && (((msgRow.layoutFlags & (ChatMessageRow.FlagUrgency | ChatMessageRow.FlagSharedHeader)) !== 0) || msgRow.translationState !== ""))
+                                           || (msgRow.isBubble && (((msgRow.layoutFlags & (ChatMessageRow.FlagUrgency | ChatMessageRow.FlagSharedHeader)) !== 0) || msgRow.translationState !== ""
+                                                                    || msgRow.transcriptState !== ""))
     readonly property bool hostsParts: !msgRow.isBubble || msgRow.hasMedia || msgRow.cardShown || msgRow.hostsRareParts
                                        || (msgRow.longBody && msgRow.textShown)
     authorRight: msgRow.bubbleRight
@@ -196,6 +200,10 @@ MessageRowItem {
                  : (msgRow.status === "seen" ? Theme.zaloBlue : ThemeManager.secondaryTextColor)
     footerHosted: (msgRow.lastInGroup || msgRow.showStatus) && (msgRow.seenCount > 0 || msgRow.resendShown)
     searchHit: msgRow.isSearchHit
+    rowSelectionMode: msgRow.selectionMode
+    rowSelected: msgRow.selected
+    selectionSelectable: msgRow.hasMenu && (!msgRow.isLocal || msgRow.isCall)
+    onRowSelectionToggled: msgRow.selectionToggled(msgRow.msgId)
     shiftX: msgRow.swipeOffset
     shiftY: msgRow.sendRise
     contentOpacity: msgRow.sendOpacity
@@ -212,23 +220,37 @@ MessageRowItem {
             const uid = TextUtils.substring(link, 14, link.length);
             if (uid !== "-1") ZaloClient.viewProfile(uid);
         } else {
-            ZaloClient.scanAndOpenUrl(link);
+            ZaloClient.links.scanAndOpenUrl(link);
         }
+    }
+    function selectWordAt(x: real, y: real): void {
+        const localX = x - msgRow.textBox.x;
+        const localY = y - msgRow.textBox.y;
+        msgRow.selectingText = true;
+        const edit = msgRow.selectedBody;
+        if (edit === null) return;
+        edit.cursorPosition = edit.positionAt(localX, localY);
+        edit.selectWord();
+    }
+    onTextDragged: function(fromX: real, fromY: real, toX: real, toY: real): void {
+        if (msgRow.selectionMode) return;
+        const left = msgRow.textBox.x;
+        const top = msgRow.textBox.y;
+        msgRow.selectingText = true;
+        const edit = msgRow.selectedBody;
+        if (edit === null) return;
+        edit.cursorPosition = edit.positionAt(fromX - left, fromY - top);
+        edit.moveCursorSelection(edit.positionAt(toX - left, toY - top), TextEdit.SelectCharacters);
     }
     function menuInfo(): var {
         return { id: msgRow.msgId, text: msgRow.text, isMine: msgRow.isMine,
+                                       selection: msgRow.selectedBody !== null ? TextUtils.selectionText(msgRow.selectedBody.selectedText) : "",
                                        messageType: msgRow.messageType,
                                        url: msgRow.href !== "" ? msgRow.href : msgRow.mediaUrl };
     }
 
-    TapHandler {
-        id: textTap
-        enabled: msgRow.drawn && !msgRow.isRecalled
-        acceptedButtons: Qt.LeftButton
-        grabPermissions: PointerHandler.TakeOverForbidden
-        onDoubleTapped: function(point: eventPoint): void {
-            if (msgRow.isSelectableAt(point.position.x, point.position.y)) msgRow.selectingText = true;
-        }
+    onTextDoubleClicked: function(x: real, y: real): void {
+        if (msgRow.drawn && !msgRow.isRecalled && msgRow.isSelectableAt(x, y)) msgRow.selectWordAt(x, y);
     }
 
     Loader {
@@ -255,7 +277,8 @@ MessageRowItem {
                 acceptedButtons: Qt.LeftButton
                 grabPermissions: PointerHandler.TakeOverForbidden
                 onLongPressed: {
-                    if (msgRow.isSelectableAt(touchTextTap.point.position.x, touchTextTap.point.position.y)) msgRow.selectingText = true;
+                    if (msgRow.isSelectableAt(touchTextTap.point.position.x, touchTextTap.point.position.y))
+                        msgRow.selectWordAt(touchTextTap.point.position.x, touchTextTap.point.position.y);
                 }
             }
 
@@ -283,35 +306,27 @@ MessageRowItem {
     }
 
     Loader {
-        active: msgRow.flashing || (msgRow.selectionMode && msgRow.selected)
+        active: msgRow.flashing
         anchors.fill: parent
         anchors.bottomMargin: msgRow.rowGap
         z: -1
-        sourceComponent: Item {
-            Rectangle {
-                anchors.fill: parent
-                visible: msgRow.selectionMode && msgRow.selected
-                color: ThemeManager.selectedColor
-            }
-            Rectangle {
-                id: flashRect
-                objectName: "messageFlash"
-                anchors.fill: parent
-                radius: 6
-                color: Theme.zaloBlueLight
-                opacity: 0
-                SequentialAnimation {
-                    running: msgRow.flashing
-                    NumberAnimation { target: flashRect; property: "opacity"; to: 0.75; duration: 180; easing.type: Easing.OutQuad }
-                    PauseAnimation { duration: 180 }
-                    NumberAnimation { target: flashRect; property: "opacity"; to: 0; duration: 420; easing.type: Easing.InQuad }
-                }
+        sourceComponent: Rectangle {
+            id: flashRect
+            objectName: "messageFlash"
+            radius: 6
+            color: Theme.zaloBlueLight
+            opacity: 0
+            SequentialAnimation {
+                running: msgRow.flashing
+                NumberAnimation { target: flashRect; property: "opacity"; to: 0.75; duration: 180; easing.type: Easing.OutQuad }
+                PauseAnimation { duration: 180 }
+                NumberAnimation { target: flashRect; property: "opacity"; to: 0; duration: 420; easing.type: Easing.InQuad }
             }
         }
     }
 
     Loader {
-        active: msgRow.swipeOffset > 0 || msgRow.sendEntering || msgRow.selectionMode
+        active: msgRow.swipeOffset > 0 || msgRow.sendEntering
         anchors.fill: parent
         z: 50
         sourceComponent: Item {
@@ -350,26 +365,6 @@ MessageRowItem {
                 easing.type: Easing.OutQuad
                 running: msgRow.sendEntering
             }
-            MouseArea {
-                id: selectionArea
-                objectName: "selectionOverlay"
-                anchors.fill: parent
-                visible: msgRow.selectionMode && msgRow.hasMenu && (!msgRow.isLocal || msgRow.isCall)
-                cursorShape: Qt.PointingHandCursor
-                onClicked: msgRow.selectionToggled(msgRow.msgId)
-                Rectangle {
-                    anchors.right: selectionArea.right
-                    anchors.rightMargin: Theme.dp(4)
-                    anchors.verticalCenter: selectionArea.verticalCenter
-                    width: Theme.dp(18)
-                    height: Theme.dp(18)
-                    radius: Theme.dp(9)
-                    color: msgRow.selected ? Theme.zaloBlue : ThemeManager.surfaceColor
-                    border.color: msgRow.selected ? Theme.zaloBlue : ThemeManager.borderColor
-                    border.width: 1
-                    ZIcon { anchors.centerIn: parent; visible: msgRow.selected; name: "check"; size: 12; color: "#FFFFFF" }
-                }
-            }
         }
     }
 
@@ -378,11 +373,6 @@ MessageRowItem {
         active: msgRow.drawn && msgRow.hostsParts
         anchors.fill: parent
         sourceComponent: Item {
-            MessageExtraView {
-                id: extraView
-                source: msgRow.extra
-                fallbackStickers: ZaloClient.stickers.birthdayStickers
-            }
             Component.onCompleted: {
                 msgRow.plainPart = plainLoader;
                 msgRow.mediaPart = mediaLoader;
@@ -392,126 +382,141 @@ MessageRowItem {
             Loader {
                 id: plainLoader
                 active: !msgRow.isBubble && !(msgRow.isPoll && msgRow.isRecalled)
-                sourceComponent: ColumnLayout {
-                    spacing: 0
+                sourceComponent: {
+                    switch (msgRow.rowKind) {
+                    case ChatMessageRow.RowSystem: return systemRowComponent;
+                    case ChatMessageRow.RowEcard: return ecardRowComponent;
+                    case ChatMessageRow.RowPoll: return pollRowComponent;
+                    default: return null;
+                    }
+                }
+            }
 
-                    Loader {
-                        active: msgRow.isSystem
-                        visible: active
+            Component {
+                id: systemRowComponent
+                ColumnLayout {
+                    spacing: 4
+
+                    ZRichText {
                         Layout.fillWidth: true
-                        sourceComponent: ColumnLayout {
-                            spacing: 4
+                        Layout.leftMargin: 40
+                        Layout.rightMargin: 40
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideNone
+                        text: systemLinkMouse.enabled ? msgRow.text : msgRow.linkifiedText
+                        textFormat: systemLinkMouse.enabled ? Text.PlainText : Text.StyledText
+                        font.pixelSize: Theme.fontSmall
+                        font.underline: systemLinkMouse.enabled && systemLinkMouse.containsMouse
+                        color: systemLinkMouse.enabled ? Theme.linkColor : ThemeManager.secondaryTextColor
 
-                            ZRichText {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 40
-                                Layout.rightMargin: 40
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.Wrap
-                                elide: Text.ElideNone
-                                text: systemLinkMouse.enabled ? msgRow.text : msgRow.linkifiedText
-                                textFormat: systemLinkMouse.enabled ? Text.PlainText : Text.StyledText
-                                font.pixelSize: Theme.fontSmall
-                                font.underline: systemLinkMouse.enabled && systemLinkMouse.containsMouse
-                                color: systemLinkMouse.enabled ? Theme.linkColor : ThemeManager.secondaryTextColor
-
-                                MouseArea {
-                                    id: systemLinkMouse
-                                    anchors.fill: parent
-                                    enabled: msgRow.isSystem && extraView.hasReminderEvent
-                                    hoverEnabled: true
-                                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                    onClicked: {
-                                        ZaloClient.ui.showConversationInfo = true;
-                                        if (extraView.reminderEventId !== "") ZaloClient.reminderBoard.openDetail(extraView.reminderEventId);
-                                    }
-                                }
-                            }
-
-                            ZText {
-                                opacity: msgRow.hovered ? 1 : 0
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 40
-                                Layout.rightMargin: 40
-                                horizontalAlignment: Text.AlignHCenter
-                                text: msgRow.fullTimestamp(msgRow.ts, msgRow.time)
-                                font.pixelSize: Theme.fontCaption
-                                color: ThemeManager.secondaryTextColor
-                            }
-
-                            Rectangle {
-                                id: waveButton
-                                objectName: "groupWaveButton"
-                                property bool waved: false
-                                readonly property int waveCount: extraView.waveCount
-                                readonly property int waveNameCount: extraView.waveNameCount
-                                visible: waveButton.waveCount > 0 && waveButton.waveCount === waveButton.waveNameCount
-                                         && !waveButton.waved && ZaloClient.composerLockReason === ""
-                                Layout.alignment: Qt.AlignHCenter
-                                Layout.topMargin: 4
-                                Layout.bottomMargin: 4
-                                implicitWidth: waveLabel.implicitWidth + Theme.dp(24)
-                                implicitHeight: Theme.dp(28)
-                                radius: height / 2
-                                color: waveMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.surfaceColor
-                                border.color: ThemeManager.borderColor
-                                border.width: 1
-
-                                function sendWave(): void {
-                                    ZaloClient.sendMessageWithMentions(extraView.waveText(), extraView.waveMentions());
-                                    waveButton.waved = true;
-                                }
-
-                                ZText {
-                                    id: waveLabel
-                                    anchors.centerIn: parent
-                                    text: "👋 " + I18n.t("Vẫy tay chào", "Wave hello")
-                                    font.pixelSize: Theme.fontSmall
-                                }
-
-                                MouseArea {
-                                    id: waveMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: waveButton.sendWave()
-                                }
+                        MouseArea {
+                            id: systemLinkMouse
+                            anchors.fill: parent
+                            enabled: msgRow.isSystem && rowExtra.hasReminderEvent
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                ZaloClient.ui.showConversationInfo = true;
+                                if (rowExtra.reminderEventId !== "") ZaloClient.reminderBoard.openDetail(rowExtra.reminderEventId);
                             }
                         }
                     }
 
-                    Loader {
-                        active: msgRow.isEcard
-                        visible: active
+                    ZText {
+                        opacity: msgRow.hovered ? 1 : 0
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 40
+                        Layout.rightMargin: 40
+                        horizontalAlignment: Text.AlignHCenter
+                        text: msgRow.fullTimestamp(msgRow.ts, msgRow.time)
+                        font.pixelSize: Theme.fontCaption
+                        color: ThemeManager.secondaryTextColor
+                    }
+
+                    Rectangle {
+                        id: waveButton
+                        objectName: "groupWaveButton"
+                        property bool waved: false
+                        readonly property int waveCount: rowExtra.waveCount
+                        readonly property int waveNameCount: rowExtra.waveNameCount
+                        visible: waveButton.waveCount > 0 && waveButton.waveCount === waveButton.waveNameCount
+                                 && !waveButton.waved && ZaloClient.composerLockReason === ""
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 4
                         Layout.bottomMargin: 4
-                        sourceComponent: ChatEcardCard {
-                            extra: extraView
-                            msgId: msgRow.msgId
-                            senderAvatar: msgRow.senderAvatar
-                            senderName: msgRow.senderName
-                            text: msgRow.text
-                            listWidth: msgRow.listWidth
-                            linkifiedDesc: msgRow.linkifiedDesc
+                        implicitWidth: waveLabel.implicitWidth + Theme.dp(24)
+                        implicitHeight: Theme.dp(28)
+                        radius: height / 2
+                        color: waveMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.surfaceColor
+                        border.color: ThemeManager.borderColor
+                        border.width: 1
+
+                        function sendWave(): void {
+                            ZaloClient.sendMessageWithMentions(rowExtra.waveText(), rowExtra.waveMentions());
+                            waveButton.waved = true;
+                        }
+
+                        ZText {
+                            id: waveLabel
+                            anchors.centerIn: parent
+                            text: "👋 " + I18n.t("Vẫy tay chào", "Wave hello")
+                            font.pixelSize: Theme.fontSmall
+                        }
+
+                        MouseArea {
+                            id: waveMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: waveButton.sendWave()
                         }
                     }
+                }
+            }
 
-                    Loader {
-                        active: msgRow.isPoll
-                        visible: active
-                        Layout.fillWidth: true
-                        Layout.topMargin: 6
-                        Layout.bottomMargin: 6
-                        sourceComponent: ChatPollBlock {
-                            isMine: msgRow.isMine
-                            senderName: msgRow.senderName
-                            pollData: msgRow.pollData
-                            extra: extraView
-                            showCard: msgRow.pollCard
-                            question: msgRow.text
-                            availableWidth: msgRow.listWidth
-                        }
+            Component {
+                id: ecardRowComponent
+                Item {
+                    id: ecardParent
+                    implicitWidth: ecardCard.implicitWidth
+                    implicitHeight: ecardCard.implicitHeight + 8
+                    Binding {
+                        target: rowExtra
+                        property: "fallbackStickers"
+                        value: ZaloClient.stickers.birthdayStickers
+                    }
+                    ChatEcardCard {
+                        id: ecardCard
+                        anchors.horizontalCenter: ecardParent.horizontalCenter
+                        y: 4
+                        extra: rowExtra
+                        msgId: msgRow.msgId
+                        senderAvatar: msgRow.senderAvatar
+                        senderName: msgRow.senderName
+                        text: msgRow.text
+                        listWidth: msgRow.listWidth
+                        linkifiedDesc: msgRow.linkifiedDesc
+                    }
+                }
+            }
+
+            Component {
+                id: pollRowComponent
+                Item {
+                    implicitWidth: msgRow.listWidth
+                    implicitHeight: pollBlock.implicitHeight + 12
+                    ChatPollBlock {
+                        id: pollBlock
+                        width: msgRow.listWidth
+                        y: 6
+                        isMine: msgRow.isMine
+                        senderName: msgRow.senderName
+                        pollData: msgRow.pollData
+                        extra: rowExtra
+                        showCard: msgRow.pollCard
+                        question: msgRow.text
+                        availableWidth: msgRow.listWidth
                     }
                 }
             }
@@ -519,101 +524,102 @@ MessageRowItem {
             Loader {
                 id: mediaLoader
                 active: msgRow.isBubble && msgRow.hasMedia
-                sourceComponent: Loader {
-                    sourceComponent: msgRow.runHead ? runComponent : (msgRow.isSticker ? stickerComponent : photoComponent)
+                sourceComponent: msgRow.runHead ? runComponent : (msgRow.isSticker ? stickerComponent : photoComponent)
+            }
 
-                    Component {
-                        id: photoComponent
-                        ChatPhotoBubble {
-                            extra: extraView
-                            messageType: msgRow.messageType
-                            href: msgRow.href
-                            mediaUrl: msgRow.mediaUrl
-                            mediaTooLarge: msgRow.mediaTooLarge
-                            ts: msgRow.ts
-                            maxBubble: msgRow.maxBubble
-                            listWidth: msgRow.listWidth
-                            inViewport: msgRow.inViewport
-                            bubbleless: msgRow.bubbleless
-                            onMenuRequested: function(item: Item, mx: real, my: real): void {
-                                msgRow.openMessageMenuRequested(item, msgRow.menuInfo(), mx, my);
-                            }
-                            onViewerRequested: msgRow.openViewerRequested(msgRow.msgId)
-                        }
+            Component {
+                id: photoComponent
+                ChatPhotoBubble {
+                    extra: rowExtra
+                    messageType: msgRow.messageType
+                    href: msgRow.href
+                    mediaUrl: msgRow.mediaUrl
+                    mediaTooLarge: msgRow.mediaTooLarge
+                    ts: msgRow.ts
+                    maxBubble: msgRow.maxBubble
+                    listWidth: msgRow.listWidth
+                    inViewport: msgRow.inViewport
+                    bubbleless: msgRow.bubbleless
+                    onMenuRequested: function(item: Item, mx: real, my: real): void {
+                        msgRow.openMessageMenuRequested(item, msgRow.menuInfo(), mx, my);
                     }
-                    Component {
-                        id: stickerComponent
-                        Item {
-                            id: stickerBox
-                            implicitWidth: Theme.dp(130)
-                            implicitHeight: Theme.dp(130)
-                            ZSticker {
-                                id: stickerImage
-                                anchors.fill: parent
-                                info: extraView.stickerInfo
-                                fallbackUrl: msgRow.mediaUrl
-                                playing: msgRow.visible && msgRow.inViewport
-                            }
-                            Rectangle {
-                                anchors.fill: parent
-                                visible: stickerImage.status !== Image.Ready
-                                radius: 12
-                                color: Theme.mediaPlaceholder
-                                Column {
-                                    id: stickerFallbackCol
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    ZIcon { anchors.horizontalCenter: stickerFallbackCol.horizontalCenter; name: "sticker"; size: 32; color: ThemeManager.secondaryTextColor }
-                                    ZText {
-                                        anchors.horizontalCenter: stickerFallbackCol.horizontalCenter
-                                        text: stickerImage.status === Image.Loading ? I18n.t("Đang tải…", "Loading…")
-                                              : stickerImage.status === Image.Error ? I18n.t("Không tải được", "Couldn't load")
-                                              : I18n.t("Sticker", "Sticker")
-                                        color: ThemeManager.secondaryTextColor
-                                        font.pixelSize: Theme.fontCaption
-                                    }
-                                }
-                            }
-                            MouseArea {
-                                id: stickerMouse
-                                property list<var> viewerItems: []
-                                anchors.fill: parent
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: stickerImage.status === Image.Ready ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onClicked: function(mouse: MouseEvent): void {
-                                    if (mouse.button === Qt.RightButton) {
-                                        msgRow.openMessageMenuRequested(stickerBox, msgRow.menuInfo(), mouse.x, mouse.y);
-                                    } else if (stickerImage.status === Image.Ready) {
-                                        stickerMouse.viewerItems = [{ msgId: msgRow.msgId, url: msgRow.mediaUrl, thumb: msgRow.mediaUrl,
-                                                                      senderName: msgRow.senderName, isMine: msgRow.isMine, ts: msgRow.ts }];
-                                        ImageViewerState.show(stickerMouse.viewerItems, 0);
-                                    }
-                                }
+                    onViewerRequested: msgRow.openViewerRequested(msgRow.msgId)
+                }
+            }
+
+            Component {
+                id: stickerComponent
+                Item {
+                    id: stickerBox
+                    implicitWidth: Theme.dp(130)
+                    implicitHeight: Theme.dp(130)
+                    ZSticker {
+                        id: stickerImage
+                        anchors.fill: stickerBox
+                        info: rowExtra.stickerInfo
+                        fallbackUrl: msgRow.mediaUrl
+                        playing: msgRow.visible && msgRow.inViewport
+                    }
+                    Rectangle {
+                        id: stickerPlaceholder
+                        anchors.fill: stickerBox
+                        visible: stickerImage.status !== Image.Ready
+                        radius: 12
+                        color: Theme.mediaPlaceholder
+                        Column {
+                            id: stickerFallbackCol
+                            anchors.centerIn: stickerPlaceholder
+                            spacing: 6
+                            ZIcon { anchors.horizontalCenter: stickerFallbackCol.horizontalCenter; name: "sticker"; size: 32; color: ThemeManager.secondaryTextColor }
+                            ZText {
+                                anchors.horizontalCenter: stickerFallbackCol.horizontalCenter
+                                text: stickerImage.status === Image.Loading ? I18n.t("Đang tải…", "Loading…")
+                                      : stickerImage.status === Image.Error ? I18n.t("Không tải được", "Couldn't load")
+                                      : I18n.t("Sticker", "Sticker")
+                                color: ThemeManager.secondaryTextColor
+                                font.pixelSize: Theme.fontCaption
                             }
                         }
                     }
-                    Component {
-                        id: runComponent
-                        Item {
-                            implicitWidth: runGrid.implicitWidth
-                            implicitHeight: runGrid.implicitHeight
-                            ChatMediaRunGrid {
-                                id: runGrid
-                                run: runView
-                                maxBubble: msgRow.maxBubble
-                                listWidth: msgRow.listWidth
-                                bubbleRight: msgRow.bubbleRight
-                                inViewport: msgRow.inViewport
-                                onMenuRequested: function(item: Item, info: var, mx: real, my: real): void {
-                                    msgRow.openMessageMenuRequested(item, info, mx, my);
-                                }
-                                onViewerRequested: function(msgId: string): void { msgRow.openViewerRequested(msgId); }
-                            }
-                            MediaRunView {
-                                id: runView
-                                source: msgRow.mediaRun
+                    MouseArea {
+                        id: stickerMouse
+                        property list<var> viewerItems: []
+                        anchors.fill: stickerBox
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: stickerImage.status === Image.Ready ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: function(mouse: MouseEvent): void {
+                            if (mouse.button === Qt.RightButton) {
+                                msgRow.openMessageMenuRequested(stickerBox, msgRow.menuInfo(), mouse.x, mouse.y);
+                            } else if (stickerImage.status === Image.Ready) {
+                                stickerMouse.viewerItems = [{ msgId: msgRow.msgId, url: msgRow.mediaUrl, thumb: msgRow.mediaUrl,
+                                                              senderName: msgRow.senderName, isMine: msgRow.isMine, ts: msgRow.ts }];
+                                ImageViewerState.show(stickerMouse.viewerItems, 0);
                             }
                         }
+                    }
+                }
+            }
+
+            Component {
+                id: runComponent
+                Item {
+                    implicitWidth: runGrid.implicitWidth
+                    implicitHeight: runGrid.implicitHeight
+                    ChatMediaRunGrid {
+                        id: runGrid
+                        run: runView
+                        maxBubble: msgRow.maxBubble
+                        listWidth: msgRow.listWidth
+                        bubbleRight: msgRow.bubbleRight
+                        inViewport: msgRow.inViewport
+                        onMenuRequested: function(item: Item, info: var, mx: real, my: real): void {
+                            msgRow.openMessageMenuRequested(item, info, mx, my);
+                        }
+                        onViewerRequested: function(msgId: string): void { msgRow.openViewerRequested(msgId); }
+                    }
+                    MediaRunView {
+                        id: runView
+                        source: msgRow.mediaRun
                     }
                 }
             }
@@ -632,122 +638,122 @@ MessageRowItem {
                     default: return bodyLoader.implicitWidth;
                     }
                 }
-                sourceComponent: Loader {
-                    sourceComponent: {
-                        if (msgRow.longBody && msgRow.textShown) return longTextComponent;
-                        switch (msgRow.cardKind) {
-                        case ChatMessageRow.CardFile: return fileCardComponent;
-                        case ChatMessageRow.CardContact: return contactCardComponent;
-                        case ChatMessageRow.CardLink: return linkCardComponent;
-                        case ChatMessageRow.CardBank: return bankCardComponent;
-                        case ChatMessageRow.CardLocation: return locationCardComponent;
-                        case ChatMessageRow.CardVoice: return voiceCardComponent;
-                        case ChatMessageRow.CardCall: return callCardComponent;
-                        default: return null;
-                        }
+                sourceComponent: {
+                    if (msgRow.longBody && msgRow.textShown) return longTextComponent;
+                    switch (msgRow.cardKind) {
+                    case ChatMessageRow.CardFile: return fileCardComponent;
+                    case ChatMessageRow.CardContact: return contactCardComponent;
+                    case ChatMessageRow.CardLink: return linkCardComponent;
+                    case ChatMessageRow.CardBank: return bankCardComponent;
+                    case ChatMessageRow.CardLocation: return locationCardComponent;
+                    case ChatMessageRow.CardVoice: return voiceCardComponent;
+                    case ChatMessageRow.CardCall: return callCardComponent;
+                    default: return null;
                     }
+                }
+            }
 
-                    Component {
-                        id: longTextComponent
-                        Text {
-                            id: longText
-                            opacity: msgRow.bodyHidden ? 0 : 1
-                            textFormat: msgRow.hasRichMarkup ? Text.RichText : Text.PlainText
-                            linkColor: Theme.linkColor
-                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-                            text: msgRow.hasRichMarkup ? (Theme.linkStyle + msgRow.richText) : msgRow.text
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBodyLarge
-                            color: ThemeManager.textColor
-                            onLinkActivated: function(link: string): void { msgRow.openLink(link); }
-                            HoverHandler { cursorShape: longText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
-                            TapHandler {
-                                acceptedButtons: Qt.LeftButton
-                                grabPermissions: PointerHandler.TakeOverForbidden
-                                onDoubleTapped: { if (longText.hoveredLink === "") msgRow.selectingText = true; }
-                                onLongPressed: { if (longText.hoveredLink === "") msgRow.selectingText = true; }
-                            }
-                        }
+            Component {
+                id: longTextComponent
+                Text {
+                    id: longText
+                    opacity: msgRow.bodyHidden ? 0 : 1
+                    textFormat: msgRow.hasRichMarkup ? Text.RichText : Text.PlainText
+                    linkColor: Theme.linkColor
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    text: msgRow.hasRichMarkup ? (Theme.linkStyle + msgRow.richText) : msgRow.text
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBodyLarge
+                    color: ThemeManager.textColor
+                    onLinkActivated: function(link: string): void { msgRow.openLink(link); }
+                    HoverHandler { cursorShape: longText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        grabPermissions: PointerHandler.TakeOverForbidden
+                        onDoubleTapped: { if (longText.hoveredLink === "") msgRow.selectingText = true; }
+                        onLongPressed: { if (longText.hoveredLink === "") msgRow.selectingText = true; }
                     }
+                }
+            }
 
-                    Component {
-                        id: fileCardComponent
-                        ChatFileCard {
-                            href: msgRow.href
-                            mediaUrl: msgRow.mediaUrl
-                            text: msgRow.text
-                            fileSize: msgRow.fileSize
-                            innerMax: msgRow.innerMax
-                            onViewerRequested: msgRow.openViewerRequested(msgRow.msgId)
-                        }
-                    }
+            Component {
+                id: fileCardComponent
+                ChatFileCard {
+                    href: msgRow.href
+                    mediaUrl: msgRow.mediaUrl
+                    text: msgRow.text
+                    fileSize: msgRow.fileSize
+                    innerMax: msgRow.innerMax
+                    onViewerRequested: msgRow.openViewerRequested(msgRow.msgId)
+                }
+            }
 
-                    Component {
-                        id: contactCardComponent
-                        ChatContactCard {
-                            extra: extraView
-                            mediaUrl: msgRow.mediaUrl
-                            text: msgRow.text
-                        }
-                    }
+            Component {
+                id: contactCardComponent
+                ChatContactCard {
+                    extra: rowExtra
+                    mediaUrl: msgRow.mediaUrl
+                    text: msgRow.text
+                }
+            }
 
-                    Component {
-                        id: linkCardComponent
-                        ChatLinkCard {
-                            extra: extraView
-                            href: msgRow.href
-                            mediaUrl: msgRow.mediaUrl
-                            text: msgRow.text
-                            linkifiedText: msgRow.linkifiedText
-                            linkifiedDesc: msgRow.linkifiedDesc
-                        }
-                    }
+            Component {
+                id: linkCardComponent
+                ChatLinkCard {
+                    extra: rowExtra
+                    href: msgRow.href
+                    mediaUrl: msgRow.mediaUrl
+                    text: msgRow.text
+                    linkifiedText: msgRow.linkifiedText
+                    linkifiedDesc: msgRow.linkifiedDesc
+                }
+            }
 
-                    Component {
-                        id: bankCardComponent
-                        ChatBankCard {
-                            extra: extraView
-                            isBankCard: msgRow.cardKind === ChatMessageRow.CardBank
-                            text: msgRow.text
-                        }
-                    }
+            Component {
+                id: bankCardComponent
+                ChatBankCard {
+                    extra: rowExtra
+                    isBankCard: msgRow.cardKind === ChatMessageRow.CardBank
+                    text: msgRow.text
+                }
+            }
 
-                    Component {
-                        id: locationCardComponent
-                        ChatLocationCard {
-                            extra: extraView
-                            href: msgRow.href
-                            isLocation: msgRow.cardKind === ChatMessageRow.CardLocation
-                            mediaUrl: msgRow.mediaUrl
-                            mine: msgRow.mine
-                            senderAvatar: msgRow.senderAvatar
-                            senderName: msgRow.senderName
-                            text: msgRow.text
-                            onMapPickerRequested: function(anchor: Item, lat: real, lng: real, label: string, fallbackHref: string): void {
-                                msgRow.openMapPickerRequested(anchor, lat, lng, label, fallbackHref);
-                            }
-                        }
+            Component {
+                id: locationCardComponent
+                ChatLocationCard {
+                    extra: rowExtra
+                    href: msgRow.href
+                    isLocation: msgRow.cardKind === ChatMessageRow.CardLocation
+                    mediaUrl: msgRow.mediaUrl
+                    mine: msgRow.mine
+                    senderAvatar: msgRow.senderAvatar
+                    senderName: msgRow.senderName
+                    text: msgRow.text
+                    onMapPickerRequested: function(anchor: Item, lat: real, lng: real, label: string, fallbackHref: string): void {
+                        msgRow.openMapPickerRequested(anchor, lat, lng, label, fallbackHref);
                     }
+                }
+            }
 
-                    Component {
-                        id: voiceCardComponent
-                        ChatVoiceCard {
-                            extra: extraView
-                            href: msgRow.href
-                            isVoice: msgRow.cardKind === ChatMessageRow.CardVoice
-                            msgId: msgRow.msgId
-                        }
-                    }
+            Component {
+                id: voiceCardComponent
+                ChatVoiceCard {
+                    extra: rowExtra
+                    href: msgRow.href
+                    isVoice: msgRow.cardKind === ChatMessageRow.CardVoice
+                    msgId: msgRow.msgId
+                    transcriptState: msgRow.transcriptState
+                    maxWidth: msgRow.innerMax
+                }
+            }
 
-                    Component {
-                        id: callCardComponent
-                        ChatCallCard {
-                            extra: extraView
-                            isCall: msgRow.isCall
-                            text: msgRow.text
-                            time: msgRow.time
-                        }
-                    }
+            Component {
+                id: callCardComponent
+                ChatCallCard {
+                    extra: rowExtra
+                    isCall: msgRow.isCall
+                    text: msgRow.text
+                    time: msgRow.time
                 }
             }
 
@@ -768,12 +774,12 @@ MessageRowItem {
 
                     Loader {
                         id: headLoader
-                        active: msgRow.isBubble && (extraView.urgency > 0 || (extraView.sharedMsgId !== "" && !msgRow.isRecalled))
+                        active: msgRow.isBubble && (msgRow.layoutFlags & (ChatMessageRow.FlagUrgency | ChatMessageRow.FlagSharedHeader)) !== 0
                         sourceComponent: ColumnLayout {
                             spacing: 0
 
                             Loader {
-                                active: extraView.sharedMsgId !== "" && !msgRow.isRecalled
+                                active: rowExtra.sharedMsgId !== "" && !msgRow.isRecalled
                                 visible: active
                                 Layout.fillWidth: true
                                 sourceComponent: Item {
@@ -792,19 +798,19 @@ MessageRowItem {
                                             ZAvatar {
                                                 anchors.fill: shareAvatarBox
                                                 size: 22
-                                                avatarUrl: extraView.sharedAvatar
-                                                name: extraView.sharedName
+                                                avatarUrl: rowExtra.sharedAvatar
+                                                name: rowExtra.sharedName
                                                 showStatusDot: false
                                             }
                                             MouseArea {
                                                 anchors.fill: shareAvatarBox
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: ZaloClient.openMessageFromSearch(extraView.sharedConvId, extraView.sharedMsgId)
+                                                onClicked: ZaloClient.openMessageFromSearch(rowExtra.sharedConvId, rowExtra.sharedMsgId)
                                             }
                                         }
                                         ZText {
                                             width: Math.min(implicitWidth, shareHeader.width - Theme.dp(40))
-                                            text: I18n.t("Đã chia sẻ từ ", "Shared from ") + extraView.sharedConvName
+                                            text: I18n.t("Đã chia sẻ từ ", "Shared from ") + rowExtra.sharedConvName
                                             font.pixelSize: Theme.fontCaption
                                             color: ThemeManager.secondaryTextColor
                                             elide: Text.ElideRight
@@ -814,21 +820,21 @@ MessageRowItem {
                             }
 
                             Loader {
-                                active: extraView.urgency > 0
+                                active: rowExtra.urgency > 0
                                 visible: active
                                 Layout.alignment: msgRow.bubbleRight ? Qt.AlignRight : Qt.AlignLeft
                                 Layout.bottomMargin: 4
                                 sourceComponent: Rectangle {
                                     id: urgencyBadge
                                     objectName: "urgencyLabel"
-                                    readonly property int urgency: extraView.urgency
+                                    readonly property int urgency: rowExtra.urgency
                                     implicitWidth: urgencyText.implicitWidth + 12
                                     implicitHeight: 18
                                     radius: 9
                                     color: urgencyBadge.urgency === 2 ? Theme.badgeRed : Theme.warningColor
                                     ZText {
                                         id: urgencyText
-                                        anchors.centerIn: parent
+                                        anchors.centerIn: urgencyBadge
                                         text: urgencyBadge.urgency === 2 ? I18n.t("Khẩn cấp", "Urgent") : I18n.t("Quan trọng", "Important")
                                         font.pixelSize: Theme.fontCaption
                                         font.weight: Font.DemiBold
@@ -841,15 +847,36 @@ MessageRowItem {
 
                     Loader {
                         id: noteLoader
-                        active: msgRow.isBubble && msgRow.translationState !== "" && (msgRow.textShown || msgRow.hasCard)
-                        sourceComponent: ChatTranslationBlock {
+                        active: msgRow.isBubble && (msgRow.translationState !== "" || msgRow.transcriptState !== "")
+                                && (msgRow.textShown || msgRow.hasCard)
+                        sourceComponent: msgRow.cardKind === ChatMessageRow.CardVoice ? transcriptComponent : translationComponent
+                    }
+
+                    Component {
+                        id: translationComponent
+                        ChatTranslationBlock {
                             msgId: msgRow.msgId
                             sourceText: msgRow.text
                             translationState: msgRow.translationState
                             maxWidth: msgRow.innerMax
                         }
                     }
+
+                    Component {
+                        id: transcriptComponent
+                        ChatTranscriptBlock {
+                            msgId: msgRow.msgId
+                            voiceUrl: msgRow.href
+                            transcriptState: msgRow.transcriptState
+                            maxWidth: msgRow.innerMax
+                        }
+                    }
                 }
+            }
+
+            MessageExtraView {
+                id: rowExtra
+                source: msgRow.extra
             }
         }
     }
@@ -872,10 +899,15 @@ MessageRowItem {
                 y: msgRow.footerBox.y
                 width: msgRow.timeWidth
                 height: msgRow.footerBox.height
-                sourceComponent: ZTip {
-                    shown: true
-                    openDelay: 300
-                    text: msgRow.fullTimestamp(msgRow.ts, msgRow.time)
+                sourceComponent: Item {
+                    id: timeTipArea
+
+                    ZLazyTip {
+                        host: timeTipArea
+                        shown: true
+                        openDelay: 300
+                        text: msgRow.fullTimestamp(msgRow.ts, msgRow.time)
+                    }
                 }
             }
             Loader {
@@ -968,7 +1000,11 @@ MessageRowItem {
             color: ThemeManager.textColor
             selectionColor: ThemeManager.accentColor
             selectedTextColor: ThemeManager.selectionTextColor
-            Component.onCompleted: selectEdit.forceActiveFocus()
+            Component.onCompleted: {
+                msgRow.selectedBody = selectEdit;
+                selectEdit.forceActiveFocus();
+            }
+            Component.onDestruction: if (msgRow.selectedBody === selectEdit) msgRow.selectedBody = null
             onActiveFocusChanged: {
                 if (!selectEdit.activeFocus) msgRow.selectingText = false;
             }

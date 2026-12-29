@@ -16,6 +16,7 @@ class UiState : public QObject {
     QML_ANONYMOUS
     Q_PROPERTY(bool showSettingsModal READ showSettingsModal WRITE setShowSettingsModal NOTIFY settingsModalChanged FINAL)
     Q_PROPERTY(QString settingsInitialTab READ settingsInitialTab NOTIFY settingsModalChanged FINAL)
+    Q_PROPERTY(QString settingsInitialSection READ settingsInitialSection NOTIFY settingsModalChanged FINAL)
     Q_PROPERTY(bool showUserProfileModal READ showUserProfileModal WRITE setShowUserProfileModal NOTIFY userProfileModalChanged FINAL)
     Q_PROPERTY(bool showMyDocsProfileModal READ showMyDocsProfileModal WRITE setShowMyDocsProfileModal NOTIFY myDocsProfileModalChanged FINAL)
     Q_PROPERTY(bool showAddFriendModal READ showAddFriendModal WRITE setShowAddFriendModal NOTIFY addFriendModalChanged FINAL)
@@ -63,7 +64,8 @@ public:
     bool showSettingsModal() const { return m_showSettingsModal; }
     void setShowSettingsModal(bool show);
     QString settingsInitialTab() const { return m_settingsInitialTab; }
-    void showSettings(const QString& initialTab);
+    QString settingsInitialSection() const { return m_settingsInitialSection; }
+    void showSettings(const QString& target);
     Q_INVOKABLE void closeSettings();
 
     bool showUserProfileModal() const { return m_showUserProfileModal; }
@@ -145,6 +147,7 @@ signals:
 private:
     bool m_showSettingsModal{false};
     QString m_settingsInitialTab{QStringLiteral("appearance")};
+    QString m_settingsInitialSection;
     bool m_showUserProfileModal{false};
     bool m_showMyDocsProfileModal{false};
     bool m_showAddFriendModal{false};

@@ -1,7 +1,8 @@
 #include "friend_requests.h"
 
 #include "base/app_settings.h"
-#include "zalo_client_internal.h"
+#include "base/json_view.h"
+#include "profile_json.h"
 #include "zalo_session.h"
 
 #include <QJsonArray>

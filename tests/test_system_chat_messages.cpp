@@ -1,9 +1,91 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include "core/base/media_caption.h"
+#include "core/network/app_preferences.h"
+#include "core/base/app_settings.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/platform/icon_image_provider.h"
+#include "core/network/link_opener.h"
+#include "core/network/message_removal.h"
+#include "core/paint/message_row_item.h"
+#include "core/network/poll_board.h"
+#include <QClipboard>
+#include "core/network/shared_media.h"
+#include "core/platform/theme_manager.h"
+#include "core/platform/ui_state.h"
+#include "core/network/zalo_api_client.h"
+#include "core/network/zalo_session.h"
 #include "core/network/message_translator.h"
+#include "core/network/voice_transcriber.h"
 #include "test_support_loopback.h"
 #include "core/models/message_search_model.h"
 #include "core/paint/menu_row_item.h"
 #include "core/views/message_selection.h"
+
+namespace {
+
+struct VoiceTranscriptFixture {
+    QByteArray reply;
+    TestSupport::LoopbackApi api{[this](const TestSupport::LoopbackApi::Request& request) {
+        return request.target.contains(path) ? reply : TestSupport::jsonEnvelope(1);
+    }};
+    ZaloClient client;
+    QStringList sentPaths;
+    QList<QJsonObject> sentParams;
+
+    static inline const QString path = QStringLiteral("/api/aifeatures/voice2text");
+    static inline const QString voiceUrl = QStringLiteral("https://voice.example.invalid/fixture.aac");
+
+    VoiceTranscriptFixture() {
+        client.setAppLanguage(QStringLiteral("vi"));
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        session()->setApiPostObserverForTesting([this](const QString& target, const QJsonObject& params) {
+            if (!target.contains(path)) return;
+            sentPaths.append(target);
+            sentParams.append(params);
+        });
+    }
+    ~VoiceTranscriptFixture() { session()->setApiPostObserverForTesting({}); }
+
+    Zalos::Core::Network::ZaloSession* session() const { return client.apiClient()->session(); }
+    Zalos::Core::Network::VoiceTranscriber* voices() const { return client.voiceTranscriber(); }
+    QString state(const char* msgId) const { return voices()->stateOf(QString::fromLatin1(msgId)); }
+
+    void login(bool offersService) {
+        QJsonObject info = api.loginInfo(QStringLiteral("u-me"));
+        if (offersService) {
+            QJsonObject services = info.value(QStringLiteral("zpw_service_map_v3")).toObject();
+            services.insert(QStringLiteral("ai_features"), QJsonArray{api.baseUrl()});
+            info.insert(QStringLiteral("zpw_service_map_v3"), services);
+        }
+        session()->setLoginInfoForTesting(info);
+        client.setLoggedInForTesting(true);
+    }
+    void accept(const char* requestId) {
+        reply = TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", QString::fromLatin1(requestId)}});
+    }
+    void press(const char* msgId) { voices()->transcribe(QString::fromLatin1(msgId), voiceUrl); }
+    void finish(const QJsonObject& data) {
+        session()->handleControlsForTesting(QJsonArray{QJsonObject{{"content", QJsonObject{
+            {"act_type", "voice2text"}, {"act", "convert_finish"}, {"data", data}}}}});
+    }
+    void receiveVoice(const char* msgId, const char* sender) {
+        const QJsonObject params{{"duration", 12000}, {"m4a", voiceUrl}};
+        emit session()->messagesReceived(QJsonArray{QJsonObject{
+            {"msgId", QString::fromLatin1(msgId)}, {"cliMsgId", QString::fromLatin1(msgId)}, {"uidFrom", QString::fromLatin1(sender)},
+            {"idTo", "u-me"}, {"msgType", "chat.voice"},
+            {"content", QJsonObject{{"href", voiceUrl}, {"title", ""}, {"description", ""}, {"thumb", ""}, {"action", ""},
+                                    {"params", QString::fromUtf8(QJsonDocument(params).toJson(QJsonDocument::Compact))}}},
+            {"ts", QString::number(QDateTime::currentMSecsSinceEpoch())}}}, false, true);
+    }
+};
+
+QJsonObject voiceResult(const char* requestId, const QString& text, int error = 0, int hasMore = 0) {
+    return QJsonObject{{"req_id", QString::fromLatin1(requestId)}, {"err", error}, {"text", text},
+                       {"url", VoiceTranscriptFixture::voiceUrl}, {"has_more", hasMore}};
+}
+
+}
 
 class TestSystemChatMessages : public QObject {
     Q_OBJECT
@@ -130,19 +212,18 @@ private slots:
         QTRY_COMPARE(sent->property("sendRise").toDouble(), 0.0);
 
         QQuickItem* row = rowOf(QStringLiteral("99802"));
-        QVERIFY(shown(row, QStringLiteral("selectionOverlay")) == nullptr);
+        QVERIFY(!row->property("rowSelectionMode").toBool());
         row->setProperty("swipeOffset", 40.0);
         row->setProperty("swipeReturning", true);
         QTRY_COMPARE(row->property("swipeOffset").toDouble(), 0.0);
         const qreal plainHeight = row->height();
         row->setProperty("selectionMode", true);
         row->setProperty("selected", true);
-        QQuickItem* overlay = nullptr;
-        QTRY_VERIFY((overlay = shown(row, QStringLiteral("selectionOverlay"))) != nullptr);
-        QCOMPARE(overlay->size(), row->size());
+        QTRY_VERIFY(row->property("rowSelectionMode").toBool());
+        QTRY_VERIFY(row->property("rowSelected").toBool());
         QCOMPARE(row->height(), plainHeight);
         row->setProperty("selectionMode", false);
-        QTRY_VERIFY(shown(row, QStringLiteral("selectionOverlay")) == nullptr);
+        QTRY_VERIFY(!row->property("rowSelectionMode").toBool());
 
         client.messageModel()->setStatus(QStringLiteral("u-parts"), QStringLiteral("99809"), QStringLiteral("failed"));
         QQuickItem* resend = nullptr;
@@ -381,8 +462,365 @@ private slots:
         Zalos::Core::AppSettings::removeKey(QStringLiteral("settings/messageTranslation"));
     }
 
+    void testVoiceTranscriptIsOfferedOnlyWhenPossible() {
+        VoiceTranscriptFixture fx;
+        auto* voices = fx.voices();
+        QSignalSpy availability(voices, &Zalos::Core::Network::VoiceTranscriber::availableChanged);
+        fx.accept("r-1");
+        fx.login(false);
+        QVERIFY(!voices->available());
+        fx.press("v-1");
+        QCOMPARE(fx.state("v-1"), QStringLiteral("unavailable"));
+        QCOMPARE(fx.sentParams.size(), 0);
+        voices->hide(QStringLiteral("v-1"));
+        QVERIFY(fx.state("v-1").isEmpty());
+
+        fx.login(true);
+        QVERIFY(voices->available());
+        QCOMPARE(availability.count(), 1);
+        QVERIFY(voices->acceptsUrl(VoiceTranscriptFixture::voiceUrl));
+        QVERIFY(voices->acceptsUrl(QStringLiteral("https://voice.example.invalid/fixture")));
+        for (const char* url : {"", "file:///tmp/fixture.aac", "https://voice.example.invalid/fixture.amr",
+                                "https://voice.example.invalid/fixture.mp3?x=1",
+                                "https://voice.example.invalid/fixture.aac?e2esession=1"}) {
+            QVERIFY2(!voices->acceptsUrl(QString::fromLatin1(url)), url);
+            voices->transcribe(QStringLiteral("v-2"), QString::fromLatin1(url));
+            QVERIFY2(fx.state("v-2").isEmpty(), url);
+        }
+        voices->transcribe(QString(), VoiceTranscriptFixture::voiceUrl);
+        QCOMPARE(fx.sentParams.size(), 0);
+        QCOMPARE(fx.api.count(VoiceTranscriptFixture::path), 0);
+    }
+
+    void testVoiceTranscriptMatchesResultByRequest() {
+        VoiceTranscriptFixture fx;
+        auto* voices = fx.voices();
+        fx.login(true);
+        fx.receiveVoice("99751", "u-voice");
+        QCOMPARE(fx.sentParams.size(), 0);
+
+        fx.press("v-1");
+        fx.press("v-1");
+        QCOMPARE(fx.state("v-1"), QStringLiteral("loading"));
+        QCOMPARE(fx.sentPaths, QStringList{VoiceTranscriptFixture::path});
+        QCOMPARE(fx.sentParams.constFirst(), (QJsonObject{{"url", VoiceTranscriptFixture::voiceUrl}}));
+        QTRY_COMPARE(fx.api.held(), 1);
+        fx.finish(voiceResult("r-1", QStringLiteral("Fixture early text")));
+        fx.finish(voiceResult("r-other", QStringLiteral("Fixture foreign text")));
+        QCOMPARE(fx.state("v-1"), QStringLiteral("loading"));
+        QCOMPARE(voices->earlyResultCountForTesting(), 2);
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-1"}}));
+        QTRY_COMPARE(fx.state("v-1"), QStringLiteral("done"));
+        QCOMPARE(voices->textOf(QStringLiteral("v-1")), QStringLiteral("Fixture early text"));
+        QVERIFY(!voices->isPartial(QStringLiteral("v-1")));
+        QCOMPARE(voices->earlyResultCountForTesting(), 0);
+
+        fx.press("v-2");
+        QTRY_COMPARE(fx.api.held(), 1);
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-2"}}));
+        QTest::qWait(100);
+        QCOMPARE(fx.state("v-2"), QStringLiteral("loading"));
+        fx.finish(voiceResult("r-unknown", QStringLiteral("Fixture foreign text")));
+        fx.finish(QJsonObject{{"text", "Fixture text"}, {"err", 0}, {"url", VoiceTranscriptFixture::voiceUrl}});
+        fx.finish(QJsonObject{{"req_id", "r-2"}, {"text", "Fixture text"}});
+        fx.session()->handleControlsForTesting(QJsonArray{QJsonObject{{"content", QJsonObject{
+            {"act_type", "voice2text"}, {"act", "other"}, {"data", voiceResult("r-2", QStringLiteral("Fixture text"))}}}}});
+        QCOMPARE(fx.state("v-2"), QStringLiteral("loading"));
+        QCOMPARE(voices->earlyResultCountForTesting(), 0);
+        fx.finish(voiceResult("r-2", QStringLiteral("  Fixture first part \n"), 0, 1));
+        QCOMPARE(fx.state("v-2"), QStringLiteral("done"));
+        QCOMPARE(voices->textOf(QStringLiteral("v-2")), QStringLiteral("Fixture first part"));
+        QVERIFY(voices->isPartial(QStringLiteral("v-2")));
+        fx.finish(voiceResult("r-2", QStringLiteral("Fixture late text")));
+        QCOMPARE(voices->textOf(QStringLiteral("v-2")), QStringLiteral("Fixture first part"));
+        QCOMPARE(voices->textOf(QStringLiteral("v-1")), QStringLiteral("Fixture early text"));
+
+        voices->hide(QStringLiteral("v-1"));
+        QVERIFY(fx.state("v-1").isEmpty());
+        fx.press("v-1");
+        QCOMPARE(fx.state("v-1"), QStringLiteral("done"));
+        QCOMPARE(fx.sentParams.size(), 2);
+    }
+
+    void testVoiceTranscriptFailuresAndRetry() {
+        VoiceTranscriptFixture fx;
+        auto* voices = fx.voices();
+        fx.login(true);
+
+        const auto convert = [&fx](const char* msgId, const char* requestId, const QJsonObject& result) {
+            fx.accept(requestId);
+            fx.press(msgId);
+            fx.finish(result);
+            QTRY_VERIFY(fx.state(msgId) != QStringLiteral("loading"));
+        };
+        convert("v-empty", "r-1", voiceResult("r-1", QStringLiteral(" ")));
+        QCOMPARE(fx.state("v-empty"), QStringLiteral("empty"));
+        QVERIFY(voices->textOf(QStringLiteral("v-empty")).isEmpty());
+        convert("v-missing", "r-2", voiceResult("r-2", QString(), 212));
+        QCOMPARE(fx.state("v-missing"), QStringLiteral("missing"));
+        convert("v-failed", "r-3", voiceResult("r-3", QStringLiteral("Fixture text"), 810));
+        QCOMPARE(fx.state("v-failed"), QStringLiteral("failed"));
+        QVERIFY(voices->textOf(QStringLiteral("v-failed")).isEmpty());
+        convert("v-failed", "r-4", voiceResult("r-4", QStringLiteral("Fixture text")));
+        QCOMPARE(fx.state("v-failed"), QStringLiteral("done"));
+        QCOMPARE(fx.sentParams.size(), 4);
+
+        fx.reply = TestSupport::jsonEnvelope(221);
+        fx.press("v-limited");
+        QTRY_COMPARE(fx.state("v-limited"), QStringLiteral("limited"));
+        fx.reply = TestSupport::jsonEnvelope(114);
+        fx.press("v-refused");
+        QTRY_COMPARE(fx.state("v-refused"), QStringLiteral("failed"));
+        QVERIFY(!voices->errorOf(QStringLiteral("v-refused")).isEmpty());
+        fx.reply = TestSupport::jsonEnvelope(0, QJsonObject{});
+        fx.press("v-no-id");
+        QTRY_COMPARE(fx.state("v-no-id"), QStringLiteral("failed"));
+        QVERIFY(voices->errorOf(QStringLiteral("v-no-id")).isEmpty());
+    }
+
+    void testVoiceTranscriptTimeoutCancelRecallAndLogout() {
+        VoiceTranscriptFixture fx;
+        auto* voices = fx.voices();
+        fx.login(true);
+        fx.receiveVoice("99750", "u-voice");
+        fx.client.selectConversation(QStringLiteral("u-voice"), QStringLiteral("Fixture Sender"), QString());
+        QTRY_COMPARE(fx.client.messageModel()->rowCount(), 1);
+
+        voices->setTimeoutsForTesting(60000, 100);
+        fx.accept("r-1");
+        fx.press("v-1");
+        QTRY_COMPARE(fx.state("v-1"), QStringLiteral("timeout"));
+        fx.finish(voiceResult("r-1", QStringLiteral("Fixture late text")));
+        QCOMPARE(fx.state("v-1"), QStringLiteral("timeout"));
+
+        voices->setTimeoutsForTesting(100, 60000);
+        fx.reply = QByteArray();
+        fx.press("v-1");
+        QCOMPARE(fx.state("v-1"), QStringLiteral("loading"));
+        QTRY_COMPARE(fx.api.held(), 1);
+        QTRY_COMPARE(fx.state("v-1"), QStringLiteral("timeout"));
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-2"}}));
+        QTest::qWait(100);
+        fx.finish(voiceResult("r-2", QStringLiteral("Fixture late text")));
+        QCOMPARE(fx.state("v-1"), QStringLiteral("timeout"));
+
+        voices->setTimeoutsForTesting(60000, 60000);
+        fx.press("v-1");
+        QTRY_COMPARE(fx.api.held(), 1);
+        fx.finish(voiceResult("r-3", QStringLiteral("Fixture text")));
+        QCOMPARE(voices->earlyResultCountForTesting(), 1);
+        voices->hide(QStringLiteral("v-1"));
+        QVERIFY(fx.state("v-1").isEmpty());
+        QCOMPARE(voices->earlyResultCountForTesting(), 0);
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-3"}}));
+        QTest::qWait(100);
+        QVERIFY(fx.state("v-1").isEmpty());
+
+        fx.press("99750");
+        QTRY_COMPARE(fx.api.held(), 1);
+        fx.finish(voiceResult("r-4", QStringLiteral("Fixture recalled text")));
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-4"}}));
+        QTRY_COMPARE(fx.state("99750"), QStringLiteral("done"));
+        fx.client.messageModel()->markRecalled(QStringLiteral("u-voice"), QStringLiteral("99750"), QStringLiteral("Fixture recalled"));
+        QVERIFY(fx.state("99750").isEmpty());
+        QVERIFY(voices->textOf(QStringLiteral("99750")).isEmpty());
+
+        fx.press("v-kept");
+        QTRY_COMPARE(fx.api.held(), 1);
+        fx.finish(voiceResult("r-5", QStringLiteral("Fixture kept text")));
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-5"}}));
+        QTRY_COMPARE(fx.state("v-kept"), QStringLiteral("done"));
+        fx.press("v-pending");
+        QTRY_COMPARE(fx.api.held(), 1);
+        fx.client.logout();
+        QVERIFY(fx.state("v-kept").isEmpty());
+        QVERIFY(voices->textOf(QStringLiteral("v-kept")).isEmpty());
+        QVERIFY(fx.state("v-pending").isEmpty());
+        fx.api.answerHeld(TestSupport::jsonEnvelope(0, QJsonObject{{"req_id", "r-6"}}));
+        QTest::qWait(100);
+        fx.finish(voiceResult("r-6", QStringLiteral("Fixture late text")));
+        QVERIFY(fx.state("v-pending").isEmpty());
+        QCOMPARE(voices->earlyResultCountForTesting(), 0);
+    }
+
+    void testVoiceTranscriptCardStates() {
+        QTest::failOnWarning(QRegularExpression(
+            QStringLiteral("ChatTranscriptBlock|ChatVoiceCard|ChatMessageMenu|ChatMessageRow|bound component")));
+        VoiceTranscriptFixture fx;
+        auto* voices = fx.voices();
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        fx.login(false);
+        fx.client.setUserForTesting(QStringLiteral("u-voice"), QStringLiteral("Fixture Sender"), QString());
+        fx.receiveVoice("99730", "u-voice");
+        fx.client.selectConversation(QStringLiteral("u-voice"), QStringLiteral("Fixture Sender"), QString());
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("avatar", new AvatarImageProvider);
+        engine.addImageProvider("media", new AvatarImageProvider(false));
+        engine.addImageProvider("icon", new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath("qrc:/");
+        engine.addImportPath("qrc:/qt/qml");
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1100, 700);
+        TestSupport::waitForUiSettled(window, 800);
+        QCOMPARE(fx.client.messageModel()->rowCount(), 1);
+        const auto shown = [window](const char* name) { return findVisible(window->contentItem(), QString::fromLatin1(name)); };
+        const auto label = [&shown](const char* name) {
+            QQuickItem* item = shown(name);
+            return item ? item->property("text").toString() : QString();
+        };
+        QQuickItem* row = shown("messageRow");
+        QVERIFY(row != nullptr);
+        const auto openMenu = [&]() {
+            QVariant info;
+            QMetaObject::invokeMethod(row, "menuInfo", Q_RETURN_ARG(QVariant, info));
+            QMetaObject::invokeMethod(row, "openMessageMenuRequested", Q_ARG(QQuickItem*, row), Q_ARG(QVariant, info),
+                                      Q_ARG(double, 80.0), Q_ARG(double, 10.0));
+            TestSupport::waitForUiSettled(window, 400);
+        };
+        const auto chooseMenuRow = [&](const QString& expectedLabel) {
+            openMenu();
+            QQuickItem* menuRow = shown("menuTranscribeRow");
+            QVERIFY(menuRow != nullptr);
+            QCOMPARE(menuRow->property("label").toString(), expectedLabel);
+            QMetaObject::invokeMethod(menuRow, "triggered");
+            TestSupport::waitForUiSettled(window, 400);
+        };
+
+        QVERIFY(shown("voiceTranscribeButton") == nullptr);
+        openMenu();
+        QVERIFY(shown("menuReplyRow") != nullptr);
+        QVERIFY(shown("menuTranscribeRow") == nullptr);
+        QTest::keyClick(window, Qt::Key_Escape);
+        TestSupport::waitForUiSettled(window, 400);
+
+        fx.login(true);
+        TestSupport::waitForUiSettled(window, 400);
+        QQuickItem* button = shown("voiceTranscribeButton");
+        QVERIFY(button != nullptr);
+        QQuickItem* card = button->parentItem();
+        QVERIFY(card != nullptr);
+        QVERIFY(card->implicitWidth() <= card->property("maxWidth").toReal());
+        QVERIFY(shown("transcriptNote") == nullptr);
+        QCOMPARE(fx.sentParams.size(), 0);
+        const qreal plainHeight = row->height();
+
+        QMetaObject::invokeMethod(button, "click");
+        QTRY_COMPARE(fx.api.held(), 1);
+        TestSupport::waitForUiSettled(window, 400);
+        QCOMPARE(fx.sentParams.size(), 1);
+        QCOMPARE(label("transcriptNote"), QStringLiteral("Đang chuyển thành văn bản…"));
+        QVERIFY(shown("transcriptText") == nullptr);
+        QVERIFY(shown("transcriptRetry") == nullptr);
+        QCOMPARE(label("transcriptHide"), QStringLiteral("Hủy"));
+        QVERIFY(row->height() > plainHeight);
+
+        fx.api.answerHeld(TestSupport::jsonEnvelope(810));
+        QTRY_COMPARE(fx.state("99730"), QStringLiteral("failed"));
+        TestSupport::waitForUiSettled(window, 400);
+        QVERIFY(label("transcriptNote").startsWith(QStringLiteral("Không thể chuyển tin nhắn thoại thành văn bản")));
+        QQuickItem* retry = shown("transcriptRetry");
+        QVERIFY(retry != nullptr);
+
+        fx.accept("r-1");
+        QMetaObject::invokeMethod(retry, "clicked");
+        const QString text = QStringLiteral("Nội dung mẫu <b>dài</b> để kiểm tra xuống dòng trong khung tin nhắn thoại. ").repeated(6).trimmed();
+        fx.finish(voiceResult("r-1", text, 0, 1));
+        QTRY_COMPARE(fx.state("99730"), QStringLiteral("done"));
+        TestSupport::waitForUiSettled(window, 600);
+        QCOMPARE(fx.sentParams.size(), 2);
+        QCOMPARE(label("transcriptText"), text);
+        QCOMPARE(label("transcriptNote"), QStringLiteral("Zalo chỉ trả về một phần nội dung"));
+        QVERIFY(shown("transcriptRetry") == nullptr);
+        for (const int width : {1100, 760, 480}) {
+            window->resize(width, 700);
+            TestSupport::waitForUiSettled(window, 800);
+            const QByteArray scene = QByteArray::number(width);
+            window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/voice_transcript_%1.png").arg(width));
+            QQuickItem* block = shown("transcriptBlock");
+            QQuickItem* body = shown("transcriptText");
+            QVERIFY2(block != nullptr && body != nullptr, scene.constData());
+            QVERIFY2(body->width() <= block->property("maxWidth").toReal() + 0.5, scene.constData());
+            if (QQuickItem* resized = shown("voiceTranscribeButton")) {
+                QQuickItem* resizedCard = resized->parentItem();
+                QVERIFY2(resizedCard->implicitWidth() <= resizedCard->property("maxWidth").toReal(), scene.constData());
+            }
+        }
+        window->resize(1100, 700);
+        TestSupport::waitForUiSettled(window, 800);
+        row = shown("messageRow");
+        QVERIFY(row != nullptr);
+        QQuickItem* copy = shown("transcriptCopy");
+        QVERIFY(copy != nullptr);
+        QMetaObject::invokeMethod(copy, "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), text);
+
+        chooseMenuRow(QStringLiteral("Ẩn văn bản"));
+        QVERIFY(shown("transcriptText") == nullptr);
+        QCOMPARE(row->height(), plainHeight);
+        chooseMenuRow(QStringLiteral("Chuyển thành văn bản"));
+        QCOMPARE(label("transcriptText"), text);
+        QCOMPARE(fx.sentParams.size(), 2);
+
+        fx.client.messageModel()->markRecalled(QStringLiteral("u-voice"), QStringLiteral("99730"), QStringLiteral("Fixture recalled"));
+        TestSupport::waitForUiSettled(window, 400);
+        QVERIFY(shown("transcriptText") == nullptr);
+        QVERIFY(shown("voiceTranscribeButton") == nullptr);
+        QVERIFY(voices->textOf(QStringLiteral("99730")).isEmpty());
+    }
+
+    void testVoiceTranscriptNoSpeechNote() {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("ChatTranscriptBlock|ChatVoiceCard|ChatMessageRow|bound component")));
+        VoiceTranscriptFixture fx;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        fx.login(true);
+        fx.client.setUserForTesting(QStringLiteral("u-voice"), QStringLiteral("Fixture Sender"), QString());
+        fx.receiveVoice("99740", "u-voice");
+        fx.client.selectConversation(QStringLiteral("u-voice"), QStringLiteral("Fixture Sender"), QString());
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("avatar", new AvatarImageProvider);
+        engine.addImageProvider("media", new AvatarImageProvider(false));
+        engine.addImageProvider("icon", new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath("qrc:/");
+        engine.addImportPath("qrc:/qt/qml");
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1100, 700);
+        TestSupport::waitForUiSettled(window, 800);
+
+        fx.accept("r-1");
+        fx.press("99740");
+        fx.finish(voiceResult("r-1", QString()));
+        QTRY_COMPARE(fx.state("99740"), QStringLiteral("empty"));
+        TestSupport::waitForUiSettled(window, 400);
+        QQuickItem* note = findVisible(window->contentItem(), QStringLiteral("transcriptNote"));
+        QVERIFY(note != nullptr);
+        QCOMPARE(note->property("text").toString(), QStringLiteral("Không nhận ra lời nói trong tin nhắn thoại này"));
+        QVERIFY(findVisible(window->contentItem(), QStringLiteral("transcriptText")) == nullptr);
+        QVERIFY(findVisible(window->contentItem(), QStringLiteral("transcriptRetry")) == nullptr);
+        QQuickItem* hide = findVisible(window->contentItem(), QStringLiteral("transcriptHide"));
+        QVERIFY(hide != nullptr);
+        QMetaObject::invokeMethod(hide, "clicked");
+        TestSupport::waitForUiSettled(window, 400);
+        QVERIFY(findVisible(window->contentItem(), QStringLiteral("transcriptNote")) == nullptr);
+    }
+
     void testPollMessageRendersInChat() {
-        QTest::failOnWarning(QRegularExpression(QStringLiteral("ChatPollBlock|PollVoteDialog|bound component")));
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("ChatPollBlock|PollVoteDialog|ZPollOptionRow|bound component")));
+        const QJsonObject detail{{"poll_id", 8801}, {"question", "Fixture poll question"}, {"creator", "u-voter"}, {"num_vote", 1},
+                                 {"options", QJsonArray{
+                                     QJsonObject{{"option_id", 1}, {"content", "Option A"}, {"votes", 1}, {"voted", false}, {"voters", QJsonArray{"u-voter"}}},
+                                     QJsonObject{{"option_id", 2}, {"content", "Option B"}, {"votes", 0}, {"voted", false}, {"voters", QJsonArray{}}}}}};
+        TestSupport::LoopbackApi api([detail](const TestSupport::LoopbackApi::Request& r) {
+            if (r.target.contains(QStringLiteral("/api/poll/detail"))) return TestSupport::jsonEnvelope(0, detail);
+            return TestSupport::jsonEnvelope(0, QJsonArray{});
+        });
         ZaloClient client;
         ThemeManager themeMgr;
         SystemTrayController trayCtrl;
@@ -391,6 +829,7 @@ private slots:
         client.setGroupForTesting(QStringLiteral("g-poll-ui"), QStringLiteral("Fixture Poll Group"), QString());
         client.setUserForTesting(QStringLiteral("u-voter"), QStringLiteral("Fixture Voter"), QString());
         auto* session = client.apiClient()->session();
+        session->setLoginInfoForTesting(api.loginInfo(QStringLiteral("u-me")));
         const QJsonObject params{{"pollId", 8801}, {"question", "Fixture poll question"},
                                  {"msg", QJsonObject{{"vi", QString::fromUtf8("%1$s tham gia cuộc bình chọn %2$s")},
                                                      {"en", "%1$s voted in the poll %2$s"}}}};
@@ -418,6 +857,20 @@ private slots:
         window->resize(1280, 800);
         TestSupport::waitForUiSettled(window, 800);
         QCOMPARE(client.messageModel()->rowCount(), 2);
+        QList<QQuickItem*> options;
+        QTRY_COMPARE_WITH_TIMEOUT(([&]() {
+            options.clear();
+            findVisual(window->contentItem(), QStringLiteral("pollCardOption"), options);
+            return options.size();
+        }()), 2, 3000);
+        TestSupport::waitForUiSettled(window, 300);
+        QCOMPARE(options.at(0)->property("text").toString(), QStringLiteral("Option A"));
+        QCOMPARE(options.at(0)->height(), qreal(Zalos::Core::Paint::ScenePaint::dp(36)));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          options.at(1)->mapToScene(QPointF(options.at(1)->width() / 2.0, options.at(1)->height() / 2.0)).toPoint());
+        QTRY_VERIFY(options.at(1)->property("checked").toBool());
+        QVERIFY(!options.at(0)->property("checked").toBool());
+        QCOMPARE(client.polls()->dialogId(), 0);
         window->grabWindow().save(QStringLiteral("test_poll_chat.png"));
         client.polls()->openDialog(8801, QStringLiteral("g-poll-ui"));
         TestSupport::waitForUiSettled(window, 300);
@@ -773,13 +1226,13 @@ private slots:
         QCOMPARE(ZaloOfflineStore::expiryOf(QJsonObject{{"msgType", "webchat"}, {"ttl", 60000}}, 1000), qint64(61000));
         QCOMPARE(ZaloOfflineStore::expiryOf(QJsonObject{{"msgType", "webchat"}}, 1000), qint64(0));
 
-        QVERIFY(ZaloClient::isAppOnlyLink("https://zalo.me/v/video/1000000000000000001?source=fixture&type=0"));
-        QVERIFY(ZaloClient::isAppOnlyLink("https://zalo.me/s/1000000000000000002?utm_source=fixture"));
-        QVERIFY(ZaloClient::isAppOnlyLink("https://zalo.video/s/FIXTURE"));
-        QVERIFY(!ZaloClient::isAppOnlyLink("https://zalo.me/g/fixture01"));
-        QVERIFY(!ZaloClient::isAppOnlyLink("https://example.com/v/video/1"));
+        QVERIFY(LinkOpener::isAppOnlyLink("https://zalo.me/v/video/1000000000000000001?source=fixture&type=0"));
+        QVERIFY(LinkOpener::isAppOnlyLink("https://zalo.me/s/1000000000000000002?utm_source=fixture"));
+        QVERIFY(LinkOpener::isAppOnlyLink("https://zalo.video/s/FIXTURE"));
+        QVERIFY(!LinkOpener::isAppOnlyLink("https://zalo.me/g/fixture01"));
+        QVERIFY(!LinkOpener::isAppOnlyLink("https://example.com/v/video/1"));
         QSignalSpy appLink(&client, &ZaloClient::appOnlyLinkRequested);
-        client.openLink("https://zalo.me/v/video/1000000000000000001", "Fixture video", "");
+        client.links()->openLink("https://zalo.me/v/video/1000000000000000001", "Fixture video", "");
         QCOMPARE(appLink.count(), 1);
         QCOMPARE(appLink.at(0).at(1).toString(), QString("Fixture video"));
     }
@@ -978,62 +1431,6 @@ private slots:
         QCOMPARE(receipts.value("u-peer").size(), 1);
     }
 
-    void testSharedItemsPerKind() {
-        MessageModel model;
-        model.setSenderResolver([](const QString& uid) {
-            const QString name = QStringLiteral("Name ") + uid;
-            return qMakePair(name, QString());
-        });
-        QVector<MessageItem> items;
-        auto add = [&items](const QString& id, const QString& type, const QString& text, const QString& href) -> MessageItem& {
-            MessageItem m;
-            m.id = id;
-            m.messageType = type;
-            m.text = text;
-            m.href = href;
-            m.senderId = QStringLiteral("u-kind");
-            m.ts = 1700000000000LL + items.size();
-            items.append(m);
-            return items.last();
-        };
-        add("k1", "video", QString(), "https://example.org/v.mp4").mediaUrl = "https://example.org/v.jpg";
-        add("k2", "image", QString(), QString()).mediaUrl = "https://example.org/i.jpg";
-        add("k3", "image", QString(), QString());
-        add("k4", "location", "Fixture Place", "https://example.org/map");
-        add("k5", "bankcard", "Fixture Card", QString()).extra.insert("binBank", 970400);
-        add("k6", "voice", "Fixture Voice", "https://example.org/a.m4a");
-        add("k7", "voice", "Fixture Silent", QString());
-        add("k8", "link", QString(), "https://example.org/page");
-        add("k9", "text", "no address here", QString());
-        add("k10", "text", "HTTP://EXAMPLE.ORG/UPPER", QString());
-        add("k11", "text", "http only as a word", QString());
-        add("k12", "text", "(http://example.org/y)", QString());
-        add("k13", "file", "gone.pdf", "https://example.org/gone.pdf").isRecalled = true;
-        model.mergeMessages("c-kind", items);
-        model.loadConversation("c-kind");
-
-        auto ids = [&model](const QString& kind, int limit = 60) {
-            QStringList out;
-            for (const QVariant& v : model.sharedItems(kind, limit)) out << v.toMap().value("msgId").toString();
-            return out;
-        };
-        QCOMPARE(ids("media"), (QStringList{"k2", "k1"}));
-        QCOMPARE(ids("media", 1), QStringList{"k2"});
-        QCOMPARE(ids("map"), QStringList{"k4"});
-        QCOMPARE(ids("bank"), QStringList{"k5"});
-        QCOMPARE(ids("voice"), QStringList{"k6"});
-        QCOMPARE(ids("link"), (QStringList{"k12", "k8"}));
-        QVERIFY(ids("file").isEmpty());
-        QVERIFY(ids("other").isEmpty());
-
-        const QVariantMap video = model.sharedItems("media").value(1).toMap();
-        QCOMPARE(video.keys(), (QStringList{"fileSize", "isVideo", "msgId", "senderName", "thumb", "ts", "url"}));
-        QCOMPARE(video.value("senderName").toString(), QString("Name u-kind"));
-        QCOMPARE(video.value("ts").toLongLong(), 1700000000000LL);
-        QCOMPARE(model.sharedItems("bank").value(0).toMap().value("binBank").toInt(), 970400);
-        QCOMPARE(model.sharedItems("link").value(0).toMap().value("url").toString(), QString("http://example.org/y"));
-    }
-
     void testWaitingRecallIsSentWhenTheAppQuits() {
         const QString owner = QStringLiteral("u-rq-owner");
         const QString peer = QStringLiteral("u-rq-peer");
@@ -1172,20 +1569,21 @@ private slots:
         QVERIFY(window != nullptr);
         window->resize(1000, 760);
         TestSupport::waitForUiSettled(window, 600);
-        auto* bar = window->findChild<QQuickItem*>(QStringLiteral("undoRecallBar"));
-        auto* undo = window->findChild<QQuickItem*>(QStringLiteral("undoRecallButton"));
-        auto* immediate = window->findChild<QQuickItem*>(QStringLiteral("recallNowButton"));
-        QVERIFY(bar && undo && immediate);
-        QVERIFY(!bar->isVisible());
+        const auto shown = [&](const char* name) -> QQuickItem* {
+            auto* item = window->findChild<QQuickItem*>(QLatin1String(name));
+            return item && item->isVisible() ? item : nullptr;
+        };
+        QVERIFY(window->findChild<QQuickItem*>(QStringLiteral("undoRecallBar")) == nullptr);
         const auto press = [&](QQuickItem* button) {
             QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene(button->boundingRect().center()).toPoint());
         };
 
         client.removal()->recallMessage(QStringLiteral("9971"));
-        QTRY_VERIFY(bar->isVisible());
+        QTRY_VERIFY(shown("undoRecallBar"));
         QTest::qWait(50);
-        press(undo);
-        QTRY_VERIFY(!bar->isVisible());
+        QVERIFY(shown("undoRecallButton"));
+        press(shown("undoRecallButton"));
+        QTRY_VERIFY(!shown("undoRecallBar"));
         QCOMPARE(api.count(undoPath), 0);
 
         window->resize(360, 640);
@@ -1193,15 +1591,19 @@ private slots:
         QElapsedTimer clock;
         clock.start();
         client.removal()->recallMessage(QStringLiteral("9972"));
-        QTRY_VERIFY(bar->isVisible());
+        QTRY_VERIFY(shown("undoRecallBar"));
         QTest::qWait(50);
+        auto* bar = shown("undoRecallBar");
+        auto* undo = shown("undoRecallButton");
+        auto* immediate = shown("recallNowButton");
+        QVERIFY(bar && undo && immediate);
         const QRectF frame = bar->mapRectToScene(bar->boundingRect());
         const QRectF first = undo->mapRectToScene(undo->boundingRect());
         const QRectF second = immediate->mapRectToScene(immediate->boundingRect());
         QVERIFY(frame.contains(first) && frame.contains(second) && first.right() <= second.left());
         QVERIFY(frame.width() < window->width() - ScenePaint::dp(32));
         press(immediate);
-        QVERIFY(!bar->isVisible());
+        QVERIFY(!shown("undoRecallBar"));
         QTRY_COMPARE(api.count(undoPath), 1);
         QVERIFY(clock.elapsed() < 3000);
         QTRY_VERIFY(client.messageModel()->message(peer, QStringLiteral("9972")).isRecalled);
@@ -1374,12 +1776,77 @@ private slots:
 
         auto ids = [shared](int limit) {
             QStringList out;
-            for (const QVariant& v : shared->items(QStringLiteral("u-shared"), QStringLiteral("file"), limit))
-                out << v.toMap().value("msgId").toString();
+            for (const SharedItem& row : shared->items(QStringLiteral("u-shared"), SharedKind::File, limit)) out << row.id;
             return out;
         };
         QCOMPARE(ids(60), (QStringList{"s-new", "l-2", "s-tie", "l-1", "s-old"}));
         QCOMPARE(ids(3), (QStringList{"l-2", "l-1", "s-old"}));
+    }
+
+    void testMyDocumentsRowsPerKind() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        const QString savedLanguage = client.appLanguage();
+        const auto restoreLanguage = qScopeGuard([&]() { client.setAppLanguage(savedLanguage); });
+        client.setAppLanguage(QStringLiteral("en"));
+        client.apiClient()->session()->setLoginInfoForTesting(QJsonObject{{"uid", "u-me"}, {"send2me_id", "u-docs"}});
+        const QString cloud = client.myCloudId();
+        QCOMPARE(cloud, QStringLiteral("u-docs"));
+        client.selectConversation(cloud, QStringLiteral("Fixture Documents"), QString());
+
+        QVector<MessageItem> items;
+        const auto add = [&items](const char* id, const char* type, const QString& text, const char* href, const char* media) {
+            MessageItem item;
+            item.id = QString::fromLatin1(id);
+            item.messageType = QString::fromLatin1(type);
+            item.text = text;
+            item.href = QString::fromLatin1(href);
+            item.mediaUrl = QString::fromLatin1(media);
+            item.senderId = QStringLiteral("u-me");
+            item.isMine = true;
+            item.ts = 1700000000000LL + items.size() * 1000;
+            items.append(item);
+        };
+        add("k1", "video", QString(), "https://example.org/v.mp4", "https://example.org/v.jpg");
+        add("k2", "image", QStringLiteral("see https://example.org/caption."), "", "https://example.org/i.jpg");
+        add("k3", "image", QString(), "", "");
+        add("k4", "location", QStringLiteral("Fixture Place"), "https://example.org/map", "");
+        add("k5", "bankcard", QString(), "", "");
+        items.last().extra.insert(QStringLiteral("binBank"), 970400);
+        add("k6", "voice", QString(), "https://example.org/a.m4a", "");
+        add("k7", "voice", QStringLiteral("Fixture Silent"), "", "");
+        add("k8", "link", QString(), "https://example.org/page", "");
+        add("k9", "text", QStringLiteral("(http://example.org/y)"), "", "");
+        add("k10", "text", QStringLiteral("no address here"), "", "");
+        add("k11", "file", QStringLiteral("report.pdf"), "https://example.org/report", "");
+        items.last().fileSize = 70;
+        client.messageModel()->mergeMessages(cloud, items);
+
+        const auto* shared = client.sharedMedia();
+        const auto ids = [shared](const char* kind) {
+            QStringList out;
+            for (const SharedItem& row : shared->cloudItems(QString::fromLatin1(kind))) out << row.id;
+            return out;
+        };
+        QCOMPARE(ids("media"), QStringList{"k2"});
+        QCOMPARE(ids("video"), QStringList{"k1"});
+        QCOMPARE(ids("file"), QStringList{"k11"});
+        QCOMPARE(ids("link"), (QStringList{"k9", "k8", "k2"}));
+        QCOMPARE(ids("voice"), QStringList{"k6"});
+        QCOMPARE(ids("map"), QStringList{"k4"});
+        QCOMPARE(ids("bank"), QStringList{"k5"});
+        QCOMPARE(ids("all"), (QStringList{"k11", "k9", "k8", "k6", "k5", "k4", "k2", "k2", "k1"}));
+
+        const SharedItem video = shared->cloudItems(QStringLiteral("video")).value(0);
+        QCOMPARE(video.title, QStringLiteral("Video"));
+        QCOMPARE(video.url, QStringLiteral("https://example.org/v.mp4"));
+        QCOMPARE(video.thumb, QStringLiteral("https://example.org/v.jpg"));
+        QCOMPARE(shared->cloudItems(QStringLiteral("media")).value(0).title, QStringLiteral("Photo"));
+        QCOMPARE(shared->cloudItems(QStringLiteral("link")).value(0).url, QStringLiteral("http://example.org/y"));
+        QCOMPARE(shared->cloudItems(QStringLiteral("bank")).value(0).binBank, 970400);
+        QCOMPARE(shared->cloudSummary().value(QStringLiteral("mediaCount")).toInt(), 2);
+        QCOMPARE(shared->cloudSummary().value(QStringLiteral("fileBytes")).toDouble(), 70.0);
     }
 
     void testSharedMediaForgetsTheAccountOnLogout() {
@@ -1404,17 +1871,17 @@ private slots:
         QSignalSpy updated(shared, &SharedMedia::updated);
         shared->fetch(peer);
         QTRY_COMPARE(updated.count(), 1);
-        QCOMPARE(shared->items(peer, QStringLiteral("file")).size(), 1);
+        QCOMPARE(shared->items(peer, SharedKind::File).size(), 1);
 
         hold = true;
         shared->fetch(peer);
         QTRY_COMPARE(api.held(), 1);
         client.logout();
-        QVERIFY(shared->items(peer, QStringLiteral("file")).isEmpty());
+        QVERIFY(shared->items(peer, SharedKind::File).isEmpty());
         api.answerHeld(listed);
         QTest::qWait(200);
         QCOMPARE(updated.count(), 1);
-        QVERIFY(shared->items(peer, QStringLiteral("file")).isEmpty());
+        QVERIFY(shared->items(peer, SharedKind::File).isEmpty());
     }
 
     void testPeopleSearchKeepsCollatedTopHits() {
@@ -1457,9 +1924,6 @@ private slots:
         MessageItem poll; poll.id = "4"; poll.messageType = "poll"; poll.pollData = {{"poll_id", 7}}; poll.ts = 4;
         model.mergeMessages("c", {photo, file, text, poll});
         model.loadConversation("c");
-        QCOMPARE(model.sharedItems("media").size(), 1);
-        QCOMPARE(model.sharedItems("file").value(0).toMap().value("title").toString(), QString("a.pdf"));
-        QCOMPARE(model.sharedItems("link").value(0).toMap().value("url").toString(), QString("https://example.org/x"));
         model.setPollData(7, {{"poll_id", 7}, {"question", "Fixture?"}, {"loaded", true}, {"num_vote", 2}});
         const QModelIndex i = model.index(3);
         QCOMPARE(model.data(i, MessageModel::PollDataRole).toMap().value("num_vote").toInt(), 2);
@@ -2019,6 +2483,9 @@ private slots:
         recalled.isRecalled = true;
         recalled.extra.insert(QStringLiteral("recall"), QStringLiteral("undo"));
         add(QStringLiteral("Tin của tôi"), true);
+        MessageItem& photo = add(QStringLiteral("Chú thích mẫu"), false);
+        photo.messageType = QStringLiteral("image");
+        photo.mediaUrl = QStringLiteral("https://example.invalid/anh.jpg");
         client.messageModel()->mergeMessages(QStringLiteral("g-mouse"), items);
         ConversationItem group;
         group.id = QStringLiteral("g-mouse");
@@ -2096,15 +2563,77 @@ private slots:
         QVERIFY(edit != nullptr);
         QCOMPARE(edit->property("text").toString(), QStringLiteral("Dòng chữ mẫu"));
         QCOMPARE(edit->mapToScene(QPointF()), first->mapToScene(first->property("textBox").toRectF().topLeft()));
+        QCOMPARE(edit->property("selectedText").toString(), QStringLiteral("Dòng"));
         auto* composer = window->findChild<QQuickItem*>(QStringLiteral("composerFlick"));
         QVERIFY(composer != nullptr);
         QTest::mouseClick(window, Qt::LeftButton, {}, composer->mapToScene(QPointF(composer->width() / 2, composer->height() / 2)).toPoint());
         QTRY_VERIFY(!first->property("bodyHidden").toBool());
 
+        const auto editIn = [&](QQuickItem* row) {
+            return findIn(row, [](QQuickItem* item) { return item->inherits("QQuickTextEdit"); });
+        };
+        const auto drag = [&](QQuickItem* row, QPointF from, QPointF to) {
+            QTest::mousePress(window, Qt::LeftButton, {}, spot(row, "textBox", from));
+            for (int step = 1; step <= 4; ++step) QTest::mouseMove(window, spot(row, "textBox", from + (to - from) * step / 4.0));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, spot(row, "textBox", to));
+        };
+        const qreal listY = list->property("contentY").toReal();
+        const QRectF firstText = first->property("textBox").toRectF();
+        drag(first, QPointF(1, 8), QPointF(firstText.width() / 2, 8));
+        QTRY_VERIFY(first->property("bodyHidden").toBool());
+        QVERIFY(editIn(first) != nullptr);
+        const QString picked = editIn(first)->property("selectedText").toString();
+        QVERIFY2(!picked.isEmpty() && picked.size() < 12 && QStringLiteral("Dòng chữ mẫu").startsWith(picked), qPrintable(picked));
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(QGuiApplication::clipboard()->text(), picked);
+
+        QSignalSpy pickedMenu(first, SIGNAL(menuClicked(double,double)));
+        QTest::mouseClick(window, Qt::RightButton, {}, spot(first, "textBox", QPointF(10, 8)));
+        QTRY_COMPARE(pickedMenu.count(), 1);
+        QObject* copyRow = nullptr;
+        QTRY_VERIFY((copyRow = window->findChild<QObject*>(QStringLiteral("menuCopyRow"))) != nullptr);
+        const QStringList copyLabels{QStringLiteral("Sao chép đoạn chọn"), QStringLiteral("Copy selection")};
+        QVERIFY(copyLabels.contains(copyRow->property("label").toString()));
+        QGuiApplication::clipboard()->clear();
+        QVERIFY(QMetaObject::invokeMethod(copyRow, "triggered"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), picked);
+        TestSupport::waitForUiSettled(window, 300);
+        QVERIFY(first->property("bodyHidden").toBool());
+        QCOMPARE(editIn(first)->property("selectedText").toString(), picked);
+
+        QQuickItem* own = rowOf(78004);
+        drag(own, QPointF(own->property("textBox").toRectF().width() - 1, 8), QPointF(-40, -40));
+        QTRY_VERIFY(editIn(own) != nullptr);
+        QVERIFY(!editIn(own)->property("selectedText").toString().isEmpty());
+        QCOMPARE(list->property("contentY").toReal(), listY);
+        QTest::mouseClick(window, Qt::LeftButton, {}, spot(first, "textBox", QPointF(10, 8)));
+        QTRY_VERIFY(editIn(own) == nullptr);
+        QTRY_VERIFY(list->hasActiveFocus());
+        QVERIFY(!first->property("bodyHidden").toBool());
+        drag(first, QPointF(1, 8), QPointF(firstText.width() / 2, 8));
+        QTRY_VERIFY(editIn(first) != nullptr);
+        drag(first, QPointF(1, 8), QPointF(firstText.width() - 1, 8));
+        TestSupport::waitForUiSettled(window, 200);
+        QVERIFY(editIn(first) != nullptr);
+        QVERIFY(editIn(first)->property("selectedText").toString().size() > picked.size());
+        QTest::mouseClick(window, Qt::LeftButton, {}, list->mapToScene(QPointF(list->width() / 2, list->height() - 3)).toPoint());
+        QTRY_VERIFY(editIn(first) == nullptr);
+        QTest::mouseDClick(window, Qt::LeftButton, {}, spot(first, "textBox", QPointF(10, 8)));
+        TestSupport::waitForUiSettled(window, 200);
+        QVERIFY(editIn(first) != nullptr);
+
+        QQuickItem* captioned = rowOf(78005);
+        QVERIFY(captioned != nullptr);
+        drag(captioned, QPointF(1, 8), QPointF(captioned->property("textBox").toRectF().width() / 2, 8));
+        QTRY_VERIFY(editIn(captioned) != nullptr);
+        const QString caption = editIn(captioned)->property("selectedText").toString();
+        QVERIFY2(!caption.isEmpty() && QStringLiteral("Chú thích mẫu").startsWith(caption), qPrintable(caption));
+
         QQuickItem* gone = rowOf(78003);
         QSignalSpy goneMenu(gone, SIGNAL(menuClicked(double,double)));
         QTest::mouseClick(window, Qt::RightButton, {}, spot(gone, "textBox", QPointF(10, 8)));
         QTest::mouseDClick(window, Qt::LeftButton, {}, spot(gone, "textBox", QPointF(10, 8)));
+        drag(gone, QPointF(1, 8), QPointF(30, 8));
         TestSupport::waitForUiSettled(window, 200);
         QCOMPARE(goneMenu.count(), 0);
         QVERIFY(!gone->property("bodyHidden").toBool());
@@ -2117,6 +2646,10 @@ private slots:
         QTest::mousePress(window, Qt::LeftButton, {}, spot(linked, "textBox", QPointF(20, 8)));
         QTest::mouseRelease(window, Qt::LeftButton, {}, spot(linked, "bubbleBox", QPointF(2, 2)));
         QCOMPARE(link.count(), 0);
+        drag(linked, QPointF(2, 8), QPointF(60, 8));
+        QCOMPARE(link.count(), 0);
+        QTRY_VERIFY(editIn(linked) != nullptr);
+        QVERIFY(QStringLiteral("https://example.invalid/duong-dan").startsWith(editIn(linked)->property("selectedText").toString()));
 
         QQuickItem* reply = rowOf(78001);
         QSignalSpy quote(reply, SIGNAL(quoteClicked()));
@@ -2521,17 +3054,31 @@ private slots:
         loadMainWindow(engine);
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
         QVERIFY(window != nullptr);
-        auto* bar = window->findChild<QQuickItem*>(QStringLiteral("undoMessageDeleteBar"));
-        auto* button = window->findChild<QQuickItem*>(QStringLiteral("undoMessageDeleteButton"));
-        QVERIFY(bar != nullptr && button != nullptr);
-        QVERIFY(!bar->isVisible());
+        const auto shown = [&](const char* name) -> QQuickItem* {
+            const auto items = window->findChildren<QQuickItem*>(QLatin1String(name));
+            for (QQuickItem* item : items)
+                if (item->isVisible()) return item;
+            return nullptr;
+        };
+        QVERIFY(window->findChild<QQuickItem*>(QStringLiteral("undoMessageDeleteBar")) == nullptr);
 
         removal->deleteMessageForMe(QStringLiteral("8803"));
-        QTRY_VERIFY(bar->isVisible());
+        QTRY_VERIFY(shown("undoMessageDeleteBar"));
+        QCOMPARE(shown("undoMessageDeleteBar")->property("secondsLeft").toInt(), 5);
         QVERIFY(!messages->contains(peer, QStringLiteral("8803")));
-        QMetaObject::invokeMethod(button, "click");
-        QTRY_VERIFY(!bar->isVisible());
+        QVERIFY(shown("undoMessageDeleteButton"));
+        QMetaObject::invokeMethod(shown("undoMessageDeleteButton"), "click");
+        QTRY_VERIFY(!shown("undoMessageDeleteBar"));
         QVERIFY(messages->contains(peer, QStringLiteral("8803")));
+
+        removal->deleteMessageForMe(QStringLiteral("8801"));
+        QTRY_VERIFY(shown("undoMessageDeleteBar"));
+        QTRY_VERIFY(shown("undoMessageDeleteBar")->property("secondsLeft").toInt() < 5);
+        removal->deleteMessageForMe(QStringLiteral("8802"));
+        QVERIFY(shown("undoMessageDeleteBar"));
+        QCOMPARE(shown("undoMessageDeleteBar")->property("secondsLeft").toInt(), 5);
+        removal->undoDeleteMessages();
+        QTRY_VERIFY(!shown("undoMessageDeleteBar"));
     }
 };
 

@@ -17,6 +17,13 @@ namespace Zalos::Core::Db {
 enum class OpenMode { ReadOnly, ReadWrite, ReadWriteCreate };
 enum class Persistence { Transient, Persistent };
 
+struct OpenOptions {
+    int cacheSizeKiB{1024};
+    qint64 mmapSize{0};
+    bool tempStoreMemory{true};
+    int busyTimeoutMs{5000};
+};
+
 class Database {
 public:
     Database();
@@ -27,6 +34,7 @@ public:
     Database& operator=(const Database&) = delete;
 
     static Database open(const QString& path, OpenMode mode, int busyTimeoutMs = 5000);
+    bool applyOptions(const OpenOptions& options);
 
     bool isOpen() const;
     bool exec(QStringView sql);
@@ -95,8 +103,10 @@ public:
 private:
     std::shared_ptr<Database::Shared> m_db;
     sqlite3_stmt* m_stmt{nullptr};
+    int m_bindCursor{0};
     bool m_active{false};
     bool m_hasRow{false};
+    bool m_needsReset{false};
     Persistence m_persistence{Persistence::Transient};
     QString m_lastError;
     friend class Transaction;
@@ -124,6 +134,14 @@ inline Query& cached(std::unique_ptr<Query>& slot, const Database& db, QStringVi
         slot->prepare(sql, Persistence::Persistent);
     }
     return *slot;
+}
+
+template <typename Value, typename Read>
+Value firstRowOr(Query& query, Value fallback, Read read)
+{
+    if (query.exec() && query.next()) fallback = read(query);
+    query.finish();
+    return fallback;
 }
 
 QString sqliteVersion();

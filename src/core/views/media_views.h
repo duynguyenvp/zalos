@@ -9,7 +9,6 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
-#include <QPointF>
 #include <QQmlListProperty>
 #include <QString>
 #include <QStringList>
@@ -282,79 +281,6 @@ private:
     bool m_annotating{false};
 };
 
-class AnnotationStroke : public QObject {
-    Q_OBJECT
-    Q_PROPERTY(QString type READ type NOTIFY changed FINAL)
-    Q_PROPERTY(QString color READ color NOTIFY changed FINAL)
-    Q_PROPERTY(QString text READ text NOTIFY changed FINAL)
-    Q_PROPERTY(qreal x READ x NOTIFY changed FINAL)
-    Q_PROPERTY(qreal y READ y NOTIFY changed FINAL)
-    Q_PROPERTY(qreal w READ w NOTIFY changed FINAL)
-    Q_PROPERTY(qreal h READ h NOTIFY changed FINAL)
-
-public:
-    explicit AnnotationStroke(QObject* parent = nullptr);
-    void start(const QString& type, const QString& color, qreal posX, qreal posY);
-    void startText(const QString& color, const QString& text, qreal posX, qreal posY);
-    QString type() const { return m_type; }
-    QString color() const { return m_color; }
-    QString text() const { return m_text; }
-    int pointCount() const { return static_cast<int>(m_points.size()); }
-    qreal x() const { return m_x; }
-    qreal y() const { return m_y; }
-    qreal w() const { return m_w; }
-    qreal h() const { return m_h; }
-    qreal x1() const { return m_x1; }
-    qreal y1() const { return m_y1; }
-    qreal x2() const { return m_x2; }
-    qreal y2() const { return m_y2; }
-    qreal pointX(int index) const { return m_points.value(index).x(); }
-    qreal pointY(int index) const { return m_points.value(index).y(); }
-    Q_INVOKABLE void addPoint(qreal posX, qreal posY);
-    Q_INVOKABLE void dragRect(qreal posX, qreal posY);
-    Q_INVOKABLE void dragArrow(qreal posX, qreal posY);
-
-signals:
-    void changed();
-
-private:
-    QString m_type;
-    QString m_color;
-    QString m_text;
-    QList<QPointF> m_points;
-    qreal m_startX{0.0};
-    qreal m_startY{0.0};
-    qreal m_x{0.0};
-    qreal m_y{0.0};
-    qreal m_w{0.0};
-    qreal m_h{0.0};
-    qreal m_x1{0.0};
-    qreal m_y1{0.0};
-    qreal m_x2{0.0};
-    qreal m_y2{0.0};
-};
-
-class AnnotationStrokes : public QObject {
-    Q_OBJECT
-    Q_PROPERTY(int count READ count NOTIFY changed FINAL)
-
-public:
-    explicit AnnotationStrokes(QObject* parent = nullptr);
-    int count() const { return static_cast<int>(m_strokes.size()); }
-    Q_INVOKABLE Zalos::Core::Views::AnnotationStroke* at(int index) const;
-    Q_INVOKABLE Zalos::Core::Views::AnnotationStroke* startStroke(const QString& type, const QString& color, qreal posX, qreal posY);
-    Q_INVOKABLE void appendText(const QString& color, const QString& text, qreal posX, qreal posY);
-    Q_INVOKABLE void append(Zalos::Core::Views::AnnotationStroke* stroke);
-    Q_INVOKABLE void removeLast();
-    Q_INVOKABLE void clear();
-
-signals:
-    void changed();
-
-private:
-    PooledList<AnnotationStroke> m_strokes;
-};
-
 class GifGridModel : public Models::RowListModel {
     Q_OBJECT
     Q_PROPERTY(QVariantList source READ source WRITE setSource NOTIFY sourceChanged FINAL)
@@ -371,7 +297,7 @@ public:
 
     explicit GifGridModel(QObject* parent = nullptr);
 
-    QVariantList source() const { return m_source; }
+    QVariantList source() const;
     void setSource(const QVariantList& value);
     bool active() const { return m_active; }
     void setActive(bool active);
@@ -391,9 +317,9 @@ private:
         QString url;
         int width{0};
         int height{0};
+        bool operator==(const Entry& other) const = default;
     };
 
-    QVariantList m_source;
     QList<Entry> m_items;
     bool m_active{true};
 };
@@ -419,7 +345,7 @@ public:
 
     explicit StickerGridModel(QObject* parent = nullptr);
 
-    QVariantList source() const { return m_source; }
+    QVariantList source() const;
     void setSource(const QVariantList& value);
     bool active() const { return m_active; }
     void setActive(bool active);
@@ -444,9 +370,9 @@ private:
         int duration{100};
         QString stickerText;
         QVariantMap raw;
+        bool operator==(const Entry& other) const = default;
     };
 
-    QVariantList m_source;
     QList<Entry> m_items;
     bool m_active{true};
 };

@@ -74,7 +74,7 @@ ColumnLayout {
     }
     TapHandler {
         enabled: card.href !== "" && linkCardNote.hoveredLink === ""
-        onTapped: ZaloClient.openLink(card.href, card.hasNote ? card.extra.linkTitle : card.text, card.mediaUrl)
+        onTapped: ZaloClient.links.openLink(card.href, card.hasNote ? card.extra.linkTitle : card.text, card.mediaUrl)
     }
     HoverHandler { cursorShape: card.href !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor }
 }

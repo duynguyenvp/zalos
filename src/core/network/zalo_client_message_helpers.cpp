@@ -79,6 +79,11 @@ QString localizedServerNotice(const QString& text, bool english) {
 bool isFriendSystemNoticeText(const QString& text) {
     const QString t = text.trimmed();
     if (t.isEmpty() || t.size() > 120 || t.contains(QLatin1Char('\n'))) return false;
+    if (!t.contains(QStringLiteral("kết bạn"), Qt::CaseInsensitive)
+        && !t.contains(QLatin1String("friend"), Qt::CaseInsensitive)
+        && !t.contains(QStringLiteral("bạn bè"), Qt::CaseInsensitive)) {
+        return false;
+    }
     static const QRegularExpression re(
         QStringLiteral(R"(^(?:B\x{1EA1}n v\x{1EEB}a k\x{1EBF}t b\x{1EA1}n v\x{1EDB}i .+|You just became friends with .+|B\x{1EA1}n v\x{E0} .+ \x{0111}\x{E3} tr\x{1EDF} th\x{E0}nh b\x{1EA1}n b\x{E8}\.?|You and .+ are now friends\.?|.+ \x{0111}\x{E3} \x{0111}\x{1ED3}ng \x{FD} k\x{1EBF}t b\x{1EA1}n\.?|.+ accepted your friend request\.?)$)"),
         QRegularExpression::CaseInsensitiveOption);
@@ -88,6 +93,10 @@ bool isFriendSystemNoticeText(const QString& text) {
 bool isPinSystemNoticeText(const QString& text) {
     const QString t = text.trimmed();
     if (t.isEmpty() || t.size() > 200 || t.contains(QLatin1Char('\n'))) return false;
+    if (!t.contains(QLatin1String("ghim"), Qt::CaseInsensitive)
+        && !t.contains(QLatin1String("pinned"), Qt::CaseInsensitive)) {
+        return false;
+    }
     static const QRegularExpression re(
         QStringLiteral(R"(^(?:B\x{1EA1}n|.+) \x{0111}\x{E3} (?:b\x{1ECF} )?ghim tin nh\x{1EAF}n.*|^(?:You|.+) (?:un)?pinned a message.*)"),
         QRegularExpression::CaseInsensitiveOption);

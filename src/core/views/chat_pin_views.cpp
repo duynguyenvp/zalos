@@ -25,6 +25,7 @@ void PinDetailView::apply(const QVariantMap& map) {
     m_isLocal = map.value(QStringLiteral("local")).toBool();
     const QStringList urls = map.value(QStringLiteral("images")).toStringList();
     m_images.resize(this, urls.size());
+    m_images.shrink(8);
     for (qsizetype i = 0; i < urls.size(); ++i) m_images[i]->apply(urls.at(i));
     emit changed();
 }

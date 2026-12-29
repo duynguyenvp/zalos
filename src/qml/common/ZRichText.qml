@@ -5,14 +5,14 @@ Text {
     id: root
     property string source: ""
 
-    text: ZaloClient.linkifyText(root.source)
+    text: ZaloClient.links.linkifyText(root.source)
     textFormat: Text.StyledText
     linkColor: Theme.linkColor
     elide: Text.ElideRight
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontBody
     color: ThemeManager.textColor
-    onLinkActivated: function(link: string): void { ZaloClient.openLink(link); }
+    onLinkActivated: function(link: string): void { ZaloClient.links.openLink(link); }
 
     HoverHandler {
         cursorShape: root.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor

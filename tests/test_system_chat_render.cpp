@@ -1,4 +1,20 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include "core/network/user_profile.h"
+#include "core/platform/app_lock.h"
+#include "core/network/app_preferences.h"
+#include "core/platform/autostart.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/offline/data_transfer.h"
+#include "core/network/hidden_chats.h"
+#include "core/platform/icon_image_provider.h"
+#include "test_support_loopback.h"
+#include "core/offline/media_archive.h"
+#include "core/platform/render_profile.h"
+#include "core/platform/storage_manager.h"
+#include "core/platform/theme_manager.h"
+#include "core/platform/ui_state.h"
+#include "core/network/zalo_api_client.h"
 #include "core/network/message_translator.h"
 
 class TestSystemChatRender : public QObject {
@@ -84,8 +100,8 @@ private slots:
             QQuickItem* item = find(name);
             return item != nullptr ? item->mapToScene(QPointF(item->width(), 0)).x() : -1.0;
         };
-        const qreal tileRight = rightEdge(QStringLiteral("backgroundCustomOption"));
-        for (const auto* name : {"composerToolsTopOption", "ownSideLeftOption", "sendKeyCtrlEnterOption", "mapProviderCombo", "translationCombo"})
+        const qreal tileRight = rightEdge(QStringLiteral("backgroundOptions"));
+        for (const auto* name : {"composerToolsOptions", "messageLayoutOptions", "sendKeyOptions", "mapProviderCombo", "translationCombo"})
             QVERIFY2(qAbs(rightEdge(QString::fromLatin1(name)) - tileRight) <= 1.0, name);
         QCOMPARE(find(QStringLiteral("mapProviderCombo"))->width(), find(QStringLiteral("translationCombo"))->width());
         const auto checkGroup = [&find](const char* group, std::initializer_list<const char*> names) {
@@ -377,7 +393,7 @@ private slots:
         const auto find = [window](const char* name) { return window->findChild<QQuickItem*>(QString::fromLatin1(name)); };
         const auto flip = [&find](const char* name, bool on) { QMetaObject::invokeMethod(find(name), "toggled", Q_ARG(bool, on)); };
         const auto fits = [&find]() {
-            QObject* flick = find("settingsScroll")->property("contentItem").value<QObject*>();
+            QQuickItem* flick = find("settingsScroll");
             return flick->property("contentHeight").toDouble() <= flick->property("height").toDouble() + 1.0;
         };
         const bool savedMessages = client.settings()->notifyNewMessage();
@@ -401,6 +417,8 @@ private slots:
         TestSupport::waitForUiSettled(window, 600);
         QVERIFY(find("privacyLocalSwitches") != nullptr && find("privacyAccountSwitches") != nullptr);
         QTRY_VERIFY(fits());
+        const qreal spare = find("settingsScroll")->height() - find("settingsScroll")->property("contentHeight").toDouble();
+        QVERIFY2(spare <= 8.0, qPrintable(QStringLiteral("%1 px left under the longest tab").arg(spare)));
         window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_settings_privacy_compact.png"));
         client.settings()->setNotifyNewMessage(savedMessages);
         client.settings()->setNotifySound(savedSound);
@@ -502,6 +520,14 @@ private slots:
         QVERIFY(window != nullptr);
         window->resize(1280, 1000);
         client.openSettings(QStringLiteral("data"));
+        for (QQuickItem* it : window->findChildren<QQuickItem*>()) {
+            if (it->objectName() == QLatin1String("settingsScroll") || it->objectName() == QLatin1String("autoSaveTiles")
+                || it->objectName() == QLatin1String("autoSaveLimitRow") || it->objectName() == QLatin1String("phoneSyncCard")) {
+                std::fprintf(stderr, "[DBG-ST-OBJ] %s name=%s w=%.2f h=%.2f iw=%.2f ih=%.2f\n",
+                             it->metaObject()->className(), it->objectName().toUtf8().constData(),
+                             it->width(), it->height(), it->implicitWidth(), it->implicitHeight());
+            }
+        }
         TestSupport::waitForUiSettled(window, 1000);
         const auto find = [window](const char* name) { return window->findChild<QQuickItem*>(QString::fromLatin1(name)); };
         const auto toggle = [](QQuickItem* tile, bool on) { QMetaObject::invokeMethod(tile, "toggled", Q_ARG(bool, on)); };
@@ -530,10 +556,10 @@ private slots:
         client.setMobileSyncStateForTesting(0, QString(), 0);
         QCOMPARE(syncButton->property("text").toString(), idleText);
 
-        auto* dialog = window->findChild<QObject*>(QStringLiteral("backupDialog"));
-        QVERIFY(dialog != nullptr);
         const auto click = [&find](const char* name) { QMetaObject::invokeMethod(find(name), "clicked"); };
         click("openBackupButton");
+        auto* dialog = window->findChild<QObject*>(QStringLiteral("backupDialog"));
+        QVERIFY(dialog != nullptr);
         QTRY_VERIFY(dialog->property("opened").toBool());
         QCOMPARE(dialog->property("step").toInt(), 1);
         QVERIFY(!find("backupBackButton")->isVisible());
@@ -802,6 +828,79 @@ private slots:
         QCOMPARE(RP::decide(nv).backend, RP::Backend::Vulkan);
     }
 
+    void testContactAvatarTooltipStaysOnOneLine() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        Zalos::Core::Models::ContactItem contact;
+        contact.id = QStringLiteral("u-friend");
+        contact.name = QStringLiteral("Fixture Friend");
+        contact.category = QStringLiteral("friends");
+        client.contactModel()->setContacts({contact});
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("avatar", new AvatarImageProvider);
+        engine.addImageProvider("media", new AvatarImageProvider(false));
+        engine.addImageProvider("icon", new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath("qrc:/");
+        engine.addImportPath("qrc:/qt/qml");
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1040, 680);
+        client.setCurrentNavigationTab(QStringLiteral("contacts"));
+        client.contactModel()->setCategoryFilter(QStringLiteral("friends"));
+        TestSupport::waitForUiSettled(window, 600);
+        QList<QQuickItem*> rows;
+        QTRY_VERIFY(([&]() {
+            rows.clear();
+            findVisual(window->contentItem(), QStringLiteral("contactListRow"), rows);
+            return !rows.isEmpty() && rows.first()->isVisible();
+        }()));
+        QQuickItem* row = rows.first();
+        QTest::mouseMove(window, QPoint(2, 2));
+        QTest::qWait(50);
+        QTest::mouseMove(window, row->mapToScene(QPointF(42, row->height() / 2)).toPoint());
+        auto* tip = window->findChild<QQuickItem*>(QStringLiteral("globalTooltip"));
+        QVERIFY(tip != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(tip->property("opened").toBool(), 3000);
+        TestSupport::waitForUiSettled(window, 300);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_contact_avatar_tooltip.png"));
+        auto* label = tip->property("contentItem").value<QQuickItem*>();
+        QVERIFY(label != nullptr);
+        QVERIFY(!label->property("text").toString().isEmpty());
+        QCOMPARE(label->property("lineCount").toInt(), 1);
+        QVERIFY(label->property("contentWidth").toReal() <= label->width() + 0.5);
+        QVERIFY(label->property("contentHeight").toReal() <= label->height() + 0.5);
+    }
+
+    void testSettingsDialogKeepsItsSizeAcrossTabs() {
+        ZaloClient client;
+        client.setLoggedInForTesting(true);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("avatar", new AvatarImageProvider);
+        engine.addImageProvider("media", new AvatarImageProvider(false));
+        engine.addImageProvider("icon", new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath("qrc:/");
+        engine.addImportPath("qrc:/qt/qml");
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1280, 800);
+        QRectF first;
+        for (const QString& tab : {QStringLiteral("general"), QStringLiteral("appearance"), QStringLiteral("navigation"),
+                                   QStringLiteral("conversations"), QStringLiteral("privacy"), QStringLiteral("security"),
+                                   QStringLiteral("cache"), QStringLiteral("about")}) {
+            client.openSettings(tab);
+            TestSupport::waitForUiSettled(window, 600);
+            auto* border = window->findChild<QQuickItem*>(QStringLiteral("settingsDialogBorder"));
+            QVERIFY2(border != nullptr && border->isVisible(), qPrintable(tab));
+            const QRectF frame = border->mapRectToScene(QRectF(0, 0, border->width(), border->height()));
+            if (first.isNull()) first = frame;
+            QCOMPARE(frame, first);
+            window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_settings_frame_%1.png").arg(tab));
+        }
+        client.ui()->closeSettings();
+    }
+
     void testVulkanOptionExplainsWhyItIsDisabled() {
         ZaloClient client;
         ThemeManager themeMgr;
@@ -843,12 +942,16 @@ private slots:
         QTest::qWait(50);
         QTest::mouseMove(window, centre);
         QObject* tip = nullptr;
-        QTRY_VERIFY((tip = vulkan->findChild<QObject*>(QStringLiteral("optionTip"))) != nullptr);
+        QTRY_VERIFY((tip = window->findChild<QObject*>(QStringLiteral("globalTooltip"))) != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(tip->property("opened").toBool(), 3000);
         TestSupport::waitForUiSettled(window, 300);
         window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/ui_vulkan_missing.png"));
         auto* tipContent = tip->property("contentItem").value<QQuickItem*>();
         QVERIFY(tipContent != nullptr);
+        QCOMPARE(tipContent->property("text").toString(), vulkan->property("tip").toString());
+        QVERIFY(tipContent->property("lineCount").toInt() > 1);
+        QVERIFY(tip->property("width").toReal() <= 300.0);
+        QVERIFY(tipContent->property("contentHeight").toReal() <= tipContent->height() + 0.5);
         const QRectF tipRect = tipContent->mapRectToScene(QRectF(0, 0, tipContent->width(), tipContent->height()));
         QVERIFY2(tipRect.left() >= 0 && tipRect.right() <= window->width(), qPrintable(QStringLiteral("%1..%2").arg(tipRect.left()).arg(tipRect.right())));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre);
@@ -1059,7 +1162,8 @@ private slots:
             QQuickItem* view = nullptr;
             QTRY_VERIFY_WITH_TIMEOUT((bar = window->findChild<QQuickItem*>(barName)) != nullptr, 3000);
             QTRY_VERIFY_WITH_TIMEOUT((view = window->findChild<QQuickItem*>(viewName)) != nullptr, 3000);
-            auto* flick = qvariant_cast<QQuickItem*>(view->property("contentItem"));
+            QQuickItem* flick = view->inherits("QQuickFlickable")
+                ? view : qvariant_cast<QQuickItem*>(view->property("contentItem"));
             QVERIFY(flick != nullptr);
             QTRY_VERIFY2(bar->property("size").toDouble() < 0.95, barName);
             const double before = flick->property("contentY").toDouble();
@@ -1096,7 +1200,8 @@ private slots:
         {
             auto* scroll = window->findChild<QQuickItem*>("settingsScroll");
             QVERIFY(scroll != nullptr);
-            QObject* flick = scroll->property("contentItem").value<QObject*>();
+            QQuickItem* flick = scroll->inherits("QQuickFlickable")
+                ? scroll : qvariant_cast<QQuickItem*>(scroll->property("contentItem"));
             QVERIFY(flick != nullptr);
             QTRY_VERIFY(flick->property("contentY").toDouble() > 0);
         }
@@ -1415,13 +1520,14 @@ private slots:
 
         QList<QQuickItem*> icons;
         QList<QQuickItem*> labels;
-        QTRY_COMPARE_WITH_TIMEOUT(([&]() {
+        QTRY_VERIFY_WITH_TIMEOUT(([&]() {
             icons.clear();
             labels.clear();
             findVisual(window->contentItem(), QStringLiteral("settingsNavIcon"), icons);
             findVisual(window->contentItem(), QStringLiteral("settingsNavLabel"), labels);
-            return icons.size();
-        }()), 11, 2000);
+            return icons.size() == 11 && labels.size() == 11;
+        }()), 2000);
+        QCOMPARE(icons.size(), 11);
         QCOMPARE(labels.size(), 11);
 
         for (const int pct : {100, 150, 80, 125, 110, 90, 100}) {

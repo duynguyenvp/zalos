@@ -130,11 +130,14 @@ with gzip.GzipFile(os.path.join(root, ".MTREE"), "wb", mtime=0) as gz:
     gz.write(("\n".join(lines) + "\n").encode("utf-8"))
 PY
 
+zalos_build_jobs
+zalos_pack_threads
+
 echo "==> Packing ${PKG_FILE}..."
 (
     cd "${STAGE_DIR}"
     if command -v zstd >/dev/null 2>&1; then
-        LANG=C tar --numeric-owner --owner=0 --group=0 -cf - .PKGINFO .MTREE usr | zstd -19 -T0 -q -o "${OUTPUT_DIR}/${PKG_FILE}"
+        LANG=C tar --numeric-owner --owner=0 --group=0 -cf - .PKGINFO .MTREE usr | zstd -19 -T"${PACK_THREADS}" -q -o "${OUTPUT_DIR}/${PKG_FILE}"
     else
         LANG=C tar --numeric-owner --owner=0 --group=0 -cf "${STAGE_ROOT}/pkg.tar" .PKGINFO .MTREE usr
         python3 - "${STAGE_ROOT}/pkg.tar" "${OUTPUT_DIR}/${PKG_FILE}" <<'PY'

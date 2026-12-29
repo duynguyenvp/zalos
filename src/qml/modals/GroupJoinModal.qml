@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -40,7 +39,7 @@ Item {
 
         Flickable {
             id: joinFlick
-            T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+            ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: width

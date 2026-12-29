@@ -33,6 +33,7 @@ protected:
     void repaint() override;
     virtual qreal touchMargin() const { return 0.0; }
     virtual void paintBack(QSGNode* parent, qreal dpr) const;
+    virtual void patchBack(QSGNode* back) const;
     virtual void paintFront(QSGNode* parent, qreal dpr) const;
 
     void repaintBack();

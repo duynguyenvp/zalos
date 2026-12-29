@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -21,15 +20,13 @@ Rectangle {
 
     property string filterMode: "type"
     property bool notificationCenterOpen: false
-    property SidebarFilterMenus filterMenuItem: null
-    property ZConfirmDialog markAllReadItem: null
-    readonly property bool filterMenuOpen: root.filterMenuItem !== null && root.filterMenuItem.opened
+    readonly property bool filterMenuOpen: filterMenuLazy.opened
 
     function placeFilterMenu(menu: ZPopupMenu, anchor: Item): void {
         PopupPlacement.placeDropdownMenu(menu, anchor, root, true, Theme.menuGap);
     }
     function refreshFilterMenu(): void {
-        if (root.filterMenuOpen) root.placeFilterMenu(root.filterMenuItem, typeFilterButton);
+        if (root.filterMenuOpen) root.placeFilterMenu(root.filterMenu(), typeFilterButton);
     }
     Timer {
         id: filterMenuRefreshTimer
@@ -51,22 +48,22 @@ Rectangle {
         root.filterMode = mode;
         if (root.filterMenuOpen) return;
         root.placeFilterMenu(root.filterMenu(), typeFilterButton);
-        root.filterMenuItem.open();
+        filterMenuLazy.open();
     }
-    function filterMenu(): SidebarFilterMenus {
-        if (!root.filterMenuItem) root.filterMenuItem = filterMenuComponent.createObject(typeFilterButton, { parent: typeFilterButton }) as SidebarFilterMenus;
-        return root.filterMenuItem;
-    }
+    function filterMenu(): SidebarFilterMenus { return filterMenuLazy.ensure() as SidebarFilterMenus; }
     function closeFilterMenuSoon(): void {
-        if (root.filterMenuItem) root.filterMenuItem.scheduleClose();
+        if (filterMenuLazy.item) root.filterMenu().scheduleClose();
     }
     function openMarkAllRead(): void {
-        if (!root.markAllReadItem) root.markAllReadItem = markAllReadComponent.createObject(root, { parent: root }) as ZConfirmDialog;
-        root.markAllReadItem.open();
+        markAllReadLazy.open();
     }
     function openConvMenuFor(id: string, revealed: bool, source: Item, x: real, y: real): void {
         PopupPlacement.mapItemToOverlay(source, root, x, y);
         convMenus.openConvMenuForId(id, revealed, PopupPlacement.mappedX, PopupPlacement.mappedY);
+    }
+    function openLookupChat(uid: string, name: string, avatar: string): void {
+        ZaloClient.openConversationWithContact(uid, name, avatar);
+        sidebarHeader.clearSearch();
     }
     ConversationSelection {
         id: convSelection
@@ -94,67 +91,64 @@ Rectangle {
         }
     }
 
-    component SearchTab: Rectangle {
-        id: stab
-        property string tabKey: ""
-        property string title: ""
-        readonly property bool selected: root.searchTab === stab.tabKey
-        required property int hits
-        objectName: "searchTab_" + stab.tabKey
-        anchors.verticalCenter: searchTabRow.verticalCenter
-        height: Theme.dp(28)
-        width: stabRow.implicitWidth + Theme.dp(18)
-        radius: Theme.radiusRound
-        color: stab.selected ? Theme.zaloBlueLight : (stabMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.hoverClearColor)
-        border.width: stab.selected ? 1 : 0
-        border.color: stab.selected ? Theme.zaloBlue : ThemeManager.borderColor
-
-        Row {
-            id: stabRow
-            anchors.centerIn: parent
-            spacing: Theme.dp(5)
-
-            ZText {
-                anchors.verticalCenter: stabRow.verticalCenter
-                text: stab.title
-                font.weight: stab.selected ? Font.DemiBold : Font.Normal
-                font.pixelSize: Theme.fontSmall
-                color: stab.selected ? Theme.zaloBlueTonalText : ThemeManager.secondaryTextColor
-            }
-
-            Rectangle {
-                visible: stab.hits > 0
-                anchors.verticalCenter: stabRow.verticalCenter
-                width: Math.max(Theme.dp(18), stabHitText.implicitWidth + Theme.dp(8))
-                height: Theme.dp(16)
-                radius: Theme.radiusRound
-                color: stab.selected ? Theme.zaloBlue : ThemeManager.controlFillColor
-
-                ZText {
-                    id: stabHitText
-                    anchors.centerIn: parent
-                    text: TextUtils.numberText(stab.hits)
-                    font.pixelSize: Theme.fontMicro
-                    font.weight: Font.DemiBold
-                    color: stab.selected ? Theme.textOnColor : ThemeManager.secondaryTextColor
-                }
-            }
-        }
-
-        MouseArea {
-            id: stabMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: sidebarSearch.selectTab(stab.tabKey)
-        }
-    }
     component TabDivider: Rectangle {
         anchors.verticalCenter: tabRow.verticalCenter
         width: 1
         height: 12
         color: ThemeManager.borderColor
         opacity: 0.85
+    }
+
+    component FilterButton: Rectangle {
+        id: filterButton
+        required property string mode
+        required property string iconName
+        required property int iconSize
+        required property color iconColor
+        required property string tip
+        property int hoverOpenDelay: 0
+        property real leading: 0
+        readonly property bool hovered: filterButtonMouse.containsMouse
+        readonly property bool menuShown: root.filterMenuOpen && root.filterMode === filterButton.mode
+        y: Math.round((tabBar.height - height) / 2)
+        width: filterButtonIcon.width + filterButton.leading + Theme.dp(14)
+        height: Theme.dp(26)
+        radius: height / 2
+
+        ZIcon {
+            id: filterButtonIcon
+            anchors.centerIn: filterButton
+            anchors.horizontalCenterOffset: filterButton.leading / 2
+            name: filterButton.iconName
+            size: filterButton.iconSize
+            color: filterButton.iconColor
+        }
+
+        MouseArea {
+            id: filterButtonMouse
+            anchors.fill: filterButton
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.openFilterMenu(filterButton.mode)
+            onContainsMouseChanged: {
+                if (!filterButtonMouse.containsMouse) {
+                    hoverOpenTimer.stop();
+                    root.closeFilterMenuSoon();
+                } else if (filterButton.hoverOpenDelay > 0) hoverOpenTimer.restart();
+                else root.openFilterMenu(filterButton.mode);
+            }
+            Timer {
+                id: hoverOpenTimer
+                interval: filterButton.hoverOpenDelay
+                onTriggered: if (filterButtonMouse.containsMouse) root.openFilterMenu(filterButton.mode)
+            }
+            ZLazyTip {
+                host: filterButtonMouse
+                shown: filterButtonMouse.containsMouse
+                openDelay: 350
+                text: filterButton.tip
+            }
+        }
     }
 
     component ViewTab: LayerTab {
@@ -190,223 +184,54 @@ Rectangle {
             onNotificationsRequested: root.notificationCenterOpen = true
         }
 
-        Flickable {
-            id: searchTabFlick
-            objectName: "searchTabBar"
-            visible: root.searching
+        Loader {
+            active: root.searching
+            visible: active
             Layout.fillWidth: true
             Layout.preferredHeight: 36
             Layout.leftMargin: 14
             Layout.rightMargin: 14
-            clip: true
-            contentWidth: searchTabRow.implicitWidth
-            contentHeight: height
-            flickableDirection: Flickable.HorizontalFlick
-            boundsBehavior: Flickable.StopAtBounds
-            interactive: contentWidth > width
-
-            Row {
-                id: searchTabRow
-                height: searchTabFlick.contentItem.height
-                spacing: Theme.dp(6)
-
-                SearchTab {
-                    tabKey: "chats"
-                    title: I18n.t("Trò chuyện", "Chats")
-                    hits: sidebarSearch.chatCount
-                }
-
-                SearchTab {
-                    tabKey: "people"
-                    title: I18n.t("Liên hệ & nhóm", "Contacts & groups")
-                    hits: sidebarSearch.peopleCount
-                }
-
-                SearchTab {
-                    tabKey: "messages"
-                    title: I18n.t("Tin nhắn", "Messages")
-                    hits: sidebarSearch.messageCount
-                }
+            sourceComponent: SidebarSearchTabs {
+                objectName: "searchTabBar"
+                currentTab: root.searchTab
+                chatCount: sidebarSearch.chatCount
+                peopleCount: sidebarSearch.peopleCount
+                messageCount: sidebarSearch.messageCount
+                onTabSelected: function(tab: string): void { sidebarSearch.selectTab(tab); }
             }
         }
 
-        Rectangle {
-            id: sidebarQuickLookupCard
-            objectName: "sidebarQuickLookupCard"
-            visible: root.lookupEligible
+        Loader {
+            active: root.lookupEligible
+            visible: active
             Layout.fillWidth: true
             Layout.leftMargin: Theme.dp(12)
             Layout.rightMargin: Theme.dp(12)
             Layout.topMargin: Theme.dp(6)
             Layout.bottomMargin: Theme.dp(4)
-            implicitHeight: lookupCardCol.implicitHeight + Theme.dp(20)
-            radius: Theme.radiusMedium
-            color: ThemeManager.cardBackgroundColor
-            border.color: sidebarQuickLookupCard.lookup.hasResult ? Theme.zaloBlue : "transparent"
-            border.width: 1
-
-            readonly property UserLookup lookup: ZaloClient.people.sidebar
-            readonly property bool phoneQuery: ZaloClient.social.looksLikePhone(root.trimmedSearchQuery)
-
-            ColumnLayout {
-                id: lookupCardCol
-                anchors.left: sidebarQuickLookupCard.left
-                anchors.right: sidebarQuickLookupCard.right
-                anchors.verticalCenter: sidebarQuickLookupCard.verticalCenter
-                anchors.margins: Theme.dp(10)
-                spacing: Theme.dp(8)
-
-                RowLayout {
-                    visible: !sidebarQuickLookupCard.lookup.hasResult && !sidebarQuickLookupCard.lookup.busy
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(8)
-
-                    Rectangle {
-                        Layout.preferredWidth: Theme.dp(32)
-                        Layout.preferredHeight: Theme.dp(32)
-                        radius: width / 2
-                        color: Theme.zaloBlueLight
-
-                        ZIcon {
-                            anchors.centerIn: parent
-                            name: sidebarQuickLookupCard.phoneQuery ? "phone" : "user"
-                            size: 17
-                            color: Theme.zaloBlueTonalText
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.dp(1)
-
-                        ZText {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: sidebarQuickLookupCard.phoneQuery
-                                  ? I18n.t("Tìm số điện thoại trên Zalo", "Find phone on Zalo")
-                                  : I18n.t("Tìm tên người dùng trên Zalo", "Find username on Zalo")
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Font.DemiBold
-                        }
-
-                        ZText {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: root.trimmedSearchQuery
-                            font.pixelSize: Theme.fontCaption
-                            color: ThemeManager.secondaryTextColor
-                        }
-                    }
-
-                    ZButton {
-                        objectName: "sidebarLookupTriggerButton"
-                        variant: "tonal"
-                        implicitHeight: Theme.dp(28)
-                        text: I18n.t("Tìm", "Find")
-                        onClicked: sidebarQuickLookupCard.lookup.find(root.trimmedSearchQuery)
-                    }
-                }
-
-                RowLayout {
-                    visible: sidebarQuickLookupCard.lookup.busy
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(8)
-
-                    ZBusyIndicator {
-                        Layout.preferredWidth: Theme.dp(20)
-                        Layout.preferredHeight: Theme.dp(20)
-                        running: sidebarQuickLookupCard.lookup.busy && UiWindow.showing
-                    }
-
-                    ZText {
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        text: I18n.t("Đang tìm trên Zalo…", "Searching on Zalo…")
-                        font.pixelSize: Theme.fontSmall
-                        color: ThemeManager.secondaryTextColor
-                    }
-                }
-
-                ZText {
-                    visible: sidebarQuickLookupCard.lookup.error !== "" && !sidebarQuickLookupCard.lookup.busy
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: sidebarQuickLookupCard.lookup.error
-                    font.pixelSize: Theme.fontCaption
-                    color: Theme.badgeRed
-                }
-
-                RowLayout {
-                    visible: sidebarQuickLookupCard.lookup.hasResult
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(10)
-
-                    ZAvatar {
-                        size: 38
-                        avatarUrl: sidebarQuickLookupCard.lookup.user.avatar
-                        name: sidebarQuickLookupCard.lookup.user.name
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.dp(2)
-
-                        ZText {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: sidebarQuickLookupCard.lookup.user.name
-                            font.weight: Font.DemiBold
-                        }
-
-                        ZText {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: sidebarQuickLookupCard.lookup.user.isFriend
-                                  ? I18n.t("Bạn bè", "Friend")
-                                  : (sidebarQuickLookupCard.lookup.user.subtitle !== ""
-                                     ? sidebarQuickLookupCard.lookup.user.subtitle
-                                     : I18n.t("Người dùng Zalo", "Zalo user"))
-                            font.pixelSize: Theme.fontCaption
-                            color: ThemeManager.secondaryTextColor
-                        }
-                    }
-
-                    ZButton {
-                        variant: "primary"
-                        implicitHeight: Theme.dp(28)
-                        text: I18n.t("Nhắn tin", "Chat")
-                        onClicked: {
-                            ZaloClient.openConversationWithContact(
-                                sidebarQuickLookupCard.lookup.user.uid,
-                                sidebarQuickLookupCard.lookup.user.name,
-                                sidebarQuickLookupCard.lookup.user.avatar
-                            );
-                            sidebarHeader.clearSearch();
-                        }
-                    }
-
-                    ZIconButton {
-                        iconName: "user"
-                        iconSize: 16
-                        tooltip: I18n.t("Xem hồ sơ", "View profile")
-                        onClicked: ZaloClient.viewProfile(sidebarQuickLookupCard.lookup.user.uid)
-                    }
-                }
+            sourceComponent: SidebarLookupCard {
+                objectName: "sidebarQuickLookupCard"
+                query: root.trimmedSearchQuery
+                onChatRequested: function(uid: string, name: string, avatar: string): void { root.openLookupChat(uid, name, avatar); }
             }
         }
 
-        SidebarSelectionBar {
-            id: selectionBar
+        Loader {
+            id: selectionBarLoader
+            active: convSelection.selectionMode
+            visible: active
             Layout.fillWidth: true
             Layout.preferredHeight: Theme.dp(44)
             Layout.leftMargin: Theme.dp(10)
             Layout.rightMargin: Theme.dp(10)
             Layout.bottomMargin: Theme.dp(4)
-            selectionMode: convSelection.selectionMode
-            count: convSelection.count
-            limit: convSelection.limit
-            onActionsRequested: function(anchor: Item): void { convMenus.openBulkMenuAt(convSelection.selectedIds, anchor); }
-            onCancelRequested: convSelection.exit()
+            sourceComponent: SidebarSelectionBar {
+                selectionMode: convSelection.selectionMode
+                count: convSelection.count
+                limit: convSelection.limit
+                onActionsRequested: function(anchor: Item): void { convMenus.openBulkMenuAt(convSelection.selectedIds, anchor); }
+                onCancelRequested: convSelection.exit()
+            }
         }
 
         Item {
@@ -414,7 +239,7 @@ Rectangle {
             visible: !root.searching
             Layout.fillWidth: true
             readonly property list<string> tabTitles: [
-                ZaloClient.splitPriorityInbox ? I18n.t("Ưu tiên", "Priority") : I18n.t("Tất cả", "All"),
+                ZaloClient.serverSettings.splitPriorityInbox ? I18n.t("Ưu tiên", "Priority") : I18n.t("Tất cả", "All"),
                 I18n.t("Chưa đọc", "Unread"),
                 I18n.t("Khác", "Other"),
                 I18n.t("Nhắn tôi", "Direct")
@@ -449,14 +274,14 @@ Rectangle {
                     TabDivider {}
 
                     ViewTab {
-                        visible: ZaloClient.splitPriorityInbox
+                        visible: ZaloClient.serverSettings.splitPriorityInbox
                         viewKey: "archived"
                         title: tabBar.tabTitles[2]
                         badgeCount: ZaloClient.conversationModel.archivedUnreadCount
                         onClicked: ZaloClient.conversationModel.setViewMode("archived")
                     }
 
-                    TabDivider { visible: ZaloClient.splitPriorityInbox }
+                    TabDivider { visible: ZaloClient.serverSettings.splitPriorityInbox }
 
                     ViewCategoryTab {
                         categoryKey: "unread"
@@ -473,12 +298,16 @@ Rectangle {
                 }
             }
 
-            Rectangle {
+            FilterButton {
                 id: labelFilterButton
                 objectName: "labelFilterButton"
+                mode: "label"
+                hoverOpenDelay: 180
+                iconName: "tag"
+                iconSize: 15
+                leading: labelFilterButton.hasCurrent ? labelFilterDot.width + 4 : 0
                 anchors.right: typeFilterButton.left
                 anchors.rightMargin: Theme.dp(4)
-                y: Math.round((tabBar.height - height) / 2)
                 readonly property LabelView currentLabel: {
                     ZaloClient.labelRows.revision;
                     return ZaloClient.labelRows.labelById(ZaloClient.conversationModel.labelFilter);
@@ -487,119 +316,49 @@ Rectangle {
                 readonly property string currentText: labelFilterButton.currentLabel ? labelFilterButton.currentLabel.text : ""
                 readonly property color currentColor: labelFilterButton.currentLabel ? labelFilterButton.currentLabel.dotColor : "transparent"
                 readonly property bool currentHasColor: labelFilterButton.currentLabel ? labelFilterButton.currentLabel.hasColor : false
-                height: Theme.dp(26)
-                width: labelFilterRow.implicitWidth + Theme.dp(14)
-                radius: height / 2
-                color: labelFilterMouse.containsMouse || (root.filterMenuOpen && root.filterMode === "label") ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
+                color: labelFilterButton.hovered || labelFilterButton.menuShown ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
+                iconColor: labelFilterButton.hasCurrent
+                           ? (labelFilterButton.currentHasColor ? labelFilterButton.currentColor : Theme.zaloBlue)
+                           : (labelFilterButton.hovered ? Theme.zaloBlue : ThemeManager.secondaryTextColor)
+                tip: labelFilterButton.hasCurrent
+                     ? (I18n.t("Thẻ: ", "Label: ") + labelFilterButton.currentText)
+                     : I18n.t("Phân loại thẻ", "Filter by label")
 
-                Row {
-                    id: labelFilterRow
-                    anchors.centerIn: parent
-                    spacing: 4
-
-                    ZIcon {
-                        visible: labelFilterButton.hasCurrent
-                        anchors.verticalCenter: labelFilterRow.verticalCenter
-                        name: "dot"
-                        size: 7
-                        color: labelFilterButton.hasCurrent ? labelFilterButton.currentColor : "transparent"
-                    }
-
-                    ZIcon {
-                        anchors.verticalCenter: labelFilterRow.verticalCenter
-                        name: "tag"
-                        size: 15
-                        color: labelFilterButton.hasCurrent
-                               ? (labelFilterButton.currentHasColor ? labelFilterButton.currentColor : Theme.zaloBlue)
-                               : (labelFilterMouse.containsMouse ? Theme.zaloBlue : ThemeManager.secondaryTextColor)
-                    }
-
-                }
-
-                MouseArea {
-                    id: labelFilterMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openFilterMenu("label")
-                    Timer {
-                        id: labelOpenTimer
-                        interval: 180
-                        onTriggered: if (labelFilterMouse.containsMouse) root.openFilterMenu("label")
-                    }
-                    onContainsMouseChanged: {
-                        if (containsMouse) labelOpenTimer.restart();
-                        else {
-                            labelOpenTimer.stop();
-                            root.closeFilterMenuSoon();
-                        }
-                    }
-                    ZLazyTip {
-                        host: labelFilterMouse
-                        shown: labelFilterMouse.containsMouse
-                        openDelay: 350
-                        text: labelFilterButton.hasCurrent
-                                  ? (I18n.t("Thẻ: ", "Label: ") + labelFilterButton.currentText)
-                                  : I18n.t("Phân loại thẻ", "Filter by label")
-                    }
+                ZIcon {
+                    id: labelFilterDot
+                    visible: labelFilterButton.hasCurrent
+                    anchors.left: labelFilterButton.left
+                    anchors.leftMargin: Theme.dp(14) / 2
+                    anchors.verticalCenter: labelFilterButton.verticalCenter
+                    name: "dot"
+                    size: 7
+                    color: labelFilterButton.hasCurrent ? labelFilterButton.currentColor : "transparent"
                 }
             }
 
-            Rectangle {
+            FilterButton {
                 id: typeFilterButton
                 objectName: "typeFilterButton"
+                mode: "type"
+                iconName: "filter"
+                iconSize: 17
                 anchors.right: tabBar.right
                 anchors.rightMargin: Theme.dp(10)
-                y: Math.round((tabBar.height - height) / 2)
-                width: typeFilterRow.implicitWidth + Theme.dp(14)
-                height: Theme.dp(26)
-                radius: height / 2
                 readonly property string currentType: ZaloClient.conversationModel.typeFilter
                 readonly property bool hasCurrent: currentType !== "all"
-                color: (root.filterMenuOpen && root.filterMode === "type") ? ThemeManager.selectedColor
+                color: typeFilterButton.menuShown ? ThemeManager.selectedColor
                      : (hasCurrent ? Theme.zaloBlueLight
-                     : (typeFilterMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.hoverClearColor))
-
-                Row {
-                    id: typeFilterRow
-                    anchors.centerIn: parent
-                    spacing: 4
-
-                    ZIcon {
-                        anchors.verticalCenter: typeFilterRow.verticalCenter
-                        name: "filter"
-                        size: 17
-                        color: typeFilterButton.hasCurrent || typeFilterMouse.containsMouse
-                               ? Theme.zaloBlue : ThemeManager.secondaryTextColor
-                    }
-
-                }
-
-                MouseArea {
-                    id: typeFilterMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openFilterMenu("type")
-                    onContainsMouseChanged: {
-                        if (containsMouse) root.openFilterMenu("type");
-                        else root.closeFilterMenuSoon();
-                    }
-                    ZLazyTip {
-                        host: typeFilterMouse
-                        shown: typeFilterMouse.containsMouse
-                        openDelay: 350
-                        text: typeFilterButton.currentType === "group"
-                                  ? I18n.t("Phân loại hội thoại: Chỉ hội thoại nhóm", "Conversation filter: Groups only")
-                                  : (typeFilterButton.currentType === "direct"
-                                     ? I18n.t("Phân loại hội thoại: Chỉ hội thoại cá nhân", "Conversation filter: Direct chats only")
-                                     : (typeFilterButton.currentType === "friend"
-                                        ? I18n.t("Phân loại hội thoại: Chỉ hội thoại bạn bè", "Conversation filter: Friends only")
-                                        : (typeFilterButton.currentType === "stranger"
-                                           ? I18n.t("Phân loại hội thoại: Chỉ hội thoại người lạ", "Conversation filter: Strangers only")
-                                           : I18n.t("Phân loại hội thoại", "Filter conversations"))))
-                    }
-                }
+                     : (typeFilterButton.hovered ? ThemeManager.hoverColor : ThemeManager.hoverClearColor))
+                iconColor: typeFilterButton.hasCurrent || typeFilterButton.hovered ? Theme.zaloBlue : ThemeManager.secondaryTextColor
+                tip: typeFilterButton.currentType === "group"
+                     ? I18n.t("Phân loại hội thoại: Chỉ hội thoại nhóm", "Conversation filter: Groups only")
+                     : (typeFilterButton.currentType === "direct"
+                        ? I18n.t("Phân loại hội thoại: Chỉ hội thoại cá nhân", "Conversation filter: Direct chats only")
+                        : (typeFilterButton.currentType === "friend"
+                           ? I18n.t("Phân loại hội thoại: Chỉ hội thoại bạn bè", "Conversation filter: Friends only")
+                           : (typeFilterButton.currentType === "stranger"
+                              ? I18n.t("Phân loại hội thoại: Chỉ hội thoại người lạ", "Conversation filter: Strangers only")
+                              : I18n.t("Phân loại hội thoại", "Filter conversations"))))
             }
         }
 
@@ -629,13 +388,19 @@ Rectangle {
             }
         }
 
-        BackgroundTaskBanner {
+        Loader {
+            id: backgroundTaskLoader
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? implicitHeight : 0
+            Layout.preferredHeight: backgroundTaskLoader.item ? (backgroundTaskLoader.item as Item).implicitHeight : 0
             Layout.leftMargin: Theme.dp(10)
             Layout.rightMargin: Theme.dp(10)
-            Layout.topMargin: visible ? Theme.dp(4) : 0
-            Layout.bottomMargin: visible ? Theme.dp(4) : 0
+            Layout.topMargin: active ? Theme.dp(4) : 0
+            Layout.bottomMargin: active ? Theme.dp(4) : 0
+            active: (ZaloClient.mobileSyncState >= 1 && ZaloClient.mobileSyncState <= 3) || ZaloClient.dataTransfer.busy
+            visible: active
+            sourceComponent: Component {
+                BackgroundTaskBanner {}
+            }
         }
 
         Loader {
@@ -661,35 +426,43 @@ Rectangle {
             text: I18n.t("Trò chuyện ẩn", "Hidden conversations")
             font.weight: Font.DemiBold
         }
-        ListView {
-            id: hiddenHitList
-            objectName: "hiddenHitList"
-            T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
-            visible: root.searching && root.searchTab === "chats" && ZaloClient.hiddenSearch.count > 0
+        Loader {
+            id: hiddenHitListLoader
+            active: root.searching && root.searchTab === "chats" && ZaloClient.hiddenSearch.count > 0
+            visible: active
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.maximumHeight: convList.count > 0 ? Math.min(hiddenHitList.contentHeight, Theme.dp(64) * 4) : root.unboundedHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            model: ZaloClient.hiddenSearch
-            reuseItems: true
-            delegate: SidebarSearchHitDelegate {
-                id: hiddenRow
-                required property string convId
-                required property string convName
-                required property string avatar
-                required property bool isGroup
-                required property string text
-                width: hiddenHitList.width
-                height: Theme.dp(64)
-                hitAvatarSize: 40
-                hitAvatar: hiddenRow.avatar
-                hitTitle: hiddenRow.convName
-                hitSubtitle: hiddenRow.text
-                hitIsGroup: hiddenRow.isGroup
-                onActivated: ZaloClient.openHiddenConversation(hiddenRow.convId, "")
-                onContextRequested: function(x: real, y: real): void {
-                    root.openConvMenuFor(hiddenRow.convId, true, hiddenRow, x, y);
+            Layout.maximumHeight: convList.count > 0 ? Math.min(hiddenHitListLoader.item ? (hiddenHitListLoader.item as ListView).contentHeight : 0, Theme.dp(64) * 4) : root.unboundedHeight
+            sourceComponent: ListView {
+                id: hiddenHitList
+                objectName: "hiddenHitList"
+                ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: ZaloClient.hiddenSearch
+                reuseItems: true
+                delegate: SidebarSearchHitDelegate {
+                    id: hiddenRow
+                    required property string convId
+                    required property string convName
+                    required property string avatar
+                    required property bool isGroup
+                    required property list<var> memberAvatars
+                    required property int memberCount
+                    required property string text
+                    width: hiddenHitList.width
+                    height: Theme.dp(64)
+                    hitAvatarSize: 40
+                    hitAvatar: hiddenRow.avatar
+                    hitTitle: hiddenRow.convName
+                    hitSubtitle: hiddenRow.text
+                    hitIsGroup: hiddenRow.isGroup
+                    hitMemberAvatars: hiddenRow.memberAvatars
+                    hitMemberCount: hiddenRow.memberCount
+                    onActivated: ZaloClient.openHiddenConversation(hiddenRow.convId, "")
+                    onContextRequested: function(x: real, y: real): void {
+                        root.openConvMenuFor(hiddenRow.convId, true, hiddenRow, x, y);
+                    }
                 }
             }
         }
@@ -717,7 +490,7 @@ Rectangle {
                 event.accepted = convSelection.selectionMode;
                 if (convSelection.selectionMode) convSelection.exit();
             }
-            T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+            ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
             visible: convList.count > 0 && (!root.searching || root.searchTab === "chats")
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -829,65 +602,74 @@ Rectangle {
             }
         }
 
-        SidebarSearchResults {
+        Loader {
+            id: searchResultsLoader
+            active: root.searching
+            visible: root.searching && root.searchTab !== "chats"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            searching: root.searching
-            searchTab: root.searchTab
-            onSearchClearRequested: sidebarHeader.clearSearch()
-            onConversationMenuRequested: function(convId: string, source: Item, x: real, y: real): void {
-                root.openConvMenuFor(convId, false, source, x, y);
-            }
-            onMessageMenuRequested: function(msgId: string, convId: string, text: string, source: Item, x: real, y: real): void {
-                root.openHitMenu(msgId, convId, text, source, x, y);
+            sourceComponent: SidebarSearchResults {
+                searching: root.searching
+                searchTab: root.searchTab
+                onSearchClearRequested: sidebarHeader.clearSearch()
+                onConversationMenuRequested: function(convId: string, source: Item, x: real, y: real): void {
+                    root.openConvMenuFor(convId, false, source, x, y);
+                }
+                onMessageMenuRequested: function(msgId: string, convId: string, text: string, source: Item, x: real, y: real): void {
+                    root.openHitMenu(msgId, convId, text, source, x, y);
+                }
             }
         }
 
-        Item {
-            id: conversationEmptyArea
-            visible: root.searching ? sidebarSearch.tabHits === 0 : convList.count === 0
+        Loader {
+            id: conversationEmptyLoader
+            active: root.searching ? sidebarSearch.tabHits === 0 : convList.count === 0
+            visible: active
             Layout.fillWidth: true
             Layout.fillHeight: true
+            sourceComponent: Item {
+                id: conversationEmptyArea
 
-            Loader {
-                anchors.fill: parent
-                active: ZaloClient.isSyncing
-                sourceComponent: ZSkeletonRows { objectName: "conversationsSkeleton" }
-            }
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(conversationEmptyArea.width - Theme.dp(32), Theme.dp(270))
-                spacing: Theme.dp(10)
-                visible: !ZaloClient.isSyncing
-
-                ZEmptyState {
-                    objectName: "conversationsEmptyState"
-                    Layout.fillWidth: true
-                    busy: ZaloClient.isSyncing
-                    iconName: ZaloClient.conversationModel.searchQuery !== "" ? "search" : "chat"
-                    title: ZaloClient.isSyncing ? I18n.t("Đang tải danh sách trò chuyện…", "Loading conversations…")
-                           : ZaloClient.conversationModel.searchQuery !== "" ? I18n.t("Không tìm thấy kết quả phù hợp", "No matching results")
-                           : ZaloClient.conversationModel.viewMode === "archived" ? I18n.t("Không có hội thoại trong mục khác", "No conversations in other")
-                           : ZaloClient.conversationModel.viewMode === "direct" ? I18n.t("Không có tin nhắn trực tiếp", "No direct messages")
-                           : ZaloClient.conversationModel.activeCategory === "unread" ? I18n.t("Không có tin nhắn chưa đọc", "No unread messages")
-                           : I18n.t("Chưa có cuộc trò chuyện nào", "No conversations yet")
-                    subtitle: ZaloClient.isSyncing ? ""
-                              : (ZaloClient.conversationModel.searchQuery !== ""
-                                 ? (root.lookupEligible
-                                    ? ""
-                                    : I18n.t("Nhập số điện thoại hoặc @username để tìm người mới trên Zalo.",
-                                             "Enter a phone number or @username to find new people on Zalo."))
-                                 : I18n.t("Bấm biểu tượng thêm bạn ở trên để bắt đầu trò chuyện", "Use the add-friend button above to start chatting"))
+                Loader {
+                    anchors.fill: parent
+                    active: ZaloClient.isSyncing
+                    sourceComponent: ZSkeletonRows { objectName: "conversationsSkeleton" }
                 }
 
-                ZButton {
-                    visible: root.searching && !root.lookupEligible && ZaloClient.isLoggedIn
-                    Layout.alignment: Qt.AlignHCenter
-                    variant: "tonal"
-                    iconName: "user_add"
-                    text: I18n.t("Tìm & thêm bạn", "Find & add people")
-                    onClicked: ZaloClient.ui.openAddFriend()
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    width: Math.min(conversationEmptyArea.width - Theme.dp(32), Theme.dp(270))
+                    spacing: Theme.dp(10)
+                    visible: !ZaloClient.isSyncing
+
+                    ZEmptyState {
+                        objectName: "conversationsEmptyState"
+                        Layout.fillWidth: true
+                        busy: ZaloClient.isSyncing
+                        iconName: ZaloClient.conversationModel.searchQuery !== "" ? "search" : "chat"
+                        title: ZaloClient.isSyncing ? I18n.t("Đang tải danh sách trò chuyện…", "Loading conversations…")
+                               : ZaloClient.conversationModel.searchQuery !== "" ? I18n.t("Không tìm thấy kết quả phù hợp", "No matching results")
+                               : ZaloClient.conversationModel.viewMode === "archived" ? I18n.t("Không có hội thoại trong mục khác", "No conversations in other")
+                               : ZaloClient.conversationModel.viewMode === "direct" ? I18n.t("Không có tin nhắn trực tiếp", "No direct messages")
+                               : ZaloClient.conversationModel.activeCategory === "unread" ? I18n.t("Không có tin nhắn chưa đọc", "No unread messages")
+                               : I18n.t("Chưa có cuộc trò chuyện nào", "No conversations yet")
+                        subtitle: ZaloClient.isSyncing ? ""
+                                  : (ZaloClient.conversationModel.searchQuery !== ""
+                                     ? (root.lookupEligible
+                                        ? ""
+                                        : I18n.t("Nhập số điện thoại hoặc @username để tìm người mới trên Zalo.",
+                                                 "Enter a phone number or @username to find new people on Zalo."))
+                                     : I18n.t("Bấm biểu tượng thêm bạn ở trên để bắt đầu trò chuyện", "Use the add-friend button above to start chatting"))
+                    }
+
+                    ZButton {
+                        visible: root.searching && !root.lookupEligible && ZaloClient.isLoggedIn
+                        Layout.alignment: Qt.AlignHCenter
+                        variant: "tonal"
+                        iconName: "user_add"
+                        text: I18n.t("Tìm & thêm bạn", "Find & add people")
+                        onClicked: ZaloClient.ui.openAddFriend()
+                    }
                 }
             }
         }
@@ -907,13 +689,14 @@ Rectangle {
         onBulkExitRequested: convSelection.exit()
     }
 
-    Component {
-        id: filterMenuComponent
+    LazyPopup {
+        id: filterMenuLazy
         SidebarFilterMenus {
             id: typeFilterMenu
+            parent: typeFilterButton
             filterMode: root.filterMode
             currentType: typeFilterButton.currentType
-            triggerHovered: typeFilterMouse.containsMouse || labelFilterMouse.containsMouse
+            triggerHovered: typeFilterButton.hovered || labelFilterButton.hovered
             maxWidth: root.menuMaxWidth
             maxHeight: Math.max(Theme.dp(120), root.height - Theme.dp(32))
             onMarkAllReadRequested: root.openMarkAllRead()
@@ -928,8 +711,9 @@ Rectangle {
         }
     }
 
-    Component {
-        id: markAllReadComponent
+    LazyPopup {
+        id: markAllReadLazy
+        destroyOnClose: true
         ZConfirmDialog {
             id: markAllReadDialog
             objectName: "markAllReadDialog"
@@ -937,12 +721,7 @@ Rectangle {
             message: I18n.t("Mọi tin nhắn trong danh sách đang hiển thị sẽ được đánh dấu là đã đọc.",
                             "All messages in the conversations shown will be marked as read.")
             okText: I18n.t("Đánh dấu", "Mark")
-            onAccepted: ZaloClient.markAllConversationsRead()
-            onClosed: {
-                const dlg = markAllReadDialog;
-                if (root.markAllReadItem === dlg) root.markAllReadItem = null;
-                dlg.destroy();
-            }
+            onAccepted: ZaloClient.conversationActions.markAllConversationsRead()
         }
     }
 

@@ -5,27 +5,14 @@ import Zalos
 
 ColumnLayout {
     id: aboutTab
-    spacing: 16
+    spacing: Theme.dp(12)
 
-    SettingsSectionTitle {
-        objectName: "settingsPageTitle"
-        text: I18n.t("Về ứng dụng", "About")
-    }
-
-    Rectangle {
-        id: aboutHeaderCard
-        Layout.fillWidth: true
-        Layout.preferredHeight: aboutHeaderRow.implicitHeight + 28
-        radius: Theme.radiusMedium
-        color: ThemeManager.cardBackgroundColor
+    SettingsGroupCard {
+        padding: Theme.dp(16)
 
         RowLayout {
-            id: aboutHeaderRow
-            anchors.left: aboutHeaderCard.left
-            anchors.right: aboutHeaderCard.right
-            anchors.verticalCenter: aboutHeaderCard.verticalCenter
-            anchors.margins: 14
-            spacing: 14
+            Layout.fillWidth: true
+            spacing: Theme.dp(14)
 
             Image {
                 Layout.preferredWidth: 48
@@ -37,7 +24,7 @@ ColumnLayout {
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 3
+                spacing: Theme.dp(3)
 
                 ZText {
                     text: "Zalos v" + ZaloClient.appVersion
@@ -60,7 +47,7 @@ ColumnLayout {
     Rectangle {
         id: aboutMetaCard
         Layout.fillWidth: true
-        Layout.preferredHeight: aboutMetaCol.implicitHeight + 24
+        Layout.preferredHeight: aboutMetaCol.implicitHeight + Theme.dp(28)
         radius: Theme.radiusMedium
         color: ThemeManager.cardBackgroundColor
 
@@ -69,8 +56,8 @@ ColumnLayout {
             anchors.left: aboutMetaCard.left
             anchors.right: aboutMetaCard.right
             anchors.verticalCenter: aboutMetaCard.verticalCenter
-            anchors.margins: 14
-            spacing: 10
+            anchors.margins: Theme.dp(16)
+            spacing: Theme.dp(10)
 
             RowLayout {
                 Layout.fillWidth: true
@@ -136,38 +123,50 @@ ColumnLayout {
         }
     }
 
-    SettingsRow {
-        objectName: "updateCheckRow"
-        title: I18n.t("Tự động kiểm tra cập nhật", "Check for updates automatically")
-        subtitle: ZaloClient.updates.lastUpdateCheckText
-        ZComboBox {
-            id: updateFreqBox
-            readonly property list<int> hours: [0, 1, 24, 168]
-            readonly property list<var> labels: [I18n.t("Tắt", "Off"), I18n.t("Mỗi lần mở Zalos", "Every launch"),
-                    I18n.t("Hằng ngày", "Daily"), I18n.t("Hằng tuần", "Weekly")]
-            model: labels
-            currentIndex: Math.max(0, hours.indexOf(ZaloClient.updates.updateCheckHours))
-            onActivated: function(index: int): void { ZaloClient.updates.setUpdateCheckHours(updateFreqBox.hours[index]); }
+    SettingsGroupCard {
+        objectName: "updatesGroup"
+
+        SettingsRow {
+            objectName: "updateCheckRow"
+            grouped: true
+            title: I18n.t("Tự động kiểm tra cập nhật", "Check for updates automatically")
+            subtitle: ZaloClient.updates.lastUpdateCheckText
+            ZComboBox {
+                id: updateFreqBox
+                readonly property list<int> hours: [0, 1, 24, 168]
+                readonly property list<var> labels: [I18n.t("Tắt", "Off"), I18n.t("Mỗi lần mở Zalos", "Every launch"),
+                        I18n.t("Hằng ngày", "Daily"), I18n.t("Hằng tuần", "Weekly")]
+                model: labels
+                currentIndex: Math.max(0, hours.indexOf(ZaloClient.updates.updateCheckHours))
+                onActivated: function(index: int): void { ZaloClient.updates.setUpdateCheckHours(updateFreqBox.hours[index]); }
+            }
+        }
+
+        SettingsToggleRow {
+            objectName: "autoInstallRow"
+            grouped: true
+            visible: ZaloClient.updates.inAppUpdateSupported
+            title: I18n.t("Tự động tải và cài bản mới", "Download and install updates automatically")
+            subtitle: I18n.t("Tự tải, kiểm tra và cài đặt khi có bản mới",
+                             "Automatically download, verify, and install new releases")
+            checked: ZaloClient.updates.autoInstallUpdates
+            onToggled: function(value: bool): void { ZaloClient.updates.setAutoInstallUpdates(value); }
         }
     }
 
-    SettingsToggleRow {
-        objectName: "autoInstallRow"
-        visible: ZaloClient.updates.inAppUpdateSupported
-        title: I18n.t("Tự động tải và cài bản mới", "Download and install updates automatically")
-        subtitle: I18n.t("Tự tải, kiểm tra và cài đặt khi có bản mới",
-                         "Automatically download, verify, and install new releases")
-        checked: ZaloClient.updates.autoInstallUpdates
-        onToggled: function(value: bool): void { ZaloClient.updates.setAutoInstallUpdates(value); }
-    }
-
     ColumnLayout {
+        visible: ZaloClient.updates.canInAppUpdate
+                 || ZaloClient.updates.updateInstalledRestartRequired
+                 || ZaloClient.updates.updatingApp
+                 || ZaloClient.updates.updateStatus !== ""
+                 || ZaloClient.updates.updateManagedByStore
+                 || (ZaloClient.updates.updateAvailable && (ZaloClient.updates.updateUrl !== "" || ZaloClient.updates.packageKind === "nix"))
         Layout.fillWidth: true
-        spacing: 10
+        spacing: Theme.dp(10)
 
         Flow {
             Layout.fillWidth: true
-            spacing: 10
+            spacing: Theme.dp(10)
 
             ZButton {
                 visible: ZaloClient.updates.canInAppUpdate && !ZaloClient.updates.updateInstalledRestartRequired
@@ -197,7 +196,7 @@ ColumnLayout {
                 text: ZaloClient.updates.canInAppUpdate
                       ? I18n.t("Trang phát hành", "Release page")
                       : I18n.t("Tải bản mới", "Download update")
-                onClicked: ZaloClient.openExternalUrl(ZaloClient.updates.updateUrl)
+                onClicked: ZaloClient.links.openExternalUrl(ZaloClient.updates.updateUrl)
             }
         }
 
@@ -251,31 +250,29 @@ ColumnLayout {
         }
     }
 
-    ZDivider {}
-
     Flow {
         Layout.fillWidth: true
-        spacing: 10
+        spacing: Theme.dp(10)
 
         ZButton {
             variant: "secondary"
             iconName: "open_external"
             text: I18n.t("Nhật ký thay đổi", "Changelog")
-            onClicked: ZaloClient.openExternalUrl("https://github.com/duynguyenvp/zalos/releases")
+            onClicked: ZaloClient.links.openExternalUrl("https://github.com/duynguyenvp/zalos/releases")
         }
 
         ZButton {
             variant: "secondary"
             iconName: "globe"
             text: "GitHub"
-            onClicked: ZaloClient.openExternalUrl("https://github.com/duynguyenvp/zalos")
+            onClicked: ZaloClient.links.openExternalUrl("https://github.com/duynguyenvp/zalos")
         }
 
         ZButton {
             variant: "secondary"
             iconName: "help"
             text: I18n.t("Báo lỗi", "Report issue")
-            onClicked: ZaloClient.openExternalUrl("https://github.com/duynguyenvp/zalos/issues")
+            onClicked: ZaloClient.links.openExternalUrl("https://github.com/duynguyenvp/zalos/issues")
         }
     }
 }

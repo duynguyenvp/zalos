@@ -366,6 +366,7 @@ BackfillOutcome runOfflineBackfill(const QString& dbPath, const BackfillOptions&
     {
         Db::Database db = Db::Database::open(dbPath, Db::OpenMode::ReadWriteCreate);
         if (db.isOpen()) {
+            db.applyOptions({});
             db.giveUpWhen(options.stop);
             outcome = runSteps(db, options);
             if (outcome == BackfillOutcome::Failed && stopRequested(options)) outcome = BackfillOutcome::Pending;

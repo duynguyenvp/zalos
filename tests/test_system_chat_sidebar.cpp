@@ -1,6 +1,24 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include "core/paint/scene_paint.h"
+#include "core/network/app_preferences.h"
+#include "core/base/app_settings.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/platform/desktop_notifications.h"
+#include "core/network/hidden_chats.h"
+#include "core/platform/icon_image_provider.h"
+#include "test_support_loopback.h"
+#include "core/models/message_search_model.h"
+#include <QStyleHints>
+#include <QTcpServer>
+#include "core/platform/theme_manager.h"
+#include "core/network/zalo_api_client.h"
 #include "core/views/conversation_selection.h"
+#include "core/models/cloud_items_model.h"
+#include "core/platform/input_activity.h"
+#include "core/views/notification_center_views.h"
 #include "paint/conversation_row_item.h"
+#include "paint/tile_row_item.h"
 
 namespace AppSettings = Zalos::Core::AppSettings;
 
@@ -747,6 +765,358 @@ private slots:
         QVERIFY(rowOf(shortTag.id) != nullptr);
         QVERIFY(rowOf(shortTag.id)->layoutParts().unreadBadge.isEmpty());
         QVERIFY(rowOf(shortTag.id)->layoutParts().mentionBadge.isEmpty());
+    }
+
+    void testTileRowLaysOutAndAnswersThePointer() {
+        using Zalos::Core::Paint::TileRowItem;
+        namespace ScenePaint = Zalos::Core::Paint::ScenePaint;
+        ThemeManager themeMgr;
+        const auto restore = qScopeGuard([&themeMgr] { themeMgr.setInterfaceScalePercent(100); });
+        themeMgr.setInterfaceScalePercent(100);
+        QQuickWindow window;
+        window.resize(400, 200);
+        TileRowItem row;
+        row.setParentItem(window.contentItem());
+        row.setSize(QSizeF(400, 62));
+        row.setCard(true);
+        row.setItemType(QStringLiteral("file"));
+        row.setFileExt(QStringLiteral("sqlite"));
+        row.setHeadline(QStringLiteral("Fixture name ").repeated(12) + QStringLiteral(".sqlite"));
+        row.setTimeText(QStringLiteral("01/02/2024 09:30"));
+        row.setDetail(QStringLiteral("1 KB"));
+        static_cast<QQmlParserStatus&>(row).componentComplete();
+
+        QCOMPARE(row.layoutParts().tile, QRectF(10, 7, 40, 48));
+        QCOMPARE(row.tileText(), QStringLiteral("SQLI"));
+        QVERIFY(row.tileIcon().isEmpty());
+        row.setFileExt(QString());
+        QCOMPARE(row.tileText(), QStringLiteral("FILE"));
+        QCOMPARE(row.layoutParts().headline.left(), 62.0);
+        QCOMPARE(row.layoutParts().headline.right(), 390.0);
+        QCOMPARE(row.layoutParts().detail.left(), row.layoutParts().time.right() + 8.0);
+        QCOMPARE(row.layoutParts().detail.top(), row.layoutParts().time.top());
+        QVERIFY(row.layoutParts().overline.isEmpty() && row.layoutParts().dot.isEmpty());
+        const ScenePaint::TextLine name(row.headline(), ScenePaint::uiFont(13), 200.0, Qt::ElideMiddle);
+        QVERIFY(name.elided() && name.width() <= 200.0);
+        QVERIFY(name.layout()->text().endsWith(QStringLiteral(".sqlite")));
+
+        const QList<std::pair<QString, QString>> icons{
+            {QStringLiteral("media"), QStringLiteral("image")}, {QStringLiteral("video"), QStringLiteral("video")},
+            {QStringLiteral("link"), QStringLiteral("link")}, {QStringLiteral("voice"), QStringLiteral("mic")},
+            {QStringLiteral("map"), QStringLiteral("map_google")}, {QStringLiteral("bank"), QStringLiteral("bank")}};
+        const auto playMarks = [&row] {
+            return std::ranges::count_if(row.childItems(), [](const QQuickItem* child) { return child->isVisible(); });
+        };
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        for (const auto& [type, icon] : icons) {
+            row.setItemType(type);
+            QCOMPARE(row.tileIcon(), icon);
+            QCOMPARE(row.layoutParts().tile, QRectF(10, 10, 42, 42));
+            QCOMPARE(playMarks(), type == QLatin1String("video") ? 1 : 0);
+        }
+        row.setPictureShown(true);
+        QVERIFY(row.tileIcon().isEmpty());
+
+        QSignalSpy clicks(&row, &TileRowItem::clicked);
+        QSignalSpy picks(&row, &TileRowItem::pickRequested);
+        QSignalSpy menus(&row, &TileRowItem::menuRequested);
+        const QPoint spot(120, 30);
+        QTest::mouseMove(&window, QPoint(120, 150));
+        QTest::mouseMove(&window, spot);
+        QTRY_VERIFY(row.hovered());
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, spot);
+        QCOMPARE(clicks.count(), 1);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::ControlModifier, spot);
+        QCOMPARE(picks.count(), 1);
+        QTest::mouseClick(&window, Qt::RightButton, Qt::NoModifier, spot);
+        QCOMPARE(menus.count(), 1);
+        QCOMPARE(QPointF(menus.first().at(0).toReal(), menus.first().at(1).toReal()), QPointF(spot));
+        QTest::mousePress(&window, Qt::RightButton, Qt::NoModifier, spot);
+        QTest::mouseRelease(&window, Qt::RightButton, Qt::NoModifier, QPoint(120, 150));
+        QCOMPARE(menus.count(), 1);
+        QVERIFY(!row.pressed());
+
+        using Zalos::Core::Platform::InputActivity;
+        std::unique_ptr<InputActivity> owned;
+        if (!InputActivity::s_instance) owned = std::make_unique<InputActivity>();
+        window.installEventFilter(InputActivity::s_instance);
+        QPointingDevice* touch = QTest::createTouchDevice(QInputDevice::DeviceType::TouchScreen);
+        QTest::touchEvent(&window, touch).press(0, spot, &window);
+        QTRY_COMPARE(menus.count(), 2);
+        QTest::touchEvent(&window, touch).release(0, spot, &window);
+        QCOMPARE(clicks.count(), 1);
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, spot);
+        QTest::qWait(QGuiApplication::styleHints()->mousePressAndHoldInterval() + 200);
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, spot);
+        QCOMPARE(menus.count(), 2);
+        QCOMPARE(clicks.count(), 2);
+        window.removeEventFilter(InputActivity::s_instance);
+
+        row.setCard(false);
+        row.setHeight(72);
+        row.setOverline(QStringLiteral("Fixture kind"));
+        row.setSeen(false);
+        const auto parts = row.layoutParts();
+        QCOMPARE(parts.tile, QRectF(12, 12, 48, 48));
+        QCOMPARE(parts.dot, QRectF(400 - 14 - 8, 72 - 14 - 8, 8, 8));
+        QCOMPARE(parts.time.right(), 388.0);
+        QCOMPARE(parts.headline.right(), parts.time.left() - 8.0);
+        QCOMPARE(parts.overline.left(), 72.0);
+        QVERIFY(parts.overline.bottom() < parts.headline.top() && parts.headline.bottom() < parts.detail.top());
+        row.setTimeText(QString());
+        QCOMPARE(row.layoutParts().headline.right(), 400.0 - 26.0);
+        QTest::mouseClick(&window, Qt::RightButton, Qt::NoModifier, spot);
+        QCOMPARE(menus.count(), 2);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::ControlModifier, spot);
+        QCOMPARE(picks.count(), 1);
+        QCOMPARE(clicks.count(), 3);
+    }
+
+    void testCompactTileRowLaysOutFilesAndLinks() {
+        using Zalos::Core::Paint::TileRowItem;
+        ThemeManager themeMgr;
+        themeMgr.setInterfaceScalePercent(100);
+        QQuickWindow window;
+        window.resize(300, 300);
+        TileRowItem row;
+        row.setParentItem(window.contentItem());
+        row.setSize(QSizeF(280, 48));
+        row.setCompact(true);
+        row.setItemType(QStringLiteral("file"));
+        row.setFileExt(QStringLiteral("pdf"));
+        row.setHeadline(QStringLiteral("fixture-report.pdf"));
+        row.setDetail(QStringLiteral("46,9 KB"));
+        static_cast<QQmlParserStatus&>(row).componentComplete();
+
+        QCOMPARE(row.tileText(), QStringLiteral("PDF"));
+        QCOMPARE(row.layoutParts().tile, QRectF(4, 8, 32, 32));
+        QCOMPARE(row.layoutParts().headline.left(), 44.0);
+        QCOMPARE(row.layoutParts().headline.right(), 276.0);
+        QCOMPARE(row.layoutParts().detail.top(), row.layoutParts().headline.bottom() + 1.0);
+        QVERIFY(row.layoutParts().overline.isEmpty() && row.layoutParts().time.isEmpty() && row.layoutParts().dot.isEmpty());
+        const qreal two = row.layoutParts().headline.top();
+        row.setDetail(QString());
+        QVERIFY(row.layoutParts().headline.top() > two);
+
+        row.setItemType(QStringLiteral("link"));
+        row.setIcon(QStringLiteral("link"));
+        row.setHeight(44);
+        QCOMPARE(row.tileIcon(), QStringLiteral("link"));
+        QCOMPARE(row.layoutParts().tile, QRectF(4, 14, 16, 16));
+        QCOMPARE(row.layoutParts().headline.left(), 28.0);
+        row.setHeight(200);
+        QCOMPARE(row.layoutParts().tile, QRectF(4, 200 - 44 + 14, 16, 16));
+    }
+
+    void testSearchRowsShowGroupMemberPictures() {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("[Bb]inding loop|TypeError|ReferenceError|Unable to assign")));
+        using Zalos::Core::Models::MessageSearchModel;
+        ZaloClient client;
+        ThemeManager themeMgr;
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.setUserForTesting(QStringLiteral("u-pic-a"), QStringLiteral("Fixture A"), QString());
+        client.setUserForTesting(QStringLiteral("u-pic-b"), QStringLiteral("Fixture B"), QString());
+        const QJsonArray members{"u-pic-a_1", "u-pic-b_1", "u-me_1"};
+        client.applyGroupInfoForTesting(QJsonObject{
+            {"g-pic-plain", QJsonObject{{"name", "Fixture Plain Group"}, {"totalMember", 3}, {"memVerList", members}}},
+            {"g-pic-own", QJsonObject{{"name", "Fixture Own Picture Group"}, {"totalMember", 3}, {"memVerList", members},
+                                      {"avt", "https://pictures.example.invalid/group.jpg"}}}});
+
+        auto* people = client.peopleSearch();
+        people->setQuery(QStringLiteral("fixture group"));
+        people->runNow();
+        QCOMPARE(people->count(), 2);
+        const auto hitOf = [people](const QString& id) {
+            for (int row = 0; row < people->count(); ++row) {
+                if (people->data(people->index(row), MessageSearchModel::ConvIdRole).toString() == id) return people->index(row);
+            }
+            return QModelIndex();
+        };
+        const QModelIndex plain = hitOf(QStringLiteral("g-pic-plain"));
+        const QModelIndex own = hitOf(QStringLiteral("g-pic-own"));
+        QVERIFY(plain.isValid() && own.isValid());
+        QCOMPARE(plain.data(MessageSearchModel::MemberAvatarsRole).toList().size(), 3);
+        QCOMPARE(plain.data(MessageSearchModel::MemberCountRole).toInt(), 3);
+        QVERIFY(!own.data(MessageSearchModel::AvatarRole).toString().isEmpty());
+        QVERIFY(own.data(MessageSearchModel::MemberAvatarsRole).toList().isEmpty());
+
+        QSignalSpy changed(people, &QAbstractItemModel::dataChanged);
+        client.conversationModel()->setMemberAvatars(QStringLiteral("g-pic-plain"),
+                                                     {QVariantMap{{"name", "Fixture C"}, {"avatar", ""}}, QVariantMap{{"name", "Fixture D"}, {"avatar", ""}}});
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(plain.data(MessageSearchModel::MemberAvatarsRole).toList().size(), 2);
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        QQuickWindow window;
+        window.resize(360, 600);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QQmlComponent comp(&engine);
+        comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("SidebarSearchResults"));
+        const std::unique_ptr<QObject> object(comp.createWithInitialProperties(
+            {{QStringLiteral("searching"), true}, {QStringLiteral("searchTab"), QStringLiteral("people")}}));
+        auto* results = qobject_cast<QQuickItem*>(object.get());
+        QVERIFY2(results != nullptr, qPrintable(comp.errorString()));
+        results->setParentItem(window.contentItem());
+        results->setSize(QSizeF(360, 600));
+        const auto pictures = [results]() {
+            QList<QQuickItem*> found;
+            findVisual(results, QStringLiteral("personAvatar"), found);
+            QList<int> counts;
+            for (const QQuickItem* avatar : std::as_const(found)) {
+                if (avatar->property("isGroup").toBool()) counts << int(avatar->property("memberAvatars").toList().size());
+            }
+            std::sort(counts.begin(), counts.end());
+            return counts;
+        };
+        QTRY_COMPARE(pictures(), (QList<int>{0, 2}));
+    }
+
+    void testDocumentAndNotificationPanesUseTileRows() {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("[Bb]inding loop|TypeError|ReferenceError")));
+        using Zalos::Core::Paint::TileRowItem;
+        const QJsonObject reminder{{"id", "rem-row"}, {"creatorId", "u-peer"},
+            {"startTime", double(QDateTime::currentMSecsSinceEpoch() + 86400000)}, {"params", QJsonObject{{"title", "Fixture reminder"}}}};
+        TestSupport::LoopbackApi api([&reminder](const TestSupport::LoopbackApi::Request& r) {
+            return TestSupport::jsonEnvelope(0, r.target.contains(QStringLiteral("listReminder")) ? QJsonArray{reminder} : QJsonArray{});
+        });
+        ZaloClient client;
+        ThemeManager themeMgr;
+        const auto restore = qScopeGuard([&themeMgr] { themeMgr.setInterfaceScalePercent(100); });
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        QJsonObject login = api.loginInfo(QStringLiteral("u-me"));
+        login.insert(QStringLiteral("send2me_id"), QStringLiteral("u-docs"));
+        client.apiClient()->session()->setLoginInfoForTesting(login);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage picture(120, 80, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        const QString picturePath = dir.filePath(QStringLiteral("fixture.png"));
+        QVERIFY(picture.save(picturePath));
+
+        client.openMyCloud();
+        const QStringList types{QStringLiteral("file"), QStringLiteral("video"), QStringLiteral("text"), QStringLiteral("bankcard")};
+        QVector<MessageItem> items;
+        for (int i = 0; i < types.size(); ++i) {
+            MessageItem item;
+            item.id = QString::number(74000 + i);
+            item.cliMsgId = item.id;
+            item.senderId = QStringLiteral("u-me");
+            item.isMine = true;
+            item.ts = QDateTime(QDate(2024, 2, 10 + i), QTime(9, 30)).toMSecsSinceEpoch();
+            item.messageType = types.at(i);
+            if (i == 0) {
+                item.text = QStringLiteral("fixture-report.pdf");
+                item.href = QStringLiteral("https://files.example.invalid/0.pdf");
+                item.fileSize = 48000;
+            } else if (i == 1) {
+                item.mediaUrl = QUrl::fromLocalFile(picturePath).toString();
+            } else if (i == 3) {
+                item.text = QStringLiteral("Fixture bank card");
+                item.extra.insert(QStringLiteral("binBank"), 970436);
+            } else {
+                item.text = QStringLiteral("https://link.example.invalid/page");
+            }
+            items.append(item);
+        }
+        client.messageModel()->mergeMessages(QStringLiteral("u-docs"), items);
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        QQuickWindow window;
+        window.resize(480, 600);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto load = [&](const QString& name) {
+            QQmlComponent comp(&engine);
+            comp.loadFromModule(QStringLiteral("Zalos"), name);
+            std::unique_ptr<QObject> object(comp.create());
+            if (!object) qWarning("%s", qPrintable(comp.errorString()));
+            auto* pane = qobject_cast<QQuickItem*>(object.release());
+            if (!pane) return std::unique_ptr<QQuickItem>();
+            pane->setParentItem(window.contentItem());
+            pane->setSize(QSizeF(480, 600));
+            return std::unique_ptr<QQuickItem>(pane);
+        };
+        const auto rows = [](QQuickItem* pane) {
+            QList<TileRowItem*> found;
+            const std::function<void(QQuickItem*)> walk = [&](QQuickItem* node) {
+                auto* row = qobject_cast<TileRowItem*>(node);
+                if (row && row->isVisible()) found.append(row);
+                for (QQuickItem* child : node->childItems()) walk(child);
+            };
+            walk(pane);
+            return found;
+        };
+        const auto spotOf = [](const TileRowItem* row) { return row->mapToScene(QPointF(row->width() / 2, row->height() / 2)).toPoint(); };
+
+        {
+            const std::unique_ptr<QQuickItem> pane = load(QStringLiteral("CloudView"));
+            QVERIFY(pane != nullptr);
+            QTRY_COMPARE(rows(pane.get()).size(), 4);
+            TestSupport::waitForUiSettled(&window, 400);
+            const auto rowOf = [&](const QString& type) {
+                const auto all = rows(pane.get());
+                const auto it = std::ranges::find(all, type, &TileRowItem::itemType);
+                return it == all.end() ? nullptr : *it;
+            };
+            const auto file = [&rowOf] { return rowOf(QStringLiteral("file")); };
+            const auto video = [&rowOf] { return rowOf(QStringLiteral("video")); };
+            const auto link = [&rowOf] { return rowOf(QStringLiteral("link")); };
+            const auto bank = [&rowOf] { return rowOf(QStringLiteral("bank")); };
+            QTRY_VERIFY(file() && video() && link() && bank());
+            QCOMPARE(file()->tileText(), QStringLiteral("PDF"));
+            QCOMPARE(file()->fileColor(), QColor(0xE2, 0x57, 0x4C));
+            QCOMPARE(file()->headline(), QStringLiteral("fixture-report.pdf"));
+            QVERIFY(!file()->detail().isEmpty() && !file()->timeText().isEmpty());
+            QVERIFY(link()->detail().isEmpty());
+            QCOMPARE(link()->headline(), QStringLiteral("https://link.example.invalid/page"));
+            QTRY_VERIFY(video() && video()->pictureShown());
+            QTRY_VERIFY(bank() && bank()->pictureShown());
+            QVERIFY(!file()->pictureShown() && !link()->pictureShown());
+
+            auto* cloud = client.cloudItems();
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::ControlModifier, spotOf(file()));
+            QCOMPARE(cloud->selectedCount(), 1);
+            QTRY_VERIFY(file() && file()->picked());
+            TestSupport::waitForUiSettled(&window, 400);
+            QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, spotOf(link()));
+            QCOMPARE(cloud->selectedCount(), 2);
+            TestSupport::waitForUiSettled(&window, 400);
+            QTest::mouseClick(&window, Qt::RightButton, Qt::NoModifier, spotOf(link()));
+            QCOMPARE(cloud->menuCount(), 2);
+        }
+
+        client.applyGroupInfoForTesting(QJsonObject{{"g-row", QJsonObject{{"name", "Fixture Group"}, {"totalMember", 2},
+            {"creatorId", "u-peer"}, {"memVerList", QJsonArray{"u-peer_0", "u-me_0"}}}}});
+        client.selectConversation(QStringLiteral("g-row"), QStringLiteral("Fixture Group"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(client.notificationCenter()->count(), 1, 3000);
+        const std::unique_ptr<QQuickItem> pane = load(QStringLiteral("NotificationCenterPane"));
+        QVERIFY(pane != nullptr);
+        QTRY_COMPARE(rows(pane.get()).size(), 1);
+        TestSupport::waitForUiSettled(&window, 400);
+        const auto notice = [&] { return rows(pane.get()).value(0); };
+        QVERIFY(notice() != nullptr);
+        QVERIFY(!notice()->tileIcon().isEmpty() && !notice()->overline().isEmpty() && !notice()->headline().isEmpty());
+        QVERIFY(!notice()->seen() && !notice()->layoutParts().dot.isEmpty());
+        client.notificationCenter()->markAllSeen();
+        QTRY_VERIFY(notice() && notice()->seen() && notice()->layoutParts().dot.isEmpty());
+        QSignalSpy closed(pane.get(), SIGNAL(closeRequested()));
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, spotOf(notice()));
+        QCOMPARE(closed.count(), 1);
     }
 };
 

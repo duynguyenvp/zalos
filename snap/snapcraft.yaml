@@ -65,8 +65,11 @@ parts:
       - qt6-declarative-dev-tools
       - qt6-svg-dev
       - qt6-wayland-dev
-      - qt6-multimedia-dev
-      - qt6-shadertools-dev
+      - libavcodec-dev
+      - libavformat-dev
+      - libavutil-dev
+      - libswresample-dev
+      - libswscale-dev
       - libgl-dev
       - libssl-dev
       - liblzma-dev
@@ -78,27 +81,24 @@ parts:
       - libqt6gui6
       - libqt6qml6
       - libqt6quick6
-      - libqt6quickcontrols2-6
       - libqt6network6
       - libqt6dbus6
       - libqt6svg6
       - qt6-svg-plugins
-      - libqt6sql6
-      - libqt6sql6-sqlite
-      - libqt6multimedia6
       - qt6-qpa-plugins
       - qt6-wayland
       - qt6-image-formats-plugins
       - qt6-xdgdesktopportal-platformtheme
       - qml6-module-qtquick
-      - qml6-module-qtquick-controls
       - qml6-module-qtquick-layouts
-      - qml6-module-qtquick-templates
       - qml6-module-qtquick-window
-      - qml6-module-qtquick-effects
       - qml6-module-qtqml-workerscript
-      - qml6-module-qtmultimedia
       - qml6-module-qtcore
+      - libavcodec62
+      - libavformat62
+      - libavutil60
+      - libswresample6
+      - libswscale9
       - libopenh264-8
       - libpulse0
       - libzstd1

@@ -3,7 +3,7 @@
 #include "bank_catalog.h"
 #include "bank_directory.h"
 #include "views/bank_views.h"
-#include "zalo_client_internal.h"
+#include "profile_json.h"
 #include "zalo_session.h"
 
 #include <QJsonObject>

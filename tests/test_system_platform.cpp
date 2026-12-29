@@ -1,4 +1,40 @@
 #include "test_system_support.h"
+#include "core/network/update_controller.h"
+#include "core/network/label_manager.h"
+#include "core/network/link_opener.h"
+#include "core/network/pin_board.h"
+#include "core/network/sticker_store.h"
+#include "core/sync/mobile_history_sync.h"
+#include "core/network/service_hooks.h"
+#include "core/models/conversation_model.h"
+#include <QPainter>
+#include "core/platform/app_lock.h"
+#include "core/network/app_preferences.h"
+#include "core/views/business_views.h"
+#include "core/network/business_tools.h"
+#include "core/call/call_bridge.h"
+#include "core/call/camera_sender.h"
+#include "core/crypto/db_cross.h"
+#include "core/platform/desktop_notifications.h"
+#include "core/fs/file_utils.h"
+#include "core/views/social_views.h"
+#include "core/platform/icon_image_provider.h"
+#include "test_support_loopback.h"
+#include "core/platform/media_controls.h"
+#include "core/media/media_utils.h"
+#include "core/paint/scene_paint.h"
+#include "core/network/message_parser.h"
+#include "multimedia_support.h"
+#include "core/network/qr_login.h"
+#include "core/platform/render_profile.h"
+#include "core/platform/screenshot_service.h"
+#include "core/network/zalo_session.h"
+#include "core/platform/single_instance.h"
+#include "core/platform/theme_manager.h"
+#include "core/media/voice_playback.h"
+#include "core/media/voice_recorder.h"
+#include "core/network/zalo_api_client.h"
+#include "core/network/zalo_crypto.h"
 #include "core/base/image_failures.h"
 #include "test_support_ws.h"
 #include "platform/app_updater.h"
@@ -11,6 +47,7 @@
 #include "platform/qr_image_provider.h"
 #include "platform/popup_placement.h"
 #include "platform/variant_roles.h"
+#include "platform/window_state_keeper.h"
 #include "views/settings_views.h"
 #include "platform/idle_trim.h"
 #include "platform/leftover_mounts.h"
@@ -18,8 +55,13 @@
 #include "base/memory_tuning.h"
 #include "platform/shortcut_map.h"
 #include "views/bank_views.h"
+#include "views/annotation_canvas_item.h"
 #include "views/media_views.h"
 #include <QJSEngine>
+#include <QQuickImageResponse>
+#include <QSGNode>
+#include <QSGRectangleNode>
+#include <QSGRendererInterface>
 #include <QSignalSpy>
 #include <QWindow>
 #include <QTest>
@@ -54,6 +96,55 @@
 #include <vector>
 
 namespace {
+
+class BoxProbe : public QQuickItem {
+public:
+    BoxProbe(QQuickItem* parent, const QRectF& rect, const ScenePaint::BoxStyle& style)
+        : QQuickItem(parent), m_rect(rect), m_style(style) {
+        setFlag(ItemHasContents, true);
+        setSize(QSizeF(rect.right() + 64.0, rect.bottom() + 64.0));
+    }
+
+    bool sawRectangleNode() const { return m_sawRectNode; }
+
+protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override {
+        delete oldNode;
+        auto* root = new QSGNode;
+        ScenePaint::addBox(root, window(), m_rect, m_style, ScenePaint::pixelRatio(this));
+        m_sawRectNode = false;
+        for (QSGNode* child = root->firstChild(); child; child = child->nextSibling()) {
+            if (dynamic_cast<QSGRectangleNode*>(child) != nullptr) {
+                m_sawRectNode = true;
+            }
+        }
+        return root;
+    }
+
+private:
+    QRectF m_rect;
+    ScenePaint::BoxStyle m_style;
+    bool m_sawRectNode{false};
+};
+
+class PictureProbe : public QQuickItem {
+public:
+    PictureProbe(QQuickItem* parent, const QImage& image) : QQuickItem(parent), m_image(image) {
+        setFlag(ItemHasContents, true);
+        setSize(QSizeF(image.size()));
+    }
+
+protected:
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override {
+        delete oldNode;
+        auto* root = new QSGNode;
+        ScenePaint::addImage(root, window(), m_image, boundingRect());
+        return root;
+    }
+
+private:
+    QImage m_image;
+};
 
 QByteArray httpResponse(int status, const QByteArray& reason, const QByteArray& body, const QByteArray& extraHeaders = {}) {
     return "HTTP/1.1 " + QByteArray::number(status) + " " + reason + "\r\nContent-Length: " + QByteArray::number(body.size())
@@ -214,6 +305,7 @@ private slots:
 
     void testTextUtilsClockText() {
         Zalos::Core::Platform::TextUtils utils;
+        QCOMPARE(utils.selectionText(QStringLiteral("a\u2029b\u2028c\u00a0d\ufffc")), QStringLiteral("a\nb\nc d"));
         QCOMPARE(utils.clockText(0.0), QStringLiteral("00:00"));
         QCOMPARE(utils.clockText(-5.0), QStringLiteral("00:00"));
         QCOMPARE(utils.clockText(qQNaN()), QStringLiteral("00:00"));
@@ -299,6 +391,101 @@ private slots:
         QVERIFY(!AvatarImageProvider::lookupMemCache(QStringLiteral("idle#fixture"), &out));
         QVERIFY(ImageFailures::isTooLarge(huge));
         AvatarImageProvider::clearMemCache();
+    }
+
+    void testDecodedImagesAreCachedReadyToUpload() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto cachedFormat = [&dir](const QString& name, QImage::Format format) {
+            QImage image(8, 8, format);
+            image.fill(format == QImage::Format_ARGB32 ? QColor(200, 100, 50, 128) : QColor(Qt::gray));
+            const QUrl url = QUrl::fromLocalFile(dir.filePath(name));
+            if (!image.save(url.toLocalFile())) return QImage::Format_Invalid;
+            AvatarImageProvider provider(false);
+            const QScopedPointer<QQuickImageResponse> response(provider.requestImageResponse(url.toString(), QSize(16, 0)));
+            QSignalSpy finished(response.data(), &QQuickImageResponse::finished);
+            if (!finished.wait(5000)) return QImage::Format_Invalid;
+            QImage cached;
+            AvatarImageProvider::lookupMemCache(AvatarImageProvider::cacheKey(url) + QStringLiteral("#16x0"), &cached);
+            return cached.format();
+        };
+        QCOMPARE(cachedFormat(QStringLiteral("clear.png"), QImage::Format_ARGB32), QImage::Format_ARGB32_Premultiplied);
+        QCOMPARE(cachedFormat(QStringLiteral("gray.png"), QImage::Format_Grayscale8), QImage::Format_Grayscale8);
+        AvatarImageProvider::clearMemCache();
+    }
+
+    void testTexturesLiveOnlyWhileDrawn() {
+        QQuickWindow win;
+        win.resize(320, 200);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        const auto picture = [](int shade) {
+            QImage image(12, 12, QImage::Format_ARGB32_Premultiplied);
+            image.fill(QColor(shade, 0, 0));
+            return image;
+        };
+        QList<PictureProbe*> probes;
+        for (int i = 0; i < 24; ++i) probes.append(new PictureProbe(win.contentItem(), picture(i)));
+        const QImage shared = picture(200);
+        auto* first = new PictureProbe(win.contentItem(), shared);
+        auto* second = new PictureProbe(win.contentItem(), shared);
+        QVERIFY(!win.grabWindow().isNull());
+        QCOMPARE(ScenePaint::liveTextureCountForTesting(&win), 25);
+
+        delete first;
+        while (probes.size() > 4) delete probes.takeLast();
+        QVERIFY(!win.grabWindow().isNull());
+        QCOMPARE(ScenePaint::liveTextureCountForTesting(&win), 5);
+
+        delete second;
+        qDeleteAll(probes);
+        QVERIFY(!win.grabWindow().isNull());
+        QCOMPARE(ScenePaint::liveTextureCountForTesting(&win), 0);
+    }
+
+    void testSlicedBoxLeavesNoPopupGhost() {
+        QQuickWindow win;
+        win.resize(600, 360);
+        win.setColor(QColor(14, 17, 22));
+        auto* bg = new BoxProbe(win.contentItem(), QRectF(0, 0, 600, 360), {.fill = QColor(14, 17, 22), .radius = 0.0});
+        bg->setSize(QSizeF(600, 360));
+        auto* bubble = new BoxProbe(win.contentItem(), QRectF(68, 40, 430, 260), {.fill = QColor(35, 42, 50), .radius = 8.0});
+        bubble->setSize(QSizeF(600, 360));
+        auto* popup = new BoxProbe(win.contentItem(), QRectF(48, 20, 470, 300), {.fill = QColor(230, 235, 240), .radius = 8.0});
+        popup->setZ(10);
+        popup->setSize(QSizeF(600, 360));
+
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        QVERIFY(!win.grabWindow().isNull());
+
+        if (win.rendererInterface()
+            && win.rendererInterface()->graphicsApi() == QSGRendererInterface::Software) {
+            QVERIFY2(!bubble->sawRectangleNode(), "opaque fill must use image node on software renderer");
+        }
+
+        popup->setVisible(false);
+        QCoreApplication::processEvents();
+        const QImage after = win.grabWindow();
+        QVERIFY(!after.isNull());
+
+        int ghosts = 0;
+        for (int py = 0; py < after.height(); ++py) {
+            for (int px = 0; px < after.width(); ++px) {
+                if (after.pixelColor(px, py).red() > 45) ++ghosts;
+            }
+        }
+        QCOMPARE(ghosts, 0);
+
+        const qreal dpr = win.effectiveDevicePixelRatio();
+        const int cx0 = qCeil(70.0 * dpr);
+        const int cx1 = qFloor(496.0 * dpr);
+        for (int py : {qRound(48.0 * dpr), qRound(292.0 * dpr)}) {
+            for (int px = cx0; px < cx1; ++px) {
+                QCOMPARE(after.pixelColor(px, py), QColor(35, 42, 50));
+            }
+        }
     }
 
     void testInputActivityFollowsLastPointerDevice() {
@@ -617,17 +804,17 @@ private slots:
     }
 
     void testExternalUrlNormalisation() {
-        QCOMPARE(ZaloClient::externalUrl(QStringLiteral("zalo.me/fixture")).host(), QStringLiteral("zalo.me"));
-        QVERIFY(ZaloClient::externalUrl(QStringLiteral("  https://example.com/a?b=1 ")).isValid());
-        QVERIFY(ZaloClient::externalUrl(QStringLiteral("mailto:fixture@example.com")).isValid());
-        QVERIFY(ZaloClient::externalUrl(QStringLiteral("file:///tmp/fixture.txt")).isLocalFile());
-        QVERIFY(!ZaloClient::externalUrl(QString()).isValid());
-        QVERIFY(!ZaloClient::externalUrl(QStringLiteral("   ")).isValid());
-        QVERIFY(!ZaloClient::externalUrl(QStringLiteral("javascript:alert(1)")).isValid());
-        QVERIFY(!ZaloClient::externalUrl(QStringLiteral("smb://fixture.invalid/share")).isValid());
-        QVERIFY(!ZaloClient::externalUrl(QStringLiteral("steam://run/1")).isValid());
-        QVERIFY(!ZaloClient::externalUrl(QStringLiteral("vscode://fixture.invalid/x")).isValid());
-        QVERIFY(ZaloClient::externalUrl(QStringLiteral("tel:0000")).isValid());
+        QCOMPARE(LinkOpener::externalUrl(QStringLiteral("zalo.me/fixture")).host(), QStringLiteral("zalo.me"));
+        QVERIFY(LinkOpener::externalUrl(QStringLiteral("  https://example.com/a?b=1 ")).isValid());
+        QVERIFY(LinkOpener::externalUrl(QStringLiteral("mailto:fixture@example.com")).isValid());
+        QVERIFY(LinkOpener::externalUrl(QStringLiteral("file:///tmp/fixture.txt")).isLocalFile());
+        QVERIFY(!LinkOpener::externalUrl(QString()).isValid());
+        QVERIFY(!LinkOpener::externalUrl(QStringLiteral("   ")).isValid());
+        QVERIFY(!LinkOpener::externalUrl(QStringLiteral("javascript:alert(1)")).isValid());
+        QVERIFY(!LinkOpener::externalUrl(QStringLiteral("smb://fixture.invalid/share")).isValid());
+        QVERIFY(!LinkOpener::externalUrl(QStringLiteral("steam://run/1")).isValid());
+        QVERIFY(!LinkOpener::externalUrl(QStringLiteral("vscode://fixture.invalid/x")).isValid());
+        QVERIFY(LinkOpener::externalUrl(QStringLiteral("tel:0000")).isValid());
     }
 
     void testLinkCardHrefFallbacks() {
@@ -1997,16 +2184,11 @@ private slots:
             s.setValue(QStringLiteral("window/height"), 99999);
 
             ZaloClient client;
-            const QVariantMap geom = client.settings()->windowGeometry();
-            if (QScreen* primary = QGuiApplication::primaryScreen()) {
-                const QRect avail = primary->availableGeometry();
-                if (avail.isValid()) {
-                    QVERIFY(geom.value("width").toInt() <= avail.width());
-                    QVERIFY(geom.value("height").toInt() <= avail.height());
-                    QVERIFY(geom.value("x").toInt() >= avail.left());
-                    QVERIFY(geom.value("y").toInt() >= avail.top());
-                }
-            }
+            using Zalos::Core::Platform::WindowStateKeeper;
+            const QRect area(0, 0, 1280, 720);
+            const auto fitted = WindowStateKeeper::fitToScreens(WindowStateKeeper::load(), {WindowStateKeeper::ScreenArea{area, area}});
+            QVERIFY(fitted.hasPosition);
+            QCOMPARE(fitted.rect, area);
             s.remove(QStringLiteral("window/x"));
             s.remove(QStringLiteral("window/y"));
             s.remove(QStringLiteral("window/width"));
@@ -2965,12 +3147,13 @@ private slots:
             QQmlEngine engine;
             engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
             engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+            engine.addImageProvider(QStringLiteral("screenshot"), new Zalos::Core::Platform::ScreenshotPreviewProvider);
             engine.addImportPath(QStringLiteral("qrc:/"));
             engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
             engine.rootContext()->setContextProperty(QStringLiteral("ZaloClient"), &client);
 
             QQmlComponent comp(&engine);
-            comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("ScreenshotPreviewModal"));
+            comp.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("ImageViewer"));
             QVERIFY2(comp.isReady(), qPrintable(comp.errorString()));
 
             QQuickWindow modalWin;
@@ -2987,14 +3170,17 @@ private slots:
             QVERIFY(QTest::qWaitForWindowExposed(&modalWin));
             QCoreApplication::processEvents();
 
-            QCOMPARE(modalItem->property("mode").toString(), QStringLiteral("crop"));
+            QCOMPARE(modalItem->property("screenshotMode").toBool(), true);
+            QCOMPARE(modalItem->property("currentDrawTool").toString(), QStringLiteral("crop"));
 
-            auto* card = modalItem->findChild<QQuickItem*>(QStringLiteral("screenshotPreviewCard"));
-            QVERIFY(card != nullptr);
-            const QRectF cardRect = card->mapRectToScene(QRectF(0, 0, card->width(), card->height()));
+            const QRectF winRect(0, 0, modalWin.width(), modalWin.height());
             for (const QString& btnName : {QStringLiteral("screenshotMosaicButton"),
                                            QStringLiteral("screenshotCropButton"),
                                            QStringLiteral("screenshotFrameButton"),
+                                           QStringLiteral("screenshotPenButton"),
+                                           QStringLiteral("screenshotRectButton"),
+                                           QStringLiteral("screenshotArrowButton"),
+                                           QStringLiteral("screenshotTextButton"),
                                            QStringLiteral("screenshotUndoButton"),
                                            QStringLiteral("screenshotResetButton"),
                                            QStringLiteral("screenshotCopyButton"),
@@ -3004,11 +3190,22 @@ private slots:
                 auto* btn = modalItem->findChild<QQuickItem*>(btnName);
                 QVERIFY2(btn != nullptr, qPrintable(btnName));
                 QVERIFY2(btn->isVisible(), qPrintable(btnName));
-                QVERIFY(btn->width() >= 72.0 && btn->height() >= 34.0);
+                if (btnName == QLatin1String("screenshotDraftButton")
+                    || btnName == QLatin1String("screenshotSendButton")) {
+                    QVERIFY2(btn->width() >= 72.0 && btn->height() >= 30.0, qPrintable(btnName));
+                } else {
+                    QVERIFY2(btn->width() >= 30.0 && btn->height() >= 30.0, qPrintable(btnName));
+                }
                 const QRectF r = btn->mapRectToScene(QRectF(0, 0, btn->width(), btn->height()));
-                QVERIFY2(cardRect.contains(r.adjusted(1, 1, -1, -1)),
-                         qPrintable(QStringLiteral("%1 overflows card").arg(btnName)));
+                QVERIFY2(winRect.contains(r.adjusted(1, 1, -1, -1)),
+                         qPrintable(QStringLiteral("%1 overflows viewer").arg(btnName)));
             }
+
+            client.screenshot()->annotations()->beginShape(QStringLiteral("rect"), 0.2, 0.2, QStringLiteral("#FFCC00"));
+            client.screenshot()->annotations()->extendShape(0.6, 0.6);
+            client.screenshot()->annotations()->endShape(QString());
+            QVERIFY(client.screenshot()->canUndo());
+            QVERIFY(client.screenshot()->canReset());
 
             const QString outDir = QStringLiteral(ZALOS_BUILD_DIR);
             modalWin.grabWindow().save(outDir + QStringLiteral("/ui_screenshot_preview_light.png"));
@@ -3018,7 +3215,248 @@ private slots:
             QCoreApplication::processEvents();
             QTest::qWait(200);
             modalWin.grabWindow().save(outDir + QStringLiteral("/ui_screenshot_preview_dark.png"));
+
+            client.screenshot()->undoEdit();
+            QVERIFY(!client.screenshot()->annotations()->hasShapes());
+            client.screenshot()->resetEdits();
+            QVERIFY(!client.screenshot()->canReset());
         }
+    }
+
+    void testScreenshotPreviewProvider() {
+        using Zalos::Core::Platform::ScreenshotPreviewProvider;
+        using Zalos::Core::Platform::ScreenshotService;
+        ScreenshotPreviewProvider provider;
+        ScreenshotPreviewProvider::clear();
+        QSize sz;
+        QVERIFY(provider.requestImage(QStringLiteral("1"), &sz, QSize()).isNull());
+        QVERIFY(!sz.isValid());
+
+        QImage frame(320, 200, QImage::Format_ARGB32_Premultiplied);
+        frame.fill(QColor(QStringLiteral("#3B82F6")));
+        ScreenshotService svc;
+        svc.captureFromImageForTesting(frame, QStringLiteral("region"));
+        QVERIFY(svc.previewUrl().startsWith(QStringLiteral("image://screenshot/")));
+
+        const QString id1 = svc.previewUrl().mid(QStringLiteral("image://screenshot/").size());
+        const QImage loaded = provider.requestImage(id1, &sz, QSize());
+        QCOMPARE(sz, QSize(320, 200));
+        QCOMPARE(loaded.size(), QSize(320, 200));
+
+        const QImage scaled = provider.requestImage(id1, &sz, QSize(160, 160));
+        QCOMPARE(scaled.width(), 160);
+        QCOMPARE(scaled.height(), 100);
+        QCOMPARE(sz, scaled.size());
+
+        const QString url1 = svc.previewUrl();
+        svc.setStyledFrame(true);
+        QVERIFY(svc.previewUrl() != url1);
+
+        svc.closePreview();
+        QVERIFY(svc.previewUrl().isEmpty());
+        QVERIFY(provider.requestImage(id1, &sz, QSize()).isNull());
+        QVERIFY(!sz.isValid());
+    }
+
+    void testPhotoStrokesFollowThePicture() {
+        using Zalos::Core::Views::AnnotationCanvasItem;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString photo = dir.filePath(QStringLiteral("photo.png"));
+        QImage base(800, 400, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        QVERIFY(base.save(photo));
+
+        QQuickWindow window;
+        window.resize(900, 700);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const QSizeF full(400, 200);
+        const QSizeF half(200, 100);
+        const QPoint from(100, 50);
+        const QPoint to(300, 150);
+        const auto exported = [&](AnnotationCanvasItem& canvas, const QString& name) {
+            QSignalSpy done(&canvas, &AnnotationCanvasItem::exportFinished);
+            const QString path = dir.filePath(name);
+            canvas.exportAnnotatedImage(QStringLiteral("save"), QUrl::fromLocalFile(photo).toString(), path);
+            if (done.isEmpty() && !done.wait(5000)) return QImage();
+            return done.first().at(3).toBool() ? QImage(path) : QImage();
+        };
+        const auto prepare = [&](AnnotationCanvasItem& canvas, const QString& tool) {
+            canvas.setParentItem(window.contentItem());
+            canvas.setSize(full);
+            canvas.setStrokeColor(QStringLiteral("#FF0000"));
+            canvas.setTool(tool);
+            canvas.setAnnotating(true);
+        };
+
+        for (const QString& tool : {QStringLiteral("pen"), QStringLiteral("rect"), QStringLiteral("arrow")}) {
+            AnnotationCanvasItem canvas;
+            prepare(canvas, tool);
+            QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(&window, to);
+            QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, to);
+            QCOMPARE(canvas.strokeCount(), 1);
+            const QImage before = exported(canvas, tool + QStringLiteral("-before.png"));
+            QCOMPARE(before.size(), base.size());
+            QCOMPARE(before.pixelColor(200, 100), QColor(Qt::red));
+            QCOMPARE(before.pixelColor(20, 380), QColor(Qt::white));
+
+            canvas.setSize(half);
+            QCOMPARE(exported(canvas, tool + QStringLiteral("-after.png")), before);
+
+            canvas.undo();
+            QCOMPARE(canvas.strokeCount(), 0);
+            canvas.setSize(full);
+            QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, from);
+            canvas.setSize(half);
+            QTest::mouseMove(&window, to / 2);
+            QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, to / 2);
+            QCOMPARE(canvas.strokeCount(), 1);
+            QCOMPARE(exported(canvas, tool + QStringLiteral("-during.png")), before);
+        }
+
+        AnnotationCanvasItem canvas;
+        prepare(canvas, QStringLiteral("text"));
+        QSignalSpy asked(&canvas, &AnnotationCanvasItem::textRequested);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, from);
+        QCOMPARE(asked.count(), 1);
+        canvas.addText(QStringLiteral("   "));
+        QCOMPARE(canvas.strokeCount(), 0);
+        canvas.addText(QStringLiteral("Fixture"));
+        QCOMPARE(canvas.strokeCount(), 1);
+        const QImage text = exported(canvas, QStringLiteral("text-before.png"));
+        QVERIFY(!text.isNull());
+        canvas.setSize(half);
+        QCOMPARE(exported(canvas, QStringLiteral("text-after.png")), text);
+        canvas.clearStrokes();
+        QCOMPARE(canvas.strokeCount(), 0);
+
+        canvas.setTool(QStringLiteral("rect"));
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        QTest::mouseMove(&window, QPoint(80, 60));
+        canvas.setAnnotating(false);
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, QPoint(80, 60));
+        QCOMPARE(canvas.strokeCount(), 0);
+        QVERIFY(!canvas.drawing());
+        QCOMPARE(canvas.acceptedMouseButtons(), Qt::MouseButtons(Qt::NoButton));
+    }
+
+    void testScreenshotRegionIsDraggedOnTheCanvas() {
+        using Zalos::Core::Views::AnnotationCanvasItem;
+        QImage frame(320, 200, QImage::Format_ARGB32_Premultiplied);
+        frame.fill(QColor(QStringLiteral("#3B82F6")));
+        Zalos::Core::Platform::ScreenshotService service;
+        service.captureFromImageForTesting(frame, QStringLiteral("window"));
+
+        QQuickWindow window;
+        window.resize(640, 400);
+        window.setColor(Qt::white);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        AnnotationCanvasItem canvas;
+        canvas.setParentItem(window.contentItem());
+        canvas.setSize(QSizeF(640, 400));
+        canvas.setTool(QStringLiteral("none"));
+        canvas.setScreenshot(&service);
+        QVERIFY(!canvas.drawing());
+
+        const auto drag = [&window](const QPoint& from, const QPoint& to) {
+            QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, from);
+            QTest::mouseMove(&window, to);
+            QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, to);
+        };
+        canvas.setTool(QStringLiteral("mosaic"));
+        QVERIFY(canvas.drawing());
+        drag(QPoint(64, 40), QPoint(192, 120));
+        QCOMPARE(service.mosaicCount(), 1);
+        QCOMPARE(canvas.tool(), QStringLiteral("mosaic"));
+
+        canvas.setTool(QStringLiteral("rect"));
+        drag(QPoint(64, 40), QPoint(192, 120));
+        QVERIFY(service.annotations()->hasShapes());
+        QCOMPARE(canvas.strokeCount(), 0);
+        canvas.undo();
+        QVERIFY(!service.annotations()->hasShapes());
+        QCOMPARE(service.mosaicCount(), 1);
+
+        canvas.setTool(QStringLiteral("crop"));
+        drag(QPoint(100, 100), QPoint(104, 104));
+        QVERIFY(!service.hasCrop());
+        QCOMPARE(canvas.tool(), QStringLiteral("crop"));
+
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, QPoint(160, 100));
+        QTest::mouseMove(&window, QPoint(480, 300));
+        const QImage shown = window.grabWindow();
+        QVERIFY(!shown.isNull());
+        const auto grayAt = [&shown](double x, double y) {
+            return qGray(shown.pixel(int(x * shown.width()), int(y * shown.height())));
+        };
+        QVERIFY(grayAt(0.05, 0.05) < 140);
+        QVERIFY(grayAt(0.95, 0.95) < 140);
+        QVERIFY(grayAt(0.5, 0.5) > 200);
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, QPoint(480, 300));
+        QVERIFY(service.hasCrop());
+        QVERIFY(qAbs(service.imageWidth() - 160) <= 2);
+        QVERIFY(qAbs(service.imageHeight() - 100) <= 2);
+        QCOMPARE(canvas.tool(), QStringLiteral("none"));
+        QVERIFY(!canvas.drawing());
+    }
+
+    void testImageViewerRetryAndLazyParts() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString present = dir.filePath(QStringLiteral("present.png"));
+        QImage picture(120, 80, QImage::Format_RGB32);
+        picture.fill(Qt::yellow);
+        QVERIFY(picture.save(present));
+        const auto item = [](const QString& path) {
+            const QString url = QUrl::fromLocalFile(path).toString();
+            return QVariant(QVariantMap{{QStringLiteral("url"), url}, {QStringLiteral("thumb"), url}});
+        };
+
+        Zalos::Core::Platform::ThemeManager theme;
+        ZaloClient client;
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty(QStringLiteral("ZaloClient"), &client);
+        auto* state = engine.singletonInstance<Zalos::Core::Views::ImageViewerState*>("Zalos", "ImageViewerState");
+        QVERIFY(state != nullptr);
+        state->show(QVariantList{item(dir.filePath(QStringLiteral("absent.png"))), item(present)}, 0);
+
+        QQmlComponent component(&engine);
+        component.loadFromModule(QStringLiteral("Zalos"), QStringLiteral("ImageViewer"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QQuickWindow window;
+        window.resize(960, 720);
+        std::unique_ptr<QObject> object(component.create());
+        auto* viewer = qobject_cast<QQuickItem*>(object.get());
+        QVERIFY(viewer != nullptr);
+        viewer->setParentItem(window.contentItem());
+        viewer->setSize(QSizeF(window.width(), window.height()));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        const auto child = [viewer](const char* name) { return viewer->findChild<QQuickItem*>(QString::fromLatin1(name)); };
+        QTRY_VERIFY_WITH_TIMEOUT(child("imageViewerRetryButton") != nullptr, 3000);
+        QVERIFY(QMetaObject::invokeMethod(viewer, "retryCurrentMedia"));
+        state->setIndex(1);
+        auto* still = child("viewerStillPhoto");
+        QVERIFY(still != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(still->property("paintedWidth").toReal() > 0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(child("imageViewerRetryButton") == nullptr, 2000);
+
+        QVERIFY(child("imageViewerMultiFlick") == nullptr);
+        state->toggleSelected(0);
+        QTRY_VERIFY_WITH_TIMEOUT(child("imageViewerMultiFlick") != nullptr, 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(child("imageViewerMultiFlick")->width() > 100, 1000);
+        state->clearSelection();
+        QTRY_VERIFY_WITH_TIMEOUT(child("imageViewerMultiFlick") == nullptr, 1000);
     }
 
     void memoryTuningAndViewOwnership() {
@@ -3051,12 +3489,6 @@ private slots:
         QCOMPARE(entry->parent(), &entries);
         QCOMPARE(QJSEngine::objectOwnership(entry), QJSEngine::CppOwnership);
 
-        Zalos::Core::Views::AnnotationStrokes strokes;
-        auto* stroke = strokes.startStroke(QStringLiteral("pen"), QStringLiteral("#000000"), 1.0, 2.0);
-        QVERIFY(stroke != nullptr);
-        QCOMPARE(stroke->parent(), &strokes);
-        QCOMPARE(QJSEngine::objectOwnership(stroke), QJSEngine::CppOwnership);
-
         Zalos::Core::Platform::ShortcutMap shortcutMap;
         Zalos::Core::Views::ShortcutLayout shortcutLayout;
         shortcutLayout.setShortcuts(&shortcutMap);
@@ -3073,8 +3505,67 @@ private slots:
         QCOMPARE(QJSEngine::objectOwnership(acct), QJSEngine::CppOwnership);
     }
 
+    void testWindowStateFitsTheScreens() {
+        using Zalos::Core::Platform::WindowStateKeeper;
+        using State = WindowStateKeeper::SavedState;
+        const QList<WindowStateKeeper::ScreenArea> screens{{QRect(0, 0, 1920, 1080), QRect(0, 40, 1920, 1040)},
+                                                           {QRect(1920, 0, 1280, 720), QRect(1920, 0, 1280, 720)}};
+        const auto fit = [&screens](const QRect& rect, bool hasPosition) {
+            return WindowStateKeeper::fitToScreens(State{rect, hasPosition, false}, screens);
+        };
+        QCOMPARE(fit(QRect(100, 100, 900, 700), true).rect, QRect(100, 100, 900, 700));
+        QCOMPARE(fit(QRect(100, 0, 900, 700), true).rect, QRect(100, 40, 900, 700));
+        QCOMPARE(fit(QRect(2000, 10, 1000, 900), true).rect, QRect(2000, 0, 1000, 720));
+        QCOMPARE(fit(QRect(9000, 9000, 900, 700), true).rect, QRect(1020, 380, 900, 700));
+        QCOMPARE(fit(QRect(0, 40, 100, 100), true).rect.size(), QSize(480, 440));
+        QCOMPARE(fit(QRect(-1, -1, 5000, 5000), false).rect.size(), QSize(1920, 1040));
+        QVERIFY(!fit(QRect(-1, -1, 900, 700), false).hasPosition);
+        QVERIFY(!WindowStateKeeper::fitToScreens(State{QRect(5, 5, 900, 700), true, true}, {}).hasPosition);
+        QVERIFY(WindowStateKeeper::fitToScreens(State{QRect(5, 5, 900, 700), true, true}, screens).maximized);
+    }
+
+    void testWindowStateSavesOnlyTheNormalSize() {
+        using Zalos::Core::Platform::WindowStateKeeper;
+        QSettings().remove(QStringLiteral("window"));
+        const auto cleanup = qScopeGuard([]() { QSettings().remove(QStringLiteral("window")); });
+        const QRect normal(30, 40, 900, 700);
+        WindowStateKeeper::save(normal, QWindow::Windowed);
+        QCOMPARE(WindowStateKeeper::load().rect, normal);
+        QVERIFY(!WindowStateKeeper::load().maximized);
+        WindowStateKeeper::save(QRect(0, 0, 1920, 1080), QWindow::Maximized);
+        QCOMPARE(WindowStateKeeper::load().rect, normal);
+        QVERIFY(WindowStateKeeper::load().maximized);
+        for (const auto skipped : {QWindow::Minimized, QWindow::Hidden, QWindow::FullScreen}) {
+            WindowStateKeeper::save(QRect(1, 2, 500, 500), skipped);
+            QCOMPARE(WindowStateKeeper::load().rect, normal);
+            QVERIFY(WindowStateKeeper::load().maximized);
+        }
+        WindowStateKeeper::save(QRect(1, 2, 0, 0), QWindow::Windowed);
+        QCOMPARE(WindowStateKeeper::load().rect, normal);
+        QVERIFY(!WindowStateKeeper::load().maximized);
+    }
+
+    void testWindowStateReturnsToTheRightVisibility() {
+        using Zalos::Core::Platform::WindowStateKeeper;
+        constexpr auto automatic = QWindow::AutomaticVisibility;
+        QCOMPARE(WindowStateKeeper::activationTarget(QWindow::Hidden, QWindow::Maximized, QWindow::Windowed), QWindow::Maximized);
+        QCOMPARE(WindowStateKeeper::activationTarget(QWindow::Hidden, automatic, QWindow::Maximized), automatic);
+        QCOMPARE(WindowStateKeeper::activationTarget(QWindow::Minimized, automatic, QWindow::FullScreen), QWindow::FullScreen);
+        QCOMPARE(WindowStateKeeper::activationTarget(QWindow::Minimized, automatic, QWindow::Windowed), QWindow::Windowed);
+        QCOMPARE(WindowStateKeeper::activationTarget(QWindow::Maximized, automatic, QWindow::Windowed), QWindow::Maximized);
+        QCOMPARE(WindowStateKeeper::screenshotTarget(QWindow::Hidden, QWindow::FullScreen, QWindow::Windowed), QWindow::FullScreen);
+        QCOMPARE(WindowStateKeeper::screenshotTarget(QWindow::Maximized, automatic, QWindow::Windowed), QWindow::Maximized);
+        QCOMPARE(WindowStateKeeper::screenshotTarget(QWindow::Minimized, automatic, QWindow::Maximized), QWindow::Maximized);
+    }
+
     void testTextUtilsNextHourMs() {
         Zalos::Core::Platform::TextUtils utils;
+        const auto at = [](int hour, int minute) { return double(QDateTime(QDate(2026, 5, 4), QTime(hour, minute)).toMSecsSinceEpoch()); };
+        QCOMPARE(utils.nextHourLabel(18, at(10, 30), false), QStringLiteral("18:00 hôm nay"));
+        QCOMPARE(utils.nextHourLabel(18, at(18, 0), false), QStringLiteral("18:00 ngày mai"));
+        QCOMPARE(utils.nextHourLabel(8, at(10, 30), true), QStringLiteral("8:00 AM tomorrow"));
+        QCOMPARE(utils.nextHourLabel(18, at(10, 30), true), QStringLiteral("6:00 PM today"));
+        QVERIFY(utils.nextHourLabel(24, at(10, 30), true).isEmpty());
         QCOMPARE(utils.nextHourMs(-1), -1.0);
         QCOMPARE(utils.nextHourMs(24), -1.0);
         for (const int hour : {0, 8, 18, 23}) {

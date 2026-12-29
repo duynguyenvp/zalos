@@ -4,6 +4,7 @@
 #include "base/text_fold.h"
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 namespace Zalos::Core::Models {
 
@@ -12,23 +13,23 @@ ContactModel::ContactModel(QObject* parent)
 }
 
 QString ContactModel::idAtRow(int row) const {
-    if (row < 0 || row >= m_filteredItems.size()) return {};
-    return m_filteredItems.at(row).id;
+    if (row < 0 || row >= m_filteredIndices.size()) return {};
+    return m_allItems.at(m_filteredIndices.at(row)).id;
 }
 
 QString ContactModel::nameAtRow(int row) const {
-    if (row < 0 || row >= m_filteredItems.size()) return {};
-    return m_filteredItems.at(row).name;
+    if (row < 0 || row >= m_filteredIndices.size()) return {};
+    return m_allItems.at(m_filteredIndices.at(row)).name;
 }
 
 QString ContactModel::avatarAtRow(int row) const {
-    if (row < 0 || row >= m_filteredItems.size()) return {};
-    return m_filteredItems.at(row).avatarUrl;
+    if (row < 0 || row >= m_filteredIndices.size()) return {};
+    return m_allItems.at(m_filteredIndices.at(row)).avatarUrl;
 }
 
 bool ContactModel::isPersonAtRow(int row) const {
-    if (row < 0 || row >= m_filteredItems.size()) return false;
-    const ContactItem& item = m_filteredItems.at(row);
+    if (row < 0 || row >= m_filteredIndices.size()) return false;
+    const ContactItem& item = m_allItems.at(m_filteredIndices.at(row));
     return !item.isGroup && item.category != QLatin1String("deleted") && item.category != QLatin1String("oa");
 }
 
@@ -36,15 +37,15 @@ int ContactModel::rowCount(const QModelIndex& parent) const {
     if (parent.isValid()) {
         return 0;
     }
-    return m_filteredItems.size();
+    return m_filteredIndices.size();
 }
 
 QVariant ContactModel::data(const QModelIndex& index, int role) const {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_filteredItems.size()) {
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_filteredIndices.size()) {
         return QVariant();
     }
 
-    const auto& item = m_filteredItems.at(index.row());
+    const auto& item = m_allItems.at(m_filteredIndices.at(index.row()));
     switch (role) {
         case IdRole:
             return item.id;
@@ -121,6 +122,11 @@ void ContactModel::setSearchFilter(const QString& query) {
 }
 
 namespace {
+struct ContactRowKey {
+    QString id;
+    int src{-1};
+};
+
 QVector<int> diffContactRoles(const ContactItem& a, const ContactItem& b) {
     QVector<int> roles;
     if (a.id != b.id) roles << ContactModel::IdRole;
@@ -135,46 +141,111 @@ QVector<int> diffContactRoles(const ContactItem& a, const ContactItem& b) {
 }
 }
 
-void ContactModel::publishFiltered(QVector<ContactItem> next) {
-    ListDiffOps<ContactItem> ops;
-    ops.reset = [this](QVector<ContactItem>&& value) {
+void ContactModel::reindex() {
+    m_index.clear();
+    m_index.reserve(m_allItems.size());
+    for (int i = 0; i < m_allItems.size(); ++i) m_index.insert_or_assign(m_allItems.at(i).id, i);
+}
+
+void ContactModel::reindexFilteredRows(int first, int last) {
+    last = qMin(last, m_filteredIndices.size() - 1);
+    for (int row = qMax(first, 0); row <= last; ++row) {
+        m_filteredRow.insert_or_assign(m_allItems.at(m_filteredIndices.at(row)).id, row);
+    }
+}
+
+void ContactModel::resetFiltered(QVector<int>&& value) {
+    m_filteredIndices = std::move(value);
+    m_filteredRow.clear();
+    m_filteredRow.reserve(m_filteredIndices.size());
+    reindexFilteredRows(0, m_filteredIndices.size() - 1);
+}
+
+void ContactModel::publishFiltered(QVector<int> next, const QVector<ContactItem>* prevAll) {
+    if (m_filteredIndices.isEmpty() || next.isEmpty()) {
         beginResetModel();
-        m_filteredItems = std::move(value);
+        resetFiltered(std::move(next));
+        endResetModel();
+        return;
+    }
+    const QVector<ContactItem>& oldAll = prevAll ? *prevAll : m_allItems;
+    QVector<ContactRowKey> curKeys;
+    curKeys.reserve(m_filteredIndices.size());
+    for (int idx : m_filteredIndices) curKeys.append({oldAll.at(idx).id, idx});
+    QVector<ContactRowKey> nextKeys;
+    nextKeys.reserve(next.size());
+    for (int idx : next) nextKeys.append({m_allItems.at(idx).id, idx});
+
+    bool didReset = false;
+    ListDiffOps<ContactRowKey> ops;
+    ops.reset = [this, &next, &didReset](QVector<ContactRowKey>&&) {
+        didReset = true;
+        beginResetModel();
+        resetFiltered(std::move(next));
         endResetModel();
     };
-    ops.removeRows = [this](int first, int last, const std::function<void()>& mutate) {
+    ops.removeRows = [this, &curKeys](int first, int last, const std::function<void()>& mutate) {
         beginRemoveRows(QModelIndex(), first, last);
+        for (int row = first; row <= last; ++row) m_filteredRow.erase(curKeys.at(row).id);
         mutate();
+        m_filteredIndices.remove(first, last - first + 1);
         endRemoveRows();
     };
     ops.moveRow = [this](int from, int to, const std::function<void()>& mutate) {
         beginMoveRows(QModelIndex(), from, from, QModelIndex(), to);
         mutate();
+        m_filteredIndices.move(from, to);
         endMoveRows();
     };
-    ops.insertRows = [this](int first, int last, const std::function<void()>& mutate) {
+    ops.insertRows = [this, &curKeys](int first, int last, const std::function<void()>& mutate) {
         beginInsertRows(QModelIndex(), first, last);
         mutate();
+        const int count = last - first + 1;
+        m_filteredIndices.insert(first, count, -1);
+        for (int k = 0; k < count; ++k) m_filteredIndices[first + k] = curKeys[first + k].src;
         endInsertRows();
     };
-    ops.changed = [this](int row, const QVector<int>& roles) { emit dataChanged(index(row), index(row), roles); };
-    applyKeyedListDiff(m_filteredItems, std::move(next), diffContactRoles, ops);
+    ops.changed = [this, &curKeys](int row, const QVector<int>& roles) {
+        m_filteredIndices[row] = curKeys.at(row).src;
+        m_filteredRow.insert_or_assign(curKeys.at(row).id, row);
+        emit dataChanged(index(row), index(row), roles);
+    };
+    if (prevAll) {
+        const auto diffFn = [prevAll, this](const ContactRowKey& a, const ContactRowKey& b) {
+            return diffContactRoles(prevAll->at(a.src), m_allItems.at(b.src));
+        };
+        applyKeyedListDiff(curKeys, std::move(nextKeys), diffFn, ops);
+    } else {
+        applyKeyedListDiff(
+            curKeys, std::move(nextKeys), [](const ContactRowKey&, const ContactRowKey&) { return QVector<int>{}; }, ops);
+    }
+    if (!didReset) {
+        m_filteredIndices.resize(curKeys.size());
+        m_filteredRow.clear();
+        m_filteredRow.reserve(curKeys.size());
+        for (int row = 0; row < curKeys.size(); ++row) {
+            m_filteredIndices[row] = curKeys.at(row).src;
+            m_filteredRow.insert_or_assign(curKeys.at(row).id, row);
+        }
+    }
 }
 
-void ContactModel::applyFilter() {
-    QVector<ContactItem> next;
+void ContactModel::applyFilter(const QVector<ContactItem>* prevAll) {
+    QVector<int> next;
+    next.reserve(m_allItems.size());
     const QStringList terms = foldTerms(m_searchQuery);
     const bool hasQuery = !m_searchQuery.isEmpty();
-    for (const auto& item : m_allItems) {
+    for (int i = 0; i < m_allItems.size(); ++i) {
+        const auto& item = m_allItems.at(i);
         const bool matchesCategory = m_activeCategory.isEmpty() || (item.category == m_activeCategory);
         if (!matchesCategory) continue;
         const bool matchesSearch = !hasQuery
             || (terms.isEmpty() ? item.name.contains(m_searchQuery, Qt::CaseInsensitive)
                                 : containsAllTerms(item.foldedName, terms));
-        if (matchesSearch) next.append(item);
+        if (matchesSearch) next.append(i);
     }
 
-    publishFiltered(std::move(next));
+    publishFiltered(std::move(next), prevAll);
     emit countChanged();
 }
 
@@ -194,70 +265,21 @@ bool ContactModel::sameContacts(const QVector<ContactItem>& items) const {
     return true;
 }
 
-void ContactModel::rankNames(const QVector<ContactItem>& items) {
-    const auto collatesBefore = [](const RankedName& a, const RankedName& b) {
-        return a.name.localeAwareCompare(b.name) < 0;
-    };
-    StringSet unseen;
-    unseen.reserve(items.size());
-    for (const ContactItem& item : items) unseen.insert(item.name);
-
-    QVector<RankedName> kept;
-    kept.reserve(m_nameOrder.size());
-    bool tieKept = false;
-    for (RankedName& entry : m_nameOrder) {
-        if (!entry.tiedWithPrevious) tieKept = false;
-        if (!unseen.erase(entry.name)) continue;
-        entry.tiedWithPrevious = tieKept;
-        tieKept = true;
-        kept.append(std::move(entry));
-    }
-
-    QVector<RankedName> added;
-    added.reserve(qsizetype(unseen.size()));
-    for (const QString& name : unseen) added.append(RankedName{name, foldForSearch(name)});
-    std::sort(added.begin(), added.end(), collatesBefore);
-
-    QVector<RankedName> merged;
-    merged.reserve(kept.size() + added.size());
-    auto next = kept.begin();
-    for (RankedName& entry : added) {
-        const auto at = std::lower_bound(next, kept.end(), entry, collatesBefore);
-        std::move(next, at, std::back_inserter(merged));
-        next = at;
-        entry.tiedWithPrevious = !merged.isEmpty() && !collatesBefore(merged.constLast(), entry);
-        if (next != kept.end() && !collatesBefore(entry, *next)) next->tiedWithPrevious = true;
-        merged.append(std::move(entry));
-    }
-    std::move(next, kept.end(), std::back_inserter(merged));
-
-    int rank = 0;
-    for (RankedName& entry : merged) {
-        if (!entry.tiedWithPrevious) ++rank;
-        entry.rank = rank;
-    }
-    m_nameOrder = std::move(merged);
-}
-
-QVector<ContactItem> ContactModel::sortedByName(const QVector<ContactItem>& items) {
-    rankNames(items);
-    StringMap<const RankedName*> byName;
-    byName.reserve(m_nameOrder.size());
-    for (const RankedName& entry : std::as_const(m_nameOrder)) byName.insert_or_assign(entry.name, &entry);
-
-    QVector<std::pair<int, int>> order;
-    order.reserve(items.size());
-    for (int i = 0; i < items.size(); ++i) {
-        order.emplaceBack(denseValue(byName, items.at(i).name, static_cast<const RankedName*>(nullptr))->rank, i);
-    }
-    std::sort(order.begin(), order.end());
+QVector<ContactItem> ContactModel::sortedByName(const QVector<ContactItem>& items) const {
+    QVector<int> order(items.size());
+    for (int i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&items](int a, int b) {
+        return items.at(a).name.localeAwareCompare(items.at(b).name) < 0;
+    });
 
     QVector<ContactItem> sorted;
     sorted.reserve(items.size());
-    for (const auto& slot : std::as_const(order)) {
-        ContactItem item = items.at(slot.second);
+    for (int idx : std::as_const(order)) {
+        ContactItem item = items.at(idx);
         if (item.foldedName.isEmpty()) {
-            item.foldedName = denseValue(byName, item.name, static_cast<const RankedName*>(nullptr))->folded;
+            const int known = denseValue(m_index, item.id, -1);
+            const bool sameName = known >= 0 && m_allItems.at(known).name == item.name;
+            item.foldedName = sameName ? m_allItems.at(known).foldedName : foldForSearch(item.name);
         }
         sorted.append(std::move(item));
     }
@@ -266,45 +288,42 @@ QVector<ContactItem> ContactModel::sortedByName(const QVector<ContactItem>& item
 
 void ContactModel::setContacts(const QVector<ContactItem>& items) {
     if (sameContacts(items)) return;
-    m_allItems = sortedByName(items);
+    const QVector<ContactItem> prevAll = std::exchange(m_allItems, sortedByName(items));
+    reindex();
     recomputeCounts();
-    applyFilter();
+    applyFilter(&prevAll);
 }
 
 void ContactModel::setOnlineIds(const QSet<QString>& ids) {
-    for (auto& item : m_allItems) item.isOnline = ids.contains(item.id);
-    int runStart = -1;
-    for (int row = 0; row < m_filteredItems.size(); ++row) {
-        const bool online = ids.contains(m_filteredItems[row].id);
-        if (m_filteredItems[row].isOnline != online) {
-            m_filteredItems[row].isOnline = online;
-            if (runStart < 0) runStart = row;
-        } else if (runStart >= 0) {
-            emit dataChanged(index(runStart), index(row - 1), {IsOnlineRole});
-            runStart = -1;
+    QVector<bool> changedAll(m_allItems.size(), false);
+    for (int i = 0; i < m_allItems.size(); ++i) {
+        ContactItem& item = m_allItems[i];
+        const bool online = ids.contains(item.id);
+        if (item.isOnline != online) {
+            item.isOnline = online;
+            changedAll[i] = true;
         }
     }
-    if (runStart >= 0) {
-        emit dataChanged(index(runStart), index(m_filteredItems.size() - 1), {IsOnlineRole});
-    }
+    const QList<int> roles{IsOnlineRole};
+    forEachMarkedRun(
+        m_filteredIndices.size(), [&](int row) { return changedAll.at(m_filteredIndices.at(row)); },
+        [&](int first, int last) { emit dataChanged(index(first), index(last), roles); });
 }
 
 void ContactModel::setOnline(const QString& id, bool online) {
-    for (auto& item : m_allItems) {
-        if (item.id == id) item.isOnline = online;
-    }
-    for (int row = 0; row < m_filteredItems.size(); ++row) {
-        if (m_filteredItems[row].id != id || m_filteredItems[row].isOnline == online) continue;
-        m_filteredItems[row].isOnline = online;
-        emit dataChanged(index(row), index(row), {IsOnlineRole});
-    }
+    const int i = denseValue(m_index, id, -1);
+    if (i < 0 || m_allItems[i].isOnline == online) return;
+    m_allItems[i].isOnline = online;
+    const int row = denseValue(m_filteredRow, id, -1);
+    if (row >= 0) emit dataChanged(index(row), index(row), {IsOnlineRole});
 }
 
 void ContactModel::clearAll() {
     beginResetModel();
     m_allItems.clear();
-    m_filteredItems.clear();
-    m_nameOrder.clear();
+    m_filteredIndices.clear();
+    m_index.clear();
+    m_filteredRow.clear();
     m_friendCount = 0;
     m_groupCount = 0;
     m_inviteCount = 0;

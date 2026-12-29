@@ -74,6 +74,9 @@ class MessageRowItem : public DrawnItem {
     Q_PROPERTY(qreal partOpacity READ partOpacity NOTIFY partOpacityChanged FINAL)
     Q_PROPERTY(bool timeHovered READ timeHovered NOTIFY timeHoveredChanged FINAL)
     Q_PROPERTY(bool hovered READ hovered NOTIFY hoveredChanged FINAL)
+    Q_PROPERTY(bool rowSelectionMode READ rowSelectionMode WRITE setRowSelectionMode NOTIFY rowSelectionModeChanged FINAL)
+    Q_PROPERTY(bool rowSelected READ rowSelected WRITE setRowSelected NOTIFY rowSelectedChanged FINAL)
+    Q_PROPERTY(bool selectionSelectable READ selectionSelectable WRITE setSelectionSelectable NOTIFY selectionSelectableChanged FINAL)
 
 public:
     enum class Zone : quint8 { None, Avatar, Sender, Quote, Body, Link, Time };
@@ -109,67 +112,67 @@ public:
     Q_INVOKABLE bool isSelectableAt(qreal x, qreal y) const;
 
     bool drawn() const { return m_drawn; }
-    void setDrawn(bool value) { assign(m_drawn, value, &MessageRowItem::drawnChanged); }
+    void setDrawn(bool value) { assignText(m_drawn, value, &MessageRowItem::drawnChanged); }
     bool authorRight() const { return m_authorRight; }
-    void setAuthorRight(bool value) { assign(m_authorRight, value, &MessageRowItem::authorRightChanged); }
+    void setAuthorRight(bool value) { assignText(m_authorRight, value, &MessageRowItem::authorRightChanged); }
     qreal maxBubble() const;
-    void setMaxBubble(qreal value) { assign(m_maxBubble, value, &MessageRowItem::maxBubbleChanged); }
+    void setMaxBubble(qreal value) { assignLayout(m_maxBubble, value, &MessageRowItem::maxBubbleChanged); }
     QString text() const { return m_text; }
-    void setText(const QString& value) { assign(m_text, value, &MessageRowItem::textChanged); }
+    void setText(const QString& value) { assignText(m_text, value, &MessageRowItem::textChanged); }
     QString richText() const { return m_richText; }
-    void setRichText(const QString& value) { assign(m_richText, value, &MessageRowItem::richTextChanged); }
+    void setRichText(const QString& value) { assignText(m_richText, value, &MessageRowItem::richTextChanged); }
     bool hasRichMarkup() const { return m_hasRichMarkup; }
-    void setHasRichMarkup(bool value) { assign(m_hasRichMarkup, value, &MessageRowItem::hasRichMarkupChanged); }
+    void setHasRichMarkup(bool value) { assignText(m_hasRichMarkup, value, &MessageRowItem::hasRichMarkupChanged); }
     int jumboEmojiSize() const { return m_jumboEmojiSize; }
-    void setJumboEmojiSize(int value) { assign(m_jumboEmojiSize, value, &MessageRowItem::jumboEmojiSizeChanged); }
+    void setJumboEmojiSize(int value) { assignText(m_jumboEmojiSize, value, &MessageRowItem::jumboEmojiSizeChanged); }
     bool isRecalled() const { return m_isRecalled; }
-    void setIsRecalled(bool value) { assign(m_isRecalled, value, &MessageRowItem::isRecalledChanged); }
+    void setIsRecalled(bool value) { assignText(m_isRecalled, value, &MessageRowItem::isRecalledChanged); }
     QString recallText() const { return m_recallText; }
-    void setRecallText(const QString& value) { assign(m_recallText, value, &MessageRowItem::recallTextChanged); }
+    void setRecallText(const QString& value) { assignText(m_recallText, value, &MessageRowItem::recallTextChanged); }
     QString authorAvatar() const { return m_authorAvatar; }
-    void setAuthorAvatar(const QString& value) { assign(m_authorAvatar, value, &MessageRowItem::authorAvatarChanged); }
+    void setAuthorAvatar(const QString& value) { assignLayout(m_authorAvatar, value, &MessageRowItem::authorAvatarChanged); }
     QString authorName() const { return m_authorName; }
-    void setAuthorName(const QString& value) { assign(m_authorName, value, &MessageRowItem::authorNameChanged); }
+    void setAuthorName(const QString& value) { assignLayout(m_authorName, value, &MessageRowItem::authorNameChanged); }
     QString senderId() const { return m_senderId; }
-    void setSenderId(const QString& value) { assign(m_senderId, value, &MessageRowItem::senderIdChanged); }
+    void setSenderId(const QString& value) { assignLayout(m_senderId, value, &MessageRowItem::senderIdChanged); }
     QString senderLabel() const { return m_senderLabel; }
-    void setSenderLabel(const QString& value) { assign(m_senderLabel, value, &MessageRowItem::senderLabelChanged); }
+    void setSenderLabel(const QString& value) { assignLayout(m_senderLabel, value, &MessageRowItem::senderLabelChanged); }
     bool firstInGroup() const { return m_firstInGroup; }
-    void setFirstInGroup(bool value) { assign(m_firstInGroup, value, &MessageRowItem::firstInGroupChanged); }
+    void setFirstInGroup(bool value) { assignLayout(m_firstInGroup, value, &MessageRowItem::firstInGroupChanged); }
     bool lastInGroup() const { return m_lastInGroup; }
-    void setLastInGroup(bool value) { assign(m_lastInGroup, value, &MessageRowItem::lastInGroupChanged); }
+    void setLastInGroup(bool value) { assignLayout(m_lastInGroup, value, &MessageRowItem::lastInGroupChanged); }
     bool showStatus() const { return m_showStatus; }
-    void setShowStatus(bool value) { assign(m_showStatus, value, &MessageRowItem::showStatusChanged); }
+    void setShowStatus(bool value) { assignLayout(m_showStatus, value, &MessageRowItem::showStatusChanged); }
     bool isMine() const { return m_isMine; }
-    void setIsMine(bool value) { assign(m_isMine, value, &MessageRowItem::isMineChanged); }
+    void setIsMine(bool value) { assignLayout(m_isMine, value, &MessageRowItem::isMineChanged); }
     QString dateText() const { return m_dateText; }
-    void setDateText(const QString& value) { assign(m_dateText, value, &MessageRowItem::dateTextChanged); }
+    void setDateText(const QString& value) { assignLayout(m_dateText, value, &MessageRowItem::dateTextChanged); }
     bool quoteShown() const { return m_quoteShown; }
-    void setQuoteShown(bool value) { assign(m_quoteShown, value, &MessageRowItem::quoteShownChanged); }
+    void setQuoteShown(bool value) { assignText(m_quoteShown, value, &MessageRowItem::quoteShownChanged); }
     bool quoteOpens() const { return m_quoteOpens; }
-    void setQuoteOpens(bool value) { assign(m_quoteOpens, value, &MessageRowItem::quoteOpensChanged); }
+    void setQuoteOpens(bool value) { assignLayout(m_quoteOpens, value, &MessageRowItem::quoteOpensChanged); }
     QString quoteSender() const { return m_quoteSender; }
-    void setQuoteSender(const QString& value) { assign(m_quoteSender, value, &MessageRowItem::quoteSenderChanged); }
+    void setQuoteSender(const QString& value) { assignLayout(m_quoteSender, value, &MessageRowItem::quoteSenderChanged); }
     QString quoteDisplayText() const { return m_quoteDisplayText; }
-    void setQuoteDisplayText(const QString& value) { assign(m_quoteDisplayText, value, &MessageRowItem::quoteDisplayTextChanged); }
+    void setQuoteDisplayText(const QString& value) { assignText(m_quoteDisplayText, value, &MessageRowItem::quoteDisplayTextChanged); }
     QString reaction() const { return m_reaction; }
-    void setReaction(const QString& value) { assign(m_reaction, value, &MessageRowItem::reactionChanged); }
+    void setReaction(const QString& value) { assignLayout(m_reaction, value, &MessageRowItem::reactionChanged); }
     bool searchHit() const { return m_searchHit; }
-    void setSearchHit(bool value) { assign(m_searchHit, value, &MessageRowItem::searchHitChanged); }
+    void setSearchHit(bool value) { assignPaint(m_searchHit, value, &MessageRowItem::searchHitChanged); }
     bool bodyHidden() const { return m_bodyHidden; }
-    void setBodyHidden(bool value) { assign(m_bodyHidden, value, &MessageRowItem::bodyHiddenChanged); }
+    void setBodyHidden(bool value) { assignPaint(m_bodyHidden, value, &MessageRowItem::bodyHiddenChanged); }
     QString timeText() const { return m_footer.timeText; }
-    void setTimeText(const QString& value) { assign(m_footer.timeText, value, &MessageRowItem::timeTextChanged); }
+    void setTimeText(const QString& value) { assignLayout(m_footer.timeText, value, &MessageRowItem::timeTextChanged); }
     QString statusText() const { return m_footer.statusText; }
-    void setStatusText(const QString& value) { assign(m_footer.statusText, value, &MessageRowItem::statusTextChanged); }
+    void setStatusText(const QString& value) { assignLayout(m_footer.statusText, value, &MessageRowItem::statusTextChanged); }
     QColor statusColor() const { return m_footer.statusColor; }
-    void setStatusColor(const QColor& value) { assign(m_footer.statusColor, value, &MessageRowItem::statusColorChanged); }
+    void setStatusColor(const QColor& value) { assignPaint(m_footer.statusColor, value, &MessageRowItem::statusColorChanged); }
     bool seenSlot() const { return m_footer.seenSlot; }
-    void setSeenSlot(bool value) { assign(m_footer.seenSlot, value, &MessageRowItem::seenSlotChanged); }
+    void setSeenSlot(bool value) { assignLayout(m_footer.seenSlot, value, &MessageRowItem::seenSlotChanged); }
     int seenCount() const { return m_footer.seenCount; }
-    void setSeenCount(int value) { assign(m_footer.seenCount, value, &MessageRowItem::seenCountChanged); }
+    void setSeenCount(int value) { assignLayout(m_footer.seenCount, value, &MessageRowItem::seenCountChanged); }
     bool footerHosted() const { return m_footerHosted; }
-    void setFooterHosted(bool value) { assign(m_footerHosted, value, &MessageRowItem::footerHostedChanged); }
+    void setFooterHosted(bool value) { assignLayout(m_footerHosted, value, &MessageRowItem::footerHostedChanged); }
     qreal shiftX() const { return m_shiftX; }
     void setShiftX(qreal value) { move(m_shiftX, value, &MessageRowItem::shiftXChanged); }
     qreal shiftY() const { return m_shiftY; }
@@ -178,17 +181,24 @@ public:
     void setContentOpacity(qreal value) { move(m_contentOpacity, value, &MessageRowItem::contentOpacityChanged); }
 
     bool framed() const { return m_framed; }
-    void setFramed(bool value) { assign(m_framed, value, &MessageRowItem::framedChanged); }
+    void setFramed(bool value) { assignText(m_framed, value, &MessageRowItem::framedChanged); }
     bool bubbleHidden() const { return m_bubbleHidden; }
-    void setBubbleHidden(bool value) { assign(m_bubbleHidden, value, &MessageRowItem::bubbleHiddenChanged); }
+    void setBubbleHidden(bool value) { assignLayout(m_bubbleHidden, value, &MessageRowItem::bubbleHiddenChanged); }
     bool bareBody() const { return m_bareBody; }
-    void setBareBody(bool value) { assign(m_bareBody, value, &MessageRowItem::bareBodyChanged); }
+    void setBareBody(bool value) { assignLayout(m_bareBody, value, &MessageRowItem::bareBodyChanged); }
     bool underMedia() const { return m_underMedia; }
-    void setUnderMedia(bool value) { assign(m_underMedia, value, &MessageRowItem::underMediaChanged); }
+    void setUnderMedia(bool value) { assignLayout(m_underMedia, value, &MessageRowItem::underMediaChanged); }
     bool textShown() const { return m_textShown; }
-    void setTextShown(bool value) { assign(m_textShown, value, &MessageRowItem::textShownChanged); }
+    void setTextShown(bool value) { assignText(m_textShown, value, &MessageRowItem::textShownChanged); }
     bool dimmed() const { return m_dimmed; }
     void setDimmed(bool value);
+
+    bool rowSelectionMode() const { return m_selectionMode; }
+    void setRowSelectionMode(bool value) { assignPaint(m_selectionMode, value, &MessageRowItem::rowSelectionModeChanged); }
+    bool rowSelected() const { return m_selected; }
+    void setRowSelected(bool value) { assignPaint(m_selected, value, &MessageRowItem::rowSelectedChanged); }
+    bool selectionSelectable() const { return m_selectionSelectable; }
+    void setSelectionSelectable(bool value) { assignPaint(m_selectionSelectable, value, &MessageRowItem::selectionSelectableChanged); }
 
     QQuickItem* unreadPart() const { return m_hosted[UnreadPart].data(); }
     void setUnreadPart(QQuickItem* item) { host(UnreadPart, item); }
@@ -266,9 +276,17 @@ signals:
     void quoteClicked();
     void linkClicked(const QString& link);
     void menuClicked(qreal x, qreal y);
+    void textClicked();
+    void textDoubleClicked(qreal x, qreal y);
+    void textDragged(qreal fromX, qreal fromY, qreal toX, qreal toY);
+    void rowSelectionModeChanged();
+    void rowSelectedChanged();
+    void selectionSelectableChanged();
+    void rowSelectionToggled();
 
 protected:
     bool ready() const override { return isComponentComplete() && (m_drawn || m_wasDrawn); }
+    void markThemeDirty() override;
     void measure() override;
     void repaint() override;
     bool animating() const override { return m_dim.running(); }
@@ -277,6 +295,8 @@ protected:
     void hoverMoveEvent(QHoverEvent* event) override;
     void hoverLeaveEvent(QHoverEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseUngrabEvent() override;
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) override;
@@ -284,6 +304,36 @@ protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private:
+    template <typename T, typename V>
+    bool assignText(T& field, const V& value, void (MessageRowItem::*changed)()) {
+        if (field == value) return false;
+        field = value;
+        m_textDirty = true;
+        m_layoutDirty = true;
+        refresh();
+        emit (this->*changed)();
+        return true;
+    }
+
+    template <typename T, typename V>
+    bool assignLayout(T& field, const V& value, void (MessageRowItem::*changed)()) {
+        if (field == value) return false;
+        field = value;
+        m_layoutDirty = true;
+        refresh();
+        emit (this->*changed)();
+        return true;
+    }
+
+    template <typename T, typename V>
+    bool assignPaint(T& field, const V& value, void (MessageRowItem::*changed)()) {
+        if (field == value) return false;
+        field = value;
+        repaint();
+        emit (this->*changed)();
+        return true;
+    }
+
     void move(qreal& field, qreal value, void (MessageRowItem::*changed)());
 
     enum HostedPart : quint8 { UnreadPart, HeadPart, MediaPart, BodyPart, NotePart, PlainPart, HostedCount };
@@ -302,9 +352,11 @@ private:
     void placeAvatar();
     void setHovered(bool hovered);
     void trackHover(const QPointF& position);
+    void endTextPress();
     void setZone(Zone zone);
     void paintContent(QSGNode* parent, qreal dpr) const;
     void paintDate(QSGNode* parent, qreal dpr) const;
+    void paintSelectionOverlay(QSGNode* parent, qreal dpr) const;
 
     AvatarItem* m_avatar{nullptr};
     TextBlock m_body;
@@ -353,11 +405,21 @@ private:
     qreal m_contentOpacity{1.0};
     Zone m_zone{Zone::None};
     Zone m_pressedZone{Zone::None};
+    QPointF m_textPressPoint;
     bool m_menuPressed{false};
+    bool m_textPressed{false};
+    bool m_textDragging{false};
+    bool m_textPressedTwice{false};
     bool m_footerHosted{false};
     bool m_wasDrawn{false};
     bool m_hovered{false};
     bool m_contentDirty{true};
+    bool m_textDirty{true};
+    bool m_layoutDirty{true};
+    bool m_selectionMode{false};
+    bool m_selected{false};
+    bool m_selectionSelectable{false};
+    bool m_selectionPressed{false};
 };
 
 }

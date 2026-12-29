@@ -44,18 +44,12 @@ void PollOptionView::apply(const QVariantMap& map) {
     const QVariantList voters = map.value(QStringLiteral("voters")).toList();
     resizeObjects(m_voters, this, voters.size());
     for (qsizetype i = 0; i < voters.size(); ++i) m_voters[i]->apply(voters.at(i).toMap());
-    const QVariantList preview = map.value(QStringLiteral("preview")).toList();
-    resizeObjects(m_preview, this, preview.size());
-    for (qsizetype i = 0; i < preview.size(); ++i) m_preview[i]->apply(preview.at(i).toMap());
+    m_preview = map.value(QStringLiteral("preview")).toList();
     emit changed();
 }
 
 QQmlListProperty<PollVoterView> PollOptionView::voters() {
     return QQmlListProperty<PollVoterView>(this, &m_voters, &listCount<PollVoterView>, &listAt<PollVoterView>);
-}
-
-QQmlListProperty<PollVoterView> PollOptionView::preview() {
-    return QQmlListProperty<PollVoterView>(this, &m_preview, &listCount<PollVoterView>, &listAt<PollVoterView>);
 }
 
 PollView::PollView(QObject* parent) : QObject(parent) {}

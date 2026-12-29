@@ -39,7 +39,7 @@ void PeerVideoDecoder::decode(bool isKey, const QString& codec, const QByteArray
     }
     stream.waitingForKey = false;
     bool damaged = false;
-    const QVideoFrame frame = stream.decoder->decode(data, &damaged);
+    const Media::ZVideoFrame frame = stream.decoder->decode(data, &damaged);
     if (damaged) emit keyFrameNeeded(QStringLiteral("decode"), src);
     if (frame.isValid()) emit frameDecoded(frame, src);
 }

@@ -1,6 +1,7 @@
 #include "annotation_canvas_item.h"
 
 #include "platform/avatar_image_provider.h"
+#include "platform/theme_manager.h"
 #include "media/media_utils.h"
 #include "network/guarded_network_access_manager.h"
 #include "network/safe_network_access_manager.h"
@@ -11,11 +12,15 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QCursor>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QImageReader>
 #include <QLineF>
+#include <QMouseEvent>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
@@ -27,13 +32,16 @@
 #include <QTransform>
 #include <QUrl>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace Zalos::Core::Views {
 
 using Platform::AvatarImageProvider;
+using Platform::ThemeManager;
 
 namespace {
 
@@ -44,84 +52,65 @@ constexpr qint64 kMaxExportPixels = 64LL * 1024 * 1024;
 constexpr int kMaxExportSide = 8192;
 constexpr int kMaxSourceSide = 16384;
 
-StrokeData snapshotStroke(const Views::AnnotationStroke* stroke, const QFont& textFont) {
-    StrokeData out;
-    if (!stroke) return out;
-    out.color = QColor(stroke->color());
-    if (!out.color.isValid()) out.color = QColor(0xFF, 0x3B, 0x30);
-    const QString type = stroke->type();
-    if (type == QLatin1String("pen")) {
-        out.kind = StrokeData::Kind::Pen;
-        const int n = stroke->pointCount();
-        out.points.reserve(n);
-        for (int i = 0; i < n; ++i) {
-            out.points.append(QPointF(stroke->pointX(i), stroke->pointY(i)));
-        }
-    } else if (type == QLatin1String("rect")) {
-        out.kind = StrokeData::Kind::Rect;
-        out.rect = QRectF(stroke->x(), stroke->y(), stroke->w(), stroke->h());
-    } else if (type == QLatin1String("arrow")) {
-        out.kind = StrokeData::Kind::Arrow;
-        out.p1 = QPointF(stroke->x1(), stroke->y1());
-        out.p2 = QPointF(stroke->x2(), stroke->y2());
-    } else if (type == QLatin1String("text")) {
-        out.kind = StrokeData::Kind::Text;
-        out.text = stroke->text();
-        out.p1 = QPointF(stroke->x(), stroke->y());
-        out.textFont = textFont;
-    }
-    return out;
+std::optional<StrokeData::Kind> strokeKindFor(const QString& tool) {
+    if (tool == QLatin1String("pen")) return StrokeData::Kind::Pen;
+    if (tool == QLatin1String("rect")) return StrokeData::Kind::Rect;
+    if (tool == QLatin1String("arrow")) return StrokeData::Kind::Arrow;
+    return std::nullopt;
 }
 
-void drawStroke(QPainter& painter, const StrokeData& s) {
-    if (s.kind == StrokeData::Kind::Invalid) return;
-    const QPen pen(s.color, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+bool isRegionTool(const QString& tool) {
+    return tool == QLatin1String("mosaic") || tool == QLatin1String("crop");
+}
+
+QColor strokeColorFor(const QString& hex) {
+    const QColor color(hex);
+    return color.isValid() ? color : QColor(0xFF, 0x3B, 0x30);
+}
+
+void drawStroke(QPainter& painter, const StrokeData& s, const QSizeF& target) {
+    if (s.points.isEmpty() || s.frame.isEmpty()) return;
+    const QPointF first = s.points.constFirst();
+    const QPointF last = s.points.constLast();
+    painter.save();
+    painter.scale(target.width() / s.frame.width(), target.height() / s.frame.height());
+    painter.setPen(QPen(s.color, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
     switch (s.kind) {
     case StrokeData::Kind::Pen:
-        if (s.points.size() > 1) {
-            painter.setPen(pen);
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPolyline(s.points.constData(), int(s.points.size()));
-        }
+        if (s.points.size() > 1) painter.drawPolyline(s.points.constData(), int(s.points.size()));
         break;
     case StrokeData::Kind::Rect:
-        if (s.rect.width() > 0.0 || s.rect.height() > 0.0) {
-            painter.setPen(pen);
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRect(s.rect);
-        }
+        if (first != last) painter.drawRect(QRectF(first, last).normalized());
         break;
     case StrokeData::Kind::Arrow: {
-        if (QLineF(s.p1, s.p2).length() < 1.0) break;
-        painter.setPen(pen);
-        painter.setBrush(Qt::NoBrush);
-        painter.drawLine(s.p1, s.p2);
+        if (QLineF(first, last).length() < 1.0) break;
+        painter.drawLine(first, last);
         constexpr qreal kHeadLength = 14.0;
         constexpr qreal kHalfAngle = 3.14159265358979323846 / 6.0;
-        const qreal angle = std::atan2(s.p2.y() - s.p1.y(), s.p2.x() - s.p1.x());
+        const qreal angle = std::atan2(last.y() - first.y(), last.x() - first.x());
         QPolygonF head;
         head.reserve(3);
-        head << s.p2
-             << QPointF(s.p2.x() - kHeadLength * std::cos(angle - kHalfAngle),
-                        s.p2.y() - kHeadLength * std::sin(angle - kHalfAngle))
-             << QPointF(s.p2.x() - kHeadLength * std::cos(angle + kHalfAngle),
-                        s.p2.y() - kHeadLength * std::sin(angle + kHalfAngle));
+        head << last
+             << QPointF(last.x() - kHeadLength * std::cos(angle - kHalfAngle),
+                        last.y() - kHeadLength * std::sin(angle - kHalfAngle))
+             << QPointF(last.x() - kHeadLength * std::cos(angle + kHalfAngle),
+                        last.y() - kHeadLength * std::sin(angle + kHalfAngle));
         painter.setPen(Qt::NoPen);
         painter.setBrush(s.color);
         painter.drawPolygon(head);
         break;
     }
-    case StrokeData::Kind::Text:
-        if (!s.text.isEmpty()) {
-            painter.setFont(s.textFont);
-            painter.setPen(s.color);
-            painter.setBrush(Qt::NoBrush);
-            painter.drawText(s.p1, s.text);
-        }
-        break;
-    case StrokeData::Kind::Invalid:
+    case StrokeData::Kind::Text: {
+        QFont font(QStringLiteral("sans-serif"));
+        font.setBold(true);
+        font.setPixelSize(16);
+        painter.setFont(font);
+        painter.drawText(first, s.text);
         break;
     }
+    }
+    painter.restore();
 }
 
 QString resolveLocalSourcePath(const QString& sourceUrl, bool* isRemoteHttp) {
@@ -193,14 +182,7 @@ bool compositeAndSave(const QImage& loadedBase,
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     painter.drawImage(QRectF(0.0, 0.0, outW, outH), loadedBase);
-    if (!strokes.isEmpty()) {
-        if (itemSize.width() > 0.0 && itemSize.height() > 0.0) {
-            painter.scale(qreal(outW) / itemSize.width(), qreal(outH) / itemSize.height());
-        }
-        for (const StrokeData& s : strokes) {
-            drawStroke(painter, s);
-        }
-    }
+    for (const StrokeData& s : strokes) drawStroke(painter, s, QSizeF(outW, outH));
     painter.end();
 
     const int normAngle = ((qRound(rotationAngle) % 360) + 360) % 360;
@@ -227,137 +209,267 @@ void postToGui(const std::function<void()>& fn) {
     QMetaObject::invokeMethod(app, fn, Qt::QueuedConnection);
 }
 
-void deliverExportResult(const QPointer<AnnotationCanvasItem>& self,
-                         quint64 gen,
-                         quint64 currentGen,
-                         const QString& action,
-                         const QString& outputPath,
-                         const QString& destinationUrl,
-                         bool ok,
-                         const std::function<void()>& onComplete) {
-    if (!self || gen != currentGen) {
-        if (self) onComplete();
-        if (ok && action == QLatin1String("compose")) QFile::remove(outputPath);
-        return;
-    }
-    onComplete();
-    emit self->exportFinished(action, outputPath, destinationUrl, ok);
 }
 
-}
-
-AnnotationCanvasItem::AnnotationCanvasItem(QQuickItem* parent)
-    : QQuickPaintedItem(parent),
-      m_textFont(QStringLiteral("sans-serif")) {
+AnnotationCanvasItem::AnnotationCanvasItem(QQuickItem* parent) : QQuickPaintedItem(parent) {
     setOpaquePainting(false);
     setRenderTarget(QQuickPaintedItem::Image);
     setAntialiasing(true);
-    m_textFont.setBold(true);
-    m_textFont.setPixelSize(16);
+    setAcceptTouchEvents(false);
 }
 
 AnnotationCanvasItem::~AnnotationCanvasItem() {
     ++m_cancelGen;
 }
 
-void AnnotationCanvasItem::setStrokes(Zalos::Core::Views::AnnotationStrokes* strokes) {
-    if (m_strokes == strokes) return;
-    if (m_strokes) disconnect(m_strokes, nullptr, this, nullptr);
-    m_strokes = strokes;
-    if (m_strokes) {
-        connect(m_strokes, &Views::AnnotationStrokes::changed, this, [this]() {
-            m_backingDirty = true;
-            update();
-        });
+void AnnotationCanvasItem::setScreenshot(Platform::ScreenshotService* service) {
+    if (m_screenshot == service) return;
+    cancelDrag();
+    if (m_screenshot) disconnect(m_screenshot->annotations(), nullptr, this, nullptr);
+    m_screenshot = service;
+    if (service) {
+        releaseBackingImage();
+        const auto* shapes = service->annotations();
+        const auto repaint = [this]() { update(); };
+        connect(shapes, &Platform::ScreenshotAnnotationModel::stateChanged, this, repaint);
+        connect(shapes, &Platform::ScreenshotAnnotationModel::placementChanged, this, repaint);
+        connect(shapes, &QAbstractItemModel::dataChanged, this, repaint);
+        connect(shapes, &QAbstractItemModel::rowsInserted, this, repaint);
+        connect(shapes, &QAbstractItemModel::rowsRemoved, this, repaint);
+        connect(shapes, &QAbstractItemModel::modelReset, this, repaint);
     }
-    m_backingDirty = true;
-    emit strokesChanged();
+    updateDrawing();
+    emit screenshotChanged();
     update();
 }
 
-void AnnotationCanvasItem::setActiveStroke(Zalos::Core::Views::AnnotationStroke* stroke) {
-    if (m_activeStroke == stroke) return;
-    if (m_activeStroke) disconnect(m_activeStroke, nullptr, this, nullptr);
-    m_activeStroke = stroke;
-    if (m_activeStroke) {
-        connect(m_activeStroke, &Views::AnnotationStroke::changed, this, [this]() {
-            update();
-        });
+void AnnotationCanvasItem::setAnnotating(bool value) {
+    if (m_annotating == value) return;
+    m_annotating = value;
+    updateDrawing();
+    emit annotatingChanged();
+}
+
+void AnnotationCanvasItem::setTool(const QString& value) {
+    if (m_tool == value) return;
+    cancelDrag();
+    m_tool = value;
+    updateDrawing();
+    emit toolChanged();
+}
+
+void AnnotationCanvasItem::setStrokeColor(const QString& value) {
+    if (m_strokeColor == value) return;
+    m_strokeColor = value;
+    emit strokeColorChanged();
+}
+
+void AnnotationCanvasItem::updateDrawing() {
+    const bool active = m_screenshot ? m_tool != QLatin1String("none") : m_annotating;
+    if (active) setCursor(m_tool == QLatin1String("text") ? Qt::IBeamCursor : Qt::CrossCursor);
+    else unsetCursor();
+    if (m_drawing == active) return;
+    if (!active) cancelDrag();
+    m_drawing = active;
+    setAcceptedMouseButtons(active ? Qt::LeftButton : Qt::NoButton);
+    emit drawingChanged();
+}
+
+void AnnotationCanvasItem::mousePressEvent(QMouseEvent* event) {
+    if (!usable()) return;
+    setKeepMouseGrab(true);
+    if (m_tool == QLatin1String("text")) {
+        m_textAnchor = event->position();
+        m_textFrame = size();
+        emit textRequested();
+        return;
     }
-    emit activeStrokeChanged();
+    const QPointF pos = normalized(event->position());
+    if (m_screenshot) {
+        if (isRegionTool(m_tool)) {
+            m_drag = Drag::Region;
+            m_regionStart = QPointF(std::clamp(pos.x(), 0.0, 1.0), std::clamp(pos.y(), 0.0, 1.0));
+            m_regionEnd = m_regionStart;
+        } else {
+            m_drag = Drag::Shape;
+            m_screenshot->annotations()->beginShape(m_tool, pos.x(), pos.y(), m_strokeColor);
+        }
+        return;
+    }
+    const std::optional<StrokeData::Kind> kind = strokeKindFor(m_tool);
+    if (!kind) return;
+    m_drag = Drag::Stroke;
+    m_activeStroke = StrokeData{*kind, strokeColorFor(m_strokeColor), size(), {event->position()}, {}};
+    if (*kind != StrokeData::Kind::Pen) m_activeStroke->points.append(event->position());
+}
+
+void AnnotationCanvasItem::mouseMoveEvent(QMouseEvent* event) {
+    if (m_drag == Drag::None || !usable()) return;
+    const QPointF pos = normalized(event->position());
+    if (m_drag == Drag::Shape) {
+        if (m_screenshot) m_screenshot->annotations()->extendShape(pos.x(), pos.y());
+        return;
+    }
+    if (m_drag == Drag::Region) m_regionEnd = QPointF(std::clamp(pos.x(), 0.0, 1.0), std::clamp(pos.y(), 0.0, 1.0));
+    else extendStroke(pos);
+    update();
+}
+
+void AnnotationCanvasItem::extendStroke(const QPointF& pos) {
+    if (!m_activeStroke) return;
+    const QPointF point(pos.x() * m_activeStroke->frame.width(), pos.y() * m_activeStroke->frame.height());
+    if (m_activeStroke->kind != StrokeData::Kind::Pen) {
+        m_activeStroke->points.last() = point;
+    } else if ((point - m_activeStroke->points.constLast()).manhattanLength() >= 2.0) {
+        m_activeStroke->points.append(point);
+    }
+}
+
+void AnnotationCanvasItem::mouseReleaseEvent(QMouseEvent*) {
+    setKeepMouseGrab(false);
+    switch (std::exchange(m_drag, Drag::None)) {
+    case Drag::Region:
+        finishRegion();
+        break;
+    case Drag::Shape:
+        if (m_screenshot) m_screenshot->annotations()->endShape();
+        break;
+    case Drag::Stroke:
+        if (m_activeStroke) m_strokes.append(*std::exchange(m_activeStroke, std::nullopt));
+        strokesEdited();
+        break;
+    case Drag::None:
+        break;
+    }
+}
+
+void AnnotationCanvasItem::mouseUngrabEvent() {
+    setKeepMouseGrab(false);
+    cancelDrag();
+}
+
+void AnnotationCanvasItem::cancelDrag() {
+    const Drag drag = std::exchange(m_drag, Drag::None);
+    if (drag == Drag::None) return;
+    m_activeStroke.reset();
+    if (drag == Drag::Shape && m_screenshot) m_screenshot->annotations()->endShape();
+    update();
+}
+
+void AnnotationCanvasItem::finishRegion() {
+    const QRectF area = selection();
+    update();
+    if (!m_screenshot || area.width() * width() < 6.0 || area.height() * height() < 6.0) return;
+    if (m_tool == QLatin1String("mosaic")) {
+        m_screenshot->addMosaicRect(area.x(), area.y(), area.width(), area.height());
+    } else {
+        m_screenshot->applyCrop(area.x(), area.y(), area.width(), area.height());
+        setTool(QStringLiteral("none"));
+    }
+}
+
+void AnnotationCanvasItem::addText(const QString& text) {
+    const QString note = text.trimmed();
+    if (note.isEmpty() || m_textFrame.isEmpty()) return;
+    if (m_screenshot) {
+        auto* shapes = m_screenshot->annotations();
+        shapes->beginShape(QStringLiteral("text"), m_textAnchor.x() / m_textFrame.width(),
+                           m_textAnchor.y() / m_textFrame.height(), m_strokeColor);
+        shapes->endShape(note);
+        return;
+    }
+    m_strokes.append(StrokeData{StrokeData::Kind::Text, strokeColorFor(m_strokeColor), m_textFrame, {m_textAnchor}, note});
+    strokesEdited();
+}
+
+void AnnotationCanvasItem::undo() {
+    if (m_screenshot) {
+        m_screenshot->undoEdit();
+    } else if (!m_strokes.isEmpty()) {
+        m_strokes.removeLast();
+        strokesEdited();
+    }
+}
+
+void AnnotationCanvasItem::clearStrokes() {
+    if (m_drag == Drag::Stroke) cancelDrag();
+    if (m_strokes.isEmpty()) return;
+    m_strokes.clear();
+    strokesEdited();
+}
+
+void AnnotationCanvasItem::strokesEdited() {
+    m_backingDirty = true;
+    emit strokeCountChanged();
     update();
 }
 
 void AnnotationCanvasItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) {
     QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
-    if (newGeometry.size() != oldGeometry.size()) {
-        m_backingDirty = true;
-        update();
-    }
+    if (newGeometry.size() != oldGeometry.size()) update();
 }
 
 void AnnotationCanvasItem::itemChange(ItemChange change, const ItemChangeData& value) {
     QQuickPaintedItem::itemChange(change, value);
-    if (change == ItemVisibleHasChanged && !value.boolValue) {
-        m_backingImage = QImage();
-        m_backingLogicalSize = QSizeF();
-        m_backingDirty = true;
-    } else if (change == ItemSceneChange || change == ItemDevicePixelRatioHasChanged) {
-        m_backingDirty = true;
-        update();
-    }
+    if (change == ItemVisibleHasChanged && !value.boolValue) releaseBackingImage();
+    else if (change == ItemSceneChange || change == ItemDevicePixelRatioHasChanged) update();
 }
 
-QVector<StrokeData> AnnotationCanvasItem::snapshotStrokes() const {
-    QVector<StrokeData> snapshot;
-    if (!m_strokes) return snapshot;
-    const int n = m_strokes->count();
-    snapshot.reserve(n);
-    for (int i = 0; i < n; ++i) {
-        if (const auto* stroke = m_strokes->at(i)) {
-            snapshot.append(snapshotStroke(stroke, m_textFont));
-        }
-    }
-    return snapshot;
+void AnnotationCanvasItem::releaseBackingImage() {
+    m_backingImage = QImage();
+    m_backingDirty = true;
 }
 
-void AnnotationCanvasItem::rebuildBackingImage(const QSize& pixelSize, const QSizeF& logicalSize, qreal dpr) {
-    if (!m_strokes || m_strokes->count() == 0 || pixelSize.isEmpty()
-        || logicalSize.width() <= 0.0 || logicalSize.height() <= 0.0) {
-        m_backingImage = QImage();
-        m_backingLogicalSize = QSizeF();
-        m_backingDpr = dpr;
-        m_backingDirty = false;
-        return;
-    }
-
-    if (m_backingImage.size() != pixelSize || m_backingImage.format() != QImage::Format_ARGB32_Premultiplied) {
-        m_backingImage = QImage(pixelSize, QImage::Format_ARGB32_Premultiplied);
-    }
-    if (m_backingImage.isNull()) {
-        m_backingDirty = false;
-        return;
-    }
-    m_backingImage.fill(Qt::transparent);
-
-    QPainter cachePainter(&m_backingImage);
-    cachePainter.setRenderHint(QPainter::Antialiasing, true);
-    cachePainter.setRenderHint(QPainter::TextAntialiasing, true);
-    cachePainter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    cachePainter.scale(qreal(pixelSize.width()) / logicalSize.width(),
-                       qreal(pixelSize.height()) / logicalSize.height());
-
-    const int n = m_strokes->count();
-    for (int i = 0; i < n; ++i) {
-        if (const auto* stroke = m_strokes->at(i)) {
-            drawStroke(cachePainter, snapshotStroke(stroke, m_textFont));
-        }
-    }
-    cachePainter.end();
-
-    m_backingLogicalSize = logicalSize;
-    m_backingDpr = dpr;
+void AnnotationCanvasItem::rebuildBackingImage(const QSize& pixelSize) {
+    if (m_backingImage.size() != pixelSize) m_backingImage = QImage(pixelSize, QImage::Format_ARGB32_Premultiplied);
     m_backingDirty = false;
+    if (m_backingImage.isNull()) return;
+    m_backingImage.fill(Qt::transparent);
+    QPainter painter(&m_backingImage);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+    for (const StrokeData& s : std::as_const(m_strokes)) drawStroke(painter, s, QSizeF(pixelSize));
+}
+
+void AnnotationCanvasItem::paintSelection(QPainter& painter) const {
+    const QRectF area = selection();
+    const QRectF box = QRectF(area.x() * width(), area.y() * height(), area.width() * width(), area.height() * height()).toRect();
+    if (box.width() <= 2.0 || box.height() <= 2.0) return;
+
+    const ThemeManager* theme = ThemeManager::s_instance;
+    const bool mosaic = m_tool == QLatin1String("mosaic");
+    const qreal ratio = theme ? theme->uiScale() : 1.0;
+    if (!mosaic) {
+        const QColor scrim(0, 0, 0, 0x99);
+        painter.fillRect(QRectF(0.0, 0.0, width(), box.top()), scrim);
+        painter.fillRect(QRectF(0.0, box.bottom(), width(), height() - box.bottom()), scrim);
+        painter.fillRect(QRectF(0.0, box.top(), box.left(), box.height()), scrim);
+        painter.fillRect(QRectF(box.right(), box.top(), width() - box.right(), box.height()), scrim);
+    }
+    const QColor accent = theme ? theme->accentColor() : QColor(0x00, 0x68, 0xFF);
+    const QColor warningTint = theme ? theme->warningTintColor() : QColor(0xF5, 0x9E, 0x0B, 51);
+    painter.fillRect(box, mosaic ? warningTint : QColor(0x00, 0x68, 0xFF, 0x22));
+    painter.setPen(QPen(mosaic ? QColor(0xF5, 0x9E, 0x0B) : accent, 2.0, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(box.adjusted(1.0, 1.0, -1.0, -1.0));
+
+    const QString sizeText = QStringLiteral("%1 × %2")
+                                 .arg(std::max(1, qRound(area.width() * m_screenshot->imageWidth())))
+                                 .arg(std::max(1, qRound(area.height() * m_screenshot->imageHeight())));
+    QFont font;
+    if (theme) font.setFamily(theme->systemFontFamily().isEmpty() ? theme->appFontFamily() : theme->systemFontFamily());
+    font.setPixelSize(std::max(8, qRound(11.0 * ratio)));
+    const QFontMetricsF metrics(font);
+    const QSizeF labelSize(std::ceil(metrics.horizontalAdvance(sizeText)) + 10.0 * ratio, std::ceil(metrics.height()) + 4.0 * ratio);
+    const qreal gap = 4.0 * ratio;
+    const qreal x = std::max(0.0, std::min(box.left(), box.right() - labelSize.width()));
+    const qreal y = box.top() > labelSize.height() + 6.0 * ratio ? box.top() - labelSize.height() - gap : box.top() + gap;
+    const QRectF label(QPointF(x, y), labelSize);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 0xCC));
+    painter.drawRoundedRect(label, gap, gap);
+    painter.setPen(Qt::white);
+    painter.setFont(font);
+    painter.drawText(label, Qt::AlignCenter, sizeText);
 }
 
 void AnnotationCanvasItem::paint(QPainter* painter) {
@@ -366,26 +478,26 @@ void AnnotationCanvasItem::paint(QPainter* painter) {
     const qreal h = height();
     if (w <= 0.0 || h <= 0.0) return;
 
-    const qreal dpr = window() ? qMax<qreal>(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
-    const QSize targetPx(qMax(1, static_cast<int>(std::ceil(w * dpr))),
-                         qMax(1, static_cast<int>(std::ceil(h * dpr))));
-    const int committedCount = m_strokes ? m_strokes->count() : 0;
+    if (m_screenshot) {
+        const auto* shapes = m_screenshot->annotations();
+        const QSize rs = shapes->renderedSize();
+        if (rs.width() > 0 && rs.height() > 0) {
+            painter->save();
+            painter->scale(w / qreal(rs.width()), h / qreal(rs.height()));
+            shapes->paintOnto(*painter, true);
+            painter->restore();
+        }
+        if (m_drag == Drag::Region) paintSelection(*painter);
+        return;
+    }
 
-    if (committedCount == 0) {
-        if (!m_backingImage.isNull()) {
-            m_backingImage = QImage();
-            m_backingLogicalSize = QSizeF();
-        }
-        m_backingDirty = false;
+    if (m_strokes.isEmpty()) {
+        releaseBackingImage();
     } else {
-        const bool sizeChanged = m_backingImage.isNull()
-                                 || m_backingImage.size() != targetPx
-                                 || !qFuzzyCompare(m_backingDpr, dpr)
-                                 || !qFuzzyCompare(m_backingLogicalSize.width(), w)
-                                 || !qFuzzyCompare(m_backingLogicalSize.height(), h);
-        if (m_backingDirty || sizeChanged) {
-            rebuildBackingImage(targetPx, QSizeF(w, h), dpr);
-        }
+        const qreal dpr = window() ? qMax<qreal>(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
+        const QSize pixelSize(qMax(1, static_cast<int>(std::ceil(w * dpr))),
+                              qMax(1, static_cast<int>(std::ceil(h * dpr))));
+        if (m_backingDirty || m_backingImage.size() != pixelSize) rebuildBackingImage(pixelSize);
         if (!m_backingImage.isNull()) {
             painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
             painter->drawImage(QRectF(0.0, 0.0, w, h), m_backingImage);
@@ -393,21 +505,15 @@ void AnnotationCanvasItem::paint(QPainter* painter) {
     }
 
     if (m_activeStroke) {
-        painter->setRenderHint(QPainter::Antialiasing, true);
-        painter->setRenderHint(QPainter::TextAntialiasing, true);
-        drawStroke(*painter, snapshotStroke(m_activeStroke, m_textFont));
+        painter->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
+        drawStroke(*painter, *m_activeStroke, QSizeF(w, h));
     }
 }
 
-void AnnotationCanvasItem::beginExport() {
-    const bool wasExporting = m_inFlightExports > 0;
-    ++m_inFlightExports;
-    if (!wasExporting) emit exportingChanged();
-}
-
-void AnnotationCanvasItem::completeExport() {
-    if (m_inFlightExports > 0) --m_inFlightExports;
-    if (m_inFlightExports == 0) emit exportingChanged();
+void AnnotationCanvasItem::finishExport(const QPointer<AnnotationCanvasItem>& self, quint64 gen, const QString& action,
+                                        const QString& outputPath, const QString& destinationUrl, bool ok) {
+    if (self && gen == self->m_cancelGen) emit self->exportFinished(action, outputPath, destinationUrl, ok);
+    else if (ok && action == QLatin1String("compose")) QFile::remove(outputPath);
 }
 
 void AnnotationCanvasItem::cancelPendingExports() {
@@ -424,8 +530,7 @@ void AnnotationCanvasItem::exportAnnotatedImage(const QString& action,
         return;
     }
 
-    const QVector<StrokeData> snapshot = snapshotStrokes();
-    beginExport();
+    const QVector<StrokeData> snapshot = m_strokes;
     const quint64 gen = m_cancelGen;
     const QSizeF itemSize(width(), height());
     const QPointer<AnnotationCanvasItem> self(this);
@@ -443,19 +548,14 @@ void AnnotationCanvasItem::exportAnnotatedImage(const QString& action,
                     ok = compositeAndSave(base, snapshot, itemSize, rotationAngle, outputPath);
                 }
                 postToGui([self, gen, action, outputPath, destinationUrl, ok]() {
-                    deliverExportResult(self, gen, self ? self->m_cancelGen : 0, action, outputPath, destinationUrl, ok,
-                                        [self]() { self->completeExport(); });
+                    finishExport(self, gen, action, outputPath, destinationUrl, ok);
                 });
                 return;
             }
 
             if (isRemoteHttp && UrlPolicy::isWebUrl(QUrl(sourceUrl))) {
                 postToGui([self, gen, action, sourceUrl, outputPath, destinationUrl, snapshot, itemSize, rotationAngle]() {
-                    if (!self) return;
-                    if (gen != self->m_cancelGen) {
-                        self->completeExport();
-                        return;
-                    }
+                    if (!self || gen != self->m_cancelGen) return;
                     self->fetchRemoteAndExport(gen, action, sourceUrl, outputPath, destinationUrl,
                                                snapshot, itemSize, rotationAngle);
                 });
@@ -463,8 +563,7 @@ void AnnotationCanvasItem::exportAnnotatedImage(const QString& action,
             }
 
             postToGui([self, gen, action, outputPath, destinationUrl]() {
-                deliverExportResult(self, gen, self ? self->m_cancelGen : 0, action, outputPath, destinationUrl, false,
-                                    [self]() { self->completeExport(); });
+                finishExport(self, gen, action, outputPath, destinationUrl, false);
             });
         });
 }
@@ -502,7 +601,6 @@ void AnnotationCanvasItem::fetchRemoteAndExport(quint64 gen,
             if (!self || gen != self->m_cancelGen) {
                 reply->abort();
                 reply->deleteLater();
-                if (self) self->completeExport();
                 return;
             }
             auto tooLarge = std::make_shared<bool>(false);
@@ -522,19 +620,13 @@ void AnnotationCanvasItem::fetchRemoteAndExport(quint64 gen,
             QObject::connect(reply, &QNetworkReply::finished, reply,
                              [self, reply, tooLarge, gen, action, outputPath, destinationUrl, snapshot, itemSize, rotationAngle]() {
                 reply->deleteLater();
-                if (!self) return;
-                if (gen != self->m_cancelGen) {
-                    self->completeExport();
-                    return;
-                }
+                if (!self || gen != self->m_cancelGen) return;
                 if (*tooLarge || reply->bytesAvailable() > kMaxExportBytes || reply->error() != QNetworkReply::NoError) {
-                    self->completeExport();
                     emit self->exportFinished(action, outputPath, destinationUrl, false);
                     return;
                 }
                 const QByteArray bytes = reply->readAll();
                 if (bytes.isEmpty() || bytes.size() > kMaxExportBytes) {
-                    self->completeExport();
                     emit self->exportFinished(action, outputPath, destinationUrl, false);
                     return;
                 }
@@ -549,16 +641,13 @@ void AnnotationCanvasItem::fetchRemoteAndExport(quint64 gen,
                             ok = compositeAndSave(base, snapshot, itemSize, rotationAngle, outputPath);
                         }
                         postToGui([self, gen, action, outputPath, destinationUrl, ok]() {
-                            deliverExportResult(self, gen, self ? self->m_cancelGen : 0, action, outputPath, destinationUrl, ok,
-                                                [self]() { self->completeExport(); });
+                            finishExport(self, gen, action, outputPath, destinationUrl, ok);
                         });
                     });
             });
         },
         [self, gen, action, outputPath, destinationUrl](const QString&, QNetworkReply::NetworkError) {
-            if (!self) return;
-            self->completeExport();
-            if (gen != self->m_cancelGen) return;
+            if (!self || gen != self->m_cancelGen) return;
             emit self->exportFinished(action, outputPath, destinationUrl, false);
         });
 }

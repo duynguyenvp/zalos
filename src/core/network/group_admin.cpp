@@ -114,22 +114,20 @@ void GroupAdmin::copyLinkFor(const QString& groupId) {
         notice(t("Cần kết nối tới Zalo để sao chép link nhóm", "Connect to Zalo to copy the group link"));
         return;
     }
-    QPointer<GroupAdmin> self(this);
-    s->fetchGroupLink(groupId, [self](bool ok, const QJsonValue& data, const QString& e, int code) {
-        if (!self) return;
+    s->fetchGroupLink(groupId, whileCurrent([this](bool ok, const QJsonValue& data, const QString& e, int code) {
         if (!ok) {
-            self->notice(self->t("Không lấy được link nhóm: ", "Could not get the group link: ") + self->err(e, code));
+            notice(t("Không lấy được link nhóm: ", "Could not get the group link: ") + err(e, code));
             return;
         }
         const QJsonObject o = data.toObject();
         const QString link = o.value("link").toString();
         if (o.value("enabled").toInt() != 1 || link.isEmpty()) {
-            self->notice(self->t("Link nhóm đang tắt", "The group link is off"));
+            notice(t("Link nhóm đang tắt", "The group link is off"));
             return;
         }
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(link);
-        self->notice(self->t("Đã sao chép link nhóm", "Group link copied"));
-    });
+        notice(t("Đã sao chép link nhóm", "Group link copied"));
+    }));
 }
 
 void GroupAdmin::rememberSettings(const QString& groupId, const QJsonObject& setting) {
@@ -231,8 +229,10 @@ void GroupAdmin::openManage(const QString& groupId, const QString& focus) {
     m_link = {};
     m_pending = {};
     m_pendingLoaded = false;
+    m_pendingFailed = false;
     m_blocked = {};
     m_blockedLoaded = false;
+    m_blockedFailed = false;
     emit manageChanged();
     emit linkChanged();
     emit settingsChanged();
@@ -257,6 +257,8 @@ void GroupAdmin::reload() {
     if (m_hooks.groupChanged) m_hooks.groupChanged(m_groupId);
     loadLink();
     if (canAdminister()) {
+        m_pendingFailed = false;
+        m_blockedFailed = false;
         loadPending();
         loadBlocked();
     }
@@ -361,26 +363,24 @@ void GroupAdmin::setSetting(const QString& key, bool value) {
     m_settings.insert(groupId, next);
     ++m_settingsRevision;
     emit settingsChanged();
-    QPointer<GroupAdmin> self(this);
-    s->updateGroupSettings(groupId, next, [self, groupId, next, gen](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self) return;
+    s->updateGroupSettings(groupId, next, whileCurrent([this, groupId, next, gen](bool ok, const QJsonValue&, const QString& e, int code) {
         if (!ok) {
-            self->notice(self->t("Không đổi được cài đặt nhóm: ", "Could not change the group setting: ") + self->err(e, code));
-            if (gen == self->m_settingGen.value(groupId)) {
-                if (self->m_confirmedSettings.contains(groupId))
-                    self->m_settings.insert(groupId, self->m_confirmedSettings.value(groupId));
-                ++self->m_settingsRevision;
-                emit self->settingsChanged();
+            notice(t("Không đổi được cài đặt nhóm: ", "Could not change the group setting: ") + err(e, code));
+            if (gen == m_settingGen.value(groupId)) {
+                if (m_confirmedSettings.contains(groupId))
+                    m_settings.insert(groupId, m_confirmedSettings.value(groupId));
+                ++m_settingsRevision;
+                emit settingsChanged();
             }
             return;
         }
-        self->m_confirmedSettings.insert(groupId, next);
-        if (gen == self->m_settingGen.value(groupId) && self->m_settings.value(groupId) != next) {
-            self->m_settings.insert(groupId, next);
-            ++self->m_settingsRevision;
-            emit self->settingsChanged();
+        m_confirmedSettings.insert(groupId, next);
+        if (gen == m_settingGen.value(groupId) && m_settings.value(groupId) != next) {
+            m_settings.insert(groupId, next);
+            ++m_settingsRevision;
+            emit settingsChanged();
         }
-    });
+    }));
 }
 
 void GroupAdmin::loadPending() {
@@ -389,11 +389,21 @@ void GroupAdmin::loadPending() {
     const quint64 gen = m_generation;
     QPointer<GroupAdmin> self(this);
     const QString groupId = m_groupId;
-    s->fetchPendingMembers(groupId, [self, gen, groupId](bool ok, const QJsonValue& data, const QString&, int) {
+    s->fetchPendingMembers(groupId, [self, gen, groupId](bool ok, const QJsonValue& data, const QString& e, int code) {
         if (!self || gen != self->m_generation) return;
-        self->applyPending(ok ? data.toObject() : QJsonObject{});
-        if (ok) self->setPendingCount(groupId, int(self->m_pending.size()));
+        if (ok) {
+            self->applyPending(data.toObject());
+            self->setPendingCount(groupId, int(self->m_pending.size()));
+            return;
+        }
+        self->m_pendingFailed = true;
+        emit self->pendingChanged();
+        if (!self->m_blockedFailed) self->noticeListFailed(e, code);
     });
+}
+
+void GroupAdmin::noticeListFailed(const QString& error, int code) {
+    notice(t("Không tải được danh sách của nhóm: ", "Couldn't load the group's lists: ") + err(error, code));
 }
 
 void GroupAdmin::applyPending(const QJsonObject& data) {
@@ -406,6 +416,7 @@ void GroupAdmin::applyPending(const QJsonObject& data) {
     }
     m_pending = list;
     m_pendingLoaded = true;
+    m_pendingFailed = false;
     emit pendingChanged();
 }
 
@@ -413,28 +424,26 @@ void GroupAdmin::reviewRequest(const QString& memberId, bool approve) {
     ZaloSession* s = session();
     if (!s || memberId.isEmpty() || !canAdminister()) return;
     const QString groupId = m_groupId;
-    QPointer<GroupAdmin> self(this);
     s->reviewPendingMembers(groupId, {memberId}, approve,
-        [self, groupId, memberId, approve](bool ok, const QJsonValue& data, const QString& e, int code) {
-            if (!self) return;
+        whileCurrent([this, groupId, memberId, approve](bool ok, const QJsonValue& data, const QString& e, int code) {
             const int status = ok ? data.toObject().value(memberId).toInt(0) : -1;
             if (!ok || (status != 0 && status != 170 && status != 178)) {
-                const QString why = !ok ? self->err(e, code)
-                                        : status == 166 ? self->t("không đủ quyền", "insufficient permission")
-                                                        : self->err(QString(), status);
-                self->notice(self->t("Không xử lý được yêu cầu tham gia: ", "Could not handle the join request: ") + why);
+                const QString why = !ok ? err(e, code)
+                                        : status == 166 ? t("không đủ quyền", "insufficient permission")
+                                                        : err(QString(), status);
+                notice(t("Không xử lý được yêu cầu tham gia: ", "Could not handle the join request: ") + why);
                 return;
             }
-            if (groupId != self->m_groupId) return;
+            if (groupId != m_groupId) return;
             QVariantList rest;
-            for (const QVariant& v : std::as_const(self->m_pending)) {
+            for (const QVariant& v : std::as_const(m_pending)) {
                 if (v.toMap().value("id").toString() != memberId) rest.append(v);
             }
-            self->m_pending = rest;
-            emit self->pendingChanged();
-            self->setPendingCount(groupId, int(rest.size()));
-            if (approve && self->m_hooks.groupChanged) self->m_hooks.groupChanged(groupId);
-        });
+            m_pending = rest;
+            emit pendingChanged();
+            setPendingCount(groupId, int(rest.size()));
+            if (approve && m_hooks.groupChanged) m_hooks.groupChanged(groupId);
+        }));
 }
 
 void GroupAdmin::reviewAll(bool approve) {
@@ -443,16 +452,14 @@ void GroupAdmin::reviewAll(bool approve) {
     QStringList ids;
     for (const QVariant& v : std::as_const(m_pending)) ids << v.toMap().value("id").toString();
     const QString groupId = m_groupId;
-    QPointer<GroupAdmin> self(this);
-    s->reviewPendingMembers(groupId, ids, approve, [self, groupId, approve](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self) return;
+    s->reviewPendingMembers(groupId, ids, approve, whileCurrent([this, groupId, approve](bool ok, const QJsonValue&, const QString& e, int code) {
         if (!ok) {
-            self->notice(self->t("Không xử lý được yêu cầu tham gia: ", "Could not handle the join requests: ") + self->err(e, code));
+            notice(t("Không xử lý được yêu cầu tham gia: ", "Could not handle the join requests: ") + err(e, code));
             return;
         }
-        if (approve && self->m_hooks.groupChanged) self->m_hooks.groupChanged(groupId);
-        if (groupId == self->m_groupId) self->loadPending();
-    });
+        if (approve && m_hooks.groupChanged) m_hooks.groupChanged(groupId);
+        if (groupId == m_groupId) loadPending();
+    }));
 }
 
 void GroupAdmin::loadBlocked() {
@@ -460,9 +467,15 @@ void GroupAdmin::loadBlocked() {
     if (!s) return;
     const quint64 gen = m_generation;
     QPointer<GroupAdmin> self(this);
-    s->fetchBlockedMembers(m_groupId, 1, 200, [self, gen](bool ok, const QJsonValue& data, const QString&, int) {
+    s->fetchBlockedMembers(m_groupId, 1, 200, [self, gen](bool ok, const QJsonValue& data, const QString& e, int code) {
         if (!self || gen != self->m_generation) return;
-        self->applyBlocked(ok ? data.toObject() : QJsonObject{});
+        if (ok) {
+            self->applyBlocked(data.toObject());
+            return;
+        }
+        self->m_blockedFailed = true;
+        emit self->blockedChanged();
+        if (!self->m_pendingFailed) self->noticeListFailed(e, code);
     });
 }
 
@@ -478,26 +491,25 @@ void GroupAdmin::applyBlocked(const QJsonObject& data) {
     }
     m_blocked = list;
     m_blockedLoaded = true;
+    m_blockedFailed = false;
     emit blockedChanged();
 }
 
 void GroupAdmin::setBlocked(const QString& groupId, const QString& memberId, bool blocked) {
     ZaloSession* s = session();
     if (!s || groupId.isEmpty() || memberId.isEmpty()) return;
-    QPointer<GroupAdmin> self(this);
     s->setMembersBlocked(groupId, {memberId}, blocked,
-        [self, groupId, memberId, blocked](bool ok, const QJsonValue&, const QString& e, int code) {
-            if (!self) return;
+        whileCurrent([this, groupId, memberId, blocked](bool ok, const QJsonValue&, const QString& e, int code) {
             if (!ok) {
-                self->notice((blocked ? self->t("Không chặn được thành viên: ", "Could not block the member: ")
-                                      : self->t("Không bỏ chặn được: ", "Could not unblock: ")) + self->err(e, code));
+                notice((blocked ? t("Không chặn được thành viên: ", "Could not block the member: ")
+                                : t("Không bỏ chặn được: ", "Could not unblock: ")) + err(e, code));
                 return;
             }
-            self->notice(blocked ? self->t("Đã chặn khỏi nhóm", "Blocked from the group")
-                                 : self->t("Đã bỏ chặn", "Unblocked"));
-            if (self->m_hooks.groupChanged) self->m_hooks.groupChanged(groupId);
-            if (groupId == self->m_groupId) self->loadBlocked();
-        });
+            notice(blocked ? t("Đã chặn khỏi nhóm", "Blocked from the group")
+                           : t("Đã bỏ chặn", "Unblocked"));
+            if (m_hooks.groupChanged) m_hooks.groupChanged(groupId);
+            if (groupId == m_groupId) loadBlocked();
+        }));
 }
 
 void GroupAdmin::openJoin(const QString& link) {
@@ -530,17 +542,16 @@ void GroupAdmin::previewLink(const QString& raw) {
     }
     m_preview = {{"link", link}, {"loading", true}};
     emit joinChanged();
-    QPointer<GroupAdmin> self(this);
-    s->fetchGroupLinkInfo(link, 1, [self, link](bool ok, const QJsonValue& data, const QString& e, int code) {
-        if (!self || self->m_preview.value("link").toString() != link) return;
+    s->fetchGroupLinkInfo(link, 1, whileCurrent([this, link](bool ok, const QJsonValue& data, const QString& e, int code) {
+        if (m_preview.value("link").toString() != link) return;
         if (!ok) {
-            self->m_preview = {{"link", link},
-                               {"error", self->t("Không mở được link nhóm: ", "Could not open the group link: ") + self->err(e, code)}};
-            emit self->joinChanged();
+            m_preview = {{"link", link},
+                         {"error", t("Không mở được link nhóm: ", "Could not open the group link: ") + err(e, code)}};
+            emit joinChanged();
             return;
         }
-        self->applyPreview(link, data.toObject());
-    });
+        applyPreview(link, data.toObject());
+    }));
 }
 
 void GroupAdmin::applyPreview(const QString& link, const QJsonObject& g) {
@@ -579,31 +590,29 @@ void GroupAdmin::join() {
     }
     m_preview.insert("joining", true);
     emit joinChanged();
-    QPointer<GroupAdmin> self(this);
-    s->joinGroupLink(link, [self, link](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self) return;
-        const QVariantMap p = self->m_preview;
+    s->joinGroupLink(link, whileCurrent([this, link](bool ok, const QJsonValue&, const QString& e, int code) {
+        const QVariantMap p = m_preview;
         const bool current = p.value("link").toString() == link;
         if (!ok && code != 178 && code != 240) {
             if (current) {
-                self->m_preview.remove("joining");
-                self->m_preview.insert("error", self->t("Không tham gia được nhóm: ", "Could not join the group: ") + self->err(e, code));
-                emit self->joinChanged();
+                m_preview.remove("joining");
+                m_preview.insert("error", t("Không tham gia được nhóm: ", "Could not join the group: ") + err(e, code));
+                emit joinChanged();
             }
             return;
         }
         const QString groupId = p.value("groupId").toString();
         if ((p.value("needsApproval").toBool() || code == 240) && code != 178) {
-            self->notice(self->t("Đã gửi yêu cầu tham gia. Chờ trưởng hoặc phó nhóm duyệt.",
-                                 "Join request sent. Waiting for the group's owner or deputies."));
+            notice(t("Đã gửi yêu cầu tham gia. Chờ trưởng hoặc phó nhóm duyệt.",
+                     "Join request sent. Waiting for the group's owner or deputies."));
         } else {
-            self->notice(self->t("Đã tham gia nhóm", "Joined the group"));
-            if (self->m_hooks.groupChanged && !groupId.isEmpty()) self->m_hooks.groupChanged(groupId);
-            if (self->m_hooks.openGroup && !groupId.isEmpty())
-                self->m_hooks.openGroup(groupId, p.value("name").toString(), p.value("avatar").toString());
+            notice(t("Đã tham gia nhóm", "Joined the group"));
+            if (m_hooks.groupChanged && !groupId.isEmpty()) m_hooks.groupChanged(groupId);
+            if (m_hooks.openGroup && !groupId.isEmpty())
+                m_hooks.openGroup(groupId, p.value("name").toString(), p.value("avatar").toString());
         }
-        if (current) self->closeJoin();
-    });
+        if (current) closeJoin();
+    }));
 }
 
 QStringList GroupAdmin::invitedGroups(const QJsonObject& data, QStringList* failed) {
@@ -619,24 +628,22 @@ QStringList GroupAdmin::invitedGroups(const QJsonObject& data, QStringList* fail
 void GroupAdmin::inviteToGroups(const QString& userId, const QStringList& groupIds) {
     ZaloSession* s = session();
     if (!s || userId.isEmpty() || groupIds.isEmpty()) return;
-    QPointer<GroupAdmin> self(this);
-    s->inviteToGroups(userId, groupIds, [self, groupIds](bool ok, const QJsonValue& data, const QString& e, int code) {
-        if (!self) return;
+    s->inviteToGroups(userId, groupIds, whileCurrent([this, groupIds](bool ok, const QJsonValue& data, const QString& e, int code) {
         if (!ok) {
-            self->notice(self->t("Không thêm được vào nhóm: ", "Could not add to the groups: ") + self->err(e, code));
+            notice(t("Không thêm được vào nhóm: ", "Could not add to the groups: ") + err(e, code));
             return;
         }
         QStringList failed;
         const QStringList done = invitedGroups(data.toObject(), &failed);
         for (const QString& id : done) {
-            if (self->m_hooks.groupChanged) self->m_hooks.groupChanged(id);
+            if (m_hooks.groupChanged) m_hooks.groupChanged(id);
         }
         if (failed.isEmpty())
-            self->notice(self->t("Đã thêm vào %1 nhóm", "Added to %1 group(s)").arg(done.isEmpty() ? groupIds.size() : done.size()));
+            notice(t("Đã thêm vào %1 nhóm", "Added to %1 group(s)").arg(done.isEmpty() ? groupIds.size() : done.size()));
         else
-            self->notice(self->t("Đã thêm vào %1 nhóm, %2 nhóm không thêm được", "Added to %1 group(s), %2 failed")
-                             .arg(done.size()).arg(failed.size()));
-    });
+            notice(t("Đã thêm vào %1 nhóm, %2 nhóm không thêm được", "Added to %1 group(s), %2 failed")
+                       .arg(done.size()).arg(failed.size()));
+    }));
 }
 
 void GroupAdmin::finishCreate(bool ok, const QString& message) {

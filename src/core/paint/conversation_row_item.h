@@ -163,7 +163,7 @@ private:
     QFont timeFont() const;
     QFont subtitleFont() const;
     QColor tagFill() const;
-    void paintContent(QSGNode* root, qreal dpr) const;
+    void paintContent(QSGNode* root, const Parts& parts, qreal dpr) const;
 
     AvatarItem* m_avatar{nullptr};
     QString m_name;

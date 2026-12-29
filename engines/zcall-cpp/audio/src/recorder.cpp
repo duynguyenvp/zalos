@@ -68,6 +68,7 @@ void Recorder::openFile() {
     }
     m_dataBytes = 0;
     m_framesSinceHeader = 0;
+    m_playedSinceMic = 0;
     m_played.clear();
     writeHeader(false);
     logLine("record: started " + m_path);
@@ -104,12 +105,18 @@ void Recorder::played(const int16_t* pcm, int samples) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_file || samples <= 0) return;
     m_played.emplace_back(pcm, pcm + samples);
-    while (m_played.size() > kMaxPlayedFrames) m_played.pop_front();
+    const bool micSilent = m_playedSinceMic >= kMaxPlayedFrames;
+    if (!micSilent) ++m_playedSinceMic;
+    while (m_played.size() > kMaxPlayedFrames) {
+        if (micSilent) writeFrame(m_played.front());
+        m_played.pop_front();
+    }
 }
 
 void Recorder::mic(const int16_t* pcm, int samples) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_file || samples <= 0) return;
+    m_playedSinceMic = 0;
     std::vector<int16_t> out(static_cast<size_t>(samples));
     std::vector<int16_t> far;
     if (!m_played.empty()) {
@@ -121,8 +128,12 @@ void Recorder::mic(const int16_t* pcm, int samples) {
         if (static_cast<size_t>(i) < far.size()) sum += far[static_cast<size_t>(i)];
         out[static_cast<size_t>(i)] = static_cast<int16_t>(std::clamp<int32_t>(sum, -32768, 32767));
     }
-    std::fwrite(out.data(), 2, out.size(), m_file);
-    m_dataBytes += static_cast<uint32_t>(samples) * 2;
+    writeFrame(out);
+}
+
+void Recorder::writeFrame(const std::vector<int16_t>& pcm) {
+    std::fwrite(pcm.data(), 2, pcm.size(), m_file);
+    m_dataBytes += static_cast<uint32_t>(pcm.size()) * 2;
     if (++m_framesSinceHeader >= kHeaderEveryFrames) {
         m_framesSinceHeader = 0;
         writeHeader(false);

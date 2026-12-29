@@ -139,6 +139,11 @@ public:
     Q_INVOKABLE void deleteAutoReply(qint64 id);
 
     void reset();
+    void shrinkPools() {
+        m_catalogs.shrink();
+        m_products.shrink();
+        m_autoReplies.shrink();
+    }
     void retranslate();
 
 signals:

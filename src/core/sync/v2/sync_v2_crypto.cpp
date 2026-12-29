@@ -3,7 +3,12 @@
 
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
+#include <openssl/opensslv.h>
 #include <openssl/sha.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#include <openssl/core_names.h>
+#include <openssl/params.h>
+#endif
 
 #include <cstring>
 #include <memory>
@@ -26,9 +31,58 @@ constexpr char kVersionByte = 0x01;
 
 using PkeyCtx = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
 using Pkey = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
-using CipherCtx = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+
+struct ThreadCryptoContexts {
+    EVP_CIPHER_CTX* cipher = nullptr;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_KDF* hkdf = nullptr;
+    EVP_KDF_CTX* kdf = nullptr;
+#endif
+    ~ThreadCryptoContexts() {
+        if (cipher) EVP_CIPHER_CTX_free(cipher);
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+        if (kdf) EVP_KDF_CTX_free(kdf);
+        if (hkdf) EVP_KDF_free(hkdf);
+#endif
+    }
+    EVP_CIPHER_CTX* ensureCipher() {
+        if (!cipher) cipher = EVP_CIPHER_CTX_new();
+        else EVP_CIPHER_CTX_reset(cipher);
+        return cipher;
+    }
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_KDF_CTX* ensureHkdf() {
+        if (!hkdf) hkdf = EVP_KDF_fetch(nullptr, "HKDF", nullptr);
+        if (!hkdf) return nullptr;
+        if (!kdf) kdf = EVP_KDF_CTX_new(hkdf);
+        else EVP_KDF_CTX_reset(kdf);
+        return kdf;
+    }
+#endif
+};
+
+ThreadCryptoContexts& threadCrypto() {
+    thread_local ThreadCryptoContexts ctx;
+    return ctx;
+}
 
 bool hkdfSha256(const QByteArray& ikm, const QByteArray& salt, const QByteArray& info, unsigned char* out) {
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_KDF_CTX* ctx = threadCrypto().ensureHkdf();
+    if (!ctx) return false;
+    static char kDigest[] = "SHA256";
+    OSSL_PARAM params[5] = {
+        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, kDigest, 0),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, const_cast<char*>(ikm.constData()),
+                                          static_cast<size_t>(ikm.size())),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<char*>(salt.constData()),
+                                          static_cast<size_t>(salt.size())),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<char*>(info.constData()),
+                                          static_cast<size_t>(info.size())),
+        OSSL_PARAM_construct_end(),
+    };
+    return EVP_KDF_derive(ctx, out, kKeySize, params) > 0;
+#else
     PkeyCtx ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr), &EVP_PKEY_CTX_free);
     if (!ctx || EVP_PKEY_derive_init(ctx.get()) <= 0) return false;
     if (EVP_PKEY_CTX_set_hkdf_md(ctx.get(), EVP_sha256()) <= 0) return false;
@@ -43,42 +97,43 @@ bool hkdfSha256(const QByteArray& ikm, const QByteArray& salt, const QByteArray&
         return false;
     size_t outLen = kKeySize;
     return EVP_PKEY_derive(ctx.get(), out, &outLen) > 0 && outLen == kKeySize;
+#endif
 }
 
 CryptoStatus chacha20Poly1305Decrypt(const unsigned char* key, QByteArrayView nonce,
                                      QByteArrayView body, QByteArrayView tag,
                                      const QByteArray& aad, QByteArray* plaintext) {
     if (nonce.size() != kNonceSize || tag.size() != kTagSize) return CryptoStatus::BadInput;
-    CipherCtx ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+    EVP_CIPHER_CTX* ctx = threadCrypto().ensureCipher();
     if (!ctx) return CryptoStatus::BadInput;
-    if (EVP_DecryptInit_ex(ctx.get(), EVP_chacha20_poly1305(), nullptr, nullptr, nullptr) != 1)
+    if (EVP_DecryptInit_ex(ctx, EVP_chacha20_poly1305(), nullptr, nullptr, nullptr) != 1)
         return CryptoStatus::BadInput;
-    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_IVLEN, kNonceSize, nullptr) != 1)
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, kNonceSize, nullptr) != 1)
         return CryptoStatus::BadInput;
-    if (EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key,
+    if (EVP_DecryptInit_ex(ctx, nullptr, nullptr, key,
                            reinterpret_cast<const unsigned char*>(nonce.data())) != 1)
         return CryptoStatus::BadInput;
     int outLen = 0;
     if (!aad.isEmpty() &&
-        EVP_DecryptUpdate(ctx.get(), nullptr, &outLen,
+        EVP_DecryptUpdate(ctx, nullptr, &outLen,
                           reinterpret_cast<const unsigned char*>(aad.constData()), aad.size()) != 1) {
         return CryptoStatus::BadInput;
     }
 
     plaintext->resize(body.size());
-    if (EVP_DecryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(plaintext->data()), &outLen,
+    if (EVP_DecryptUpdate(ctx, reinterpret_cast<unsigned char*>(plaintext->data()), &outLen,
                           reinterpret_cast<const unsigned char*>(body.data()), body.size()) != 1) {
         plaintext->clear();
         return CryptoStatus::AuthFailed;
     }
-    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_TAG, kTagSize,
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, kTagSize,
                             const_cast<char*>(tag.data())) != 1) {
         plaintext->clear();
         return CryptoStatus::BadInput;
     }
     int finalLen = 0;
     unsigned char scratch[16];
-    if (EVP_DecryptFinal_ex(ctx.get(), scratch, &finalLen) != 1) {
+    if (EVP_DecryptFinal_ex(ctx, scratch, &finalLen) != 1) {
         plaintext->clear();
         return CryptoStatus::AuthFailed;
     }
@@ -226,24 +281,25 @@ CryptoStatus openMetadata(QByteArrayView envelope, const QByteArray& receiverIkP
                           const QByteArray& receiverIkPriv, const QByteArray& receiverEkPriv,
                           MetadataPlain* out) {
     if (!out) return CryptoStatus::BadInput;
-    const auto fields = parseProto(envelope);
-    if (!fields.has_value()) return CryptoStatus::BadInput;
 
-    QByteArray sessionId;
-    QByteArray ssk;
-    QByteArray senderIkPub;
-    QByteArray encData;
+    QByteArrayView sessionId;
+    QByteArrayView ssk;
+    QByteArrayView senderIkPub;
+    QByteArrayView encData;
     quint64 version = 0;
     quint64 recordId = 0;
     bool hasVersion = false;
     bool hasRecordId = false;
-    for (const auto& f : *fields) {
-        if (f.number == 1 && f.wireType == 2) sessionId = f.bytes.toByteArray();
-        else if (f.number == 2 && f.wireType == 2) ssk = f.bytes.toByteArray();
-        else if (f.number == 4 && f.wireType == 2) senderIkPub = f.bytes.toByteArray();
-        else if (f.number == 5 && f.wireType == 2) encData = f.bytes.toByteArray();
-        else if (f.number == 6 && f.wireType == 0) { version = f.varint; hasVersion = true; }
-        else if (f.number == 7 && f.wireType == 0) { recordId = f.varint; hasRecordId = true; }
+    if (!visitProto(envelope, [&](const ProtoField& f) {
+            if (f.number == 1 && f.wireType == 2) sessionId = f.bytes;
+            else if (f.number == 2 && f.wireType == 2) ssk = f.bytes;
+            else if (f.number == 4 && f.wireType == 2) senderIkPub = f.bytes;
+            else if (f.number == 5 && f.wireType == 2) encData = f.bytes;
+            else if (f.number == 6 && f.wireType == 0) { version = f.varint; hasVersion = true; }
+            else if (f.number == 7 && f.wireType == 0) { recordId = f.varint; hasRecordId = true; }
+            return true;
+        })) {
+        return CryptoStatus::BadInput;
     }
 
     if (!hasVersion || version != 1 || !hasRecordId || sessionId.size() != kSessionIdSize ||
@@ -252,8 +308,10 @@ CryptoStatus openMetadata(QByteArrayView envelope, const QByteArray& receiverIkP
         return CryptoStatus::BadInput;
     }
 
+    const QByteArray sessionIdBytes = sessionId.toByteArray();
+    const QByteArray senderIkPubBytes = senderIkPub.toByteArray();
     const QByteArray rIk32 = raw32(receiverIkPub);
-    const QByteArray sIk32 = raw32(senderIkPub);
+    const QByteArray sIk32 = raw32(senderIkPubBytes);
     if (rIk32.size() != 32 || sIk32.size() != 32 ||
         receiverIkPriv.size() != 32 || receiverEkPriv.size() != 32) {
         return CryptoStatus::BadInput;
@@ -271,11 +329,11 @@ CryptoStatus openMetadata(QByteArrayView envelope, const QByteArray& receiverIkP
     }();
     if (rEkPubPair.size() != 32) return CryptoStatus::BadInput;
 
-    const QByteArray sskSalt = ssk.left(32);
-    const QByteArray epub32 = ssk.mid(33, 32);
-    const QByteArray sskNonce = ssk.mid(65, kNonceSize);
-    const QByteArray sskBody = ssk.mid(77, kSskSize - 77 - kTagSize);
-    const QByteArray sskTag = ssk.right(kTagSize);
+    const QByteArray sskSalt = ssk.first(32).toByteArray();
+    const QByteArray epub32 = ssk.sliced(33, 32).toByteArray();
+    const QByteArrayView sskNonce = ssk.sliced(65, kNonceSize);
+    const QByteArrayView sskBody = ssk.sliced(77, kSskSize - 77 - kTagSize);
+    const QByteArrayView sskTag = ssk.last(kTagSize);
 
     const QByteArray dh1 = calculateAgreement(receiverEkPriv, sIk32);
     const QByteArray dh2 = calculateAgreement(receiverIkPriv, sIk32);
@@ -325,21 +383,21 @@ CryptoStatus openMetadata(QByteArrayView envelope, const QByteArray& receiverIkP
 
     QByteArray aad2;
     aad2.reserve(kSessionIdSize + 8 + 1);
-    aad2.append(sessionId);
+    aad2.append(sessionIdBytes);
     aad2.append(u64Second);
     aad2.append(kVersionByte);
 
-    const QByteArray msgNonce = encData.left(kNonceSize);
-    const QByteArray msgBody = encData.mid(kNonceSize, encData.size() - kNonceSize - kTagSize);
-    const QByteArray msgTag = encData.right(kTagSize);
+    const QByteArrayView msgNonce = encData.first(kNonceSize);
+    const QByteArrayView msgBody = encData.sliced(kNonceSize, encData.size() - kNonceSize - kTagSize);
+    const QByteArrayView msgTag = encData.last(kTagSize);
 
     const CryptoStatus s2 = chacha20Poly1305Decrypt(sessionKey, msgNonce, msgBody, msgTag, aad2, &out->plaintext);
     if (s2 != CryptoStatus::Ok) return s2;
 
-    out->session.sessionId = sessionId;
+    out->session.sessionId = sessionIdBytes;
     out->session.key = QByteArray(reinterpret_cast<const char*>(sessionKey), kKeySize);
     out->session.recordId = recordId;
-    out->senderIdentity = senderIkPub;
+    out->senderIdentity = senderIkPubBytes;
     return CryptoStatus::Ok;
 }
 

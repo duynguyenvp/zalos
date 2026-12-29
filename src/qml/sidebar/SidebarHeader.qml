@@ -121,56 +121,47 @@ Rectangle {
             }
         }
 
-        Rectangle {
+        ZIconButton {
             id: addFriendButton
-            Layout.preferredWidth: Theme.dp(32)
-            Layout.preferredHeight: Theme.dp(32)
-            radius: width / 2
-            color: addFriendMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
-            Behavior on color { ColorAnimation { duration: 140 } }
-            scale: addFriendMouse.pressed ? 0.92 : (addFriendMouse.containsMouse ? 1.08 : 1.0)
-            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
-
-            ZIcon {
-                anchors.centerIn: parent
-                name: "plus"
-                size: 20
-                color: ThemeManager.textColor
+            objectName: "sidebarAddFriendButton"
+            readonly property bool friendMenuOpened: friendMenuLazy.opened
+            function openFriendMenu(): void {
+                friendMenuLazy.open();
             }
+            iconName: "plus"
+            iconSize: 20
+            tooltip: addFriendButton.friendMenuOpened ? "" : I18n.t("Thêm bạn hoặc nhóm", "Add friend or group")
+            tooltipDelay: 0
+            pressTint: false
+            hoverScale: 1.08
+            fadeDuration: 140
+            Accessible.name: I18n.t("Thêm bạn hoặc nhóm", "Add friend or group")
+            onHoveredChanged: if (addFriendButton.hovered) addFriendButton.openFriendMenu()
+            onClicked: addFriendButton.openFriendMenu()
 
-            MouseArea {
-                id: addFriendMouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                onContainsMouseChanged: if (containsMouse) friendMenu.open()
-                onClicked: friendMenu.open()
-                ZLazyTip {
-                    host: addFriendMouse
-                    shown: addFriendMouse.containsMouse && !friendMenu.opened
-                    text: I18n.t("Thêm bạn hoặc nhóm", "Add friend or group")
-                }
-            }
-
-            ZHoverMenu {
-                id: friendMenu
-                triggerHovered: addFriendMouse.containsMouse
-                y: addFriendButton.height + Theme.dp(4)
-                x: addFriendButton.width - width
-                ZMenuRow {
-                    icon: "user_add"
-                    label: I18n.t("Tìm & thêm bạn", "Find & add friend")
-                    onTriggered: { friendMenu.close(); ZaloClient.ui.openAddFriend(); }
-                }
-                ZMenuRow {
-                    icon: "group_add"
-                    label: I18n.t("Tạo nhóm", "Create group")
-                    onTriggered: { friendMenu.close(); ZaloClient.ui.openCreateGroup(); }
-                }
-                ZMenuRow {
-                    icon: "link"
-                    label: I18n.t("Vào nhóm qua link", "Join group via link")
-                    onTriggered: { friendMenu.close(); ZaloClient.groupAdmin.openJoin(""); }
+            LazyPopup {
+                id: friendMenuLazy
+                destroyOnClose: true
+                ZHoverMenu {
+                    id: friendMenu
+                    triggerHovered: addFriendButton.hovered
+                    y: addFriendButton.height + Theme.dp(4)
+                    x: addFriendButton.width - width
+                    ZMenuRow {
+                        icon: "user_add"
+                        label: I18n.t("Tìm & thêm bạn", "Find & add friend")
+                        onTriggered: { friendMenu.close(); ZaloClient.ui.openAddFriend(); }
+                    }
+                    ZMenuRow {
+                        icon: "group_add"
+                        label: I18n.t("Tạo nhóm", "Create group")
+                        onTriggered: { friendMenu.close(); ZaloClient.ui.openCreateGroup(); }
+                    }
+                    ZMenuRow {
+                        icon: "link"
+                        label: I18n.t("Vào nhóm qua link", "Join group via link")
+                        onTriggered: { friendMenu.close(); ZaloClient.groupAdmin.openJoin(""); }
+                    }
                 }
             }
         }

@@ -44,12 +44,11 @@ public:
     void resetPoints();
     void scheduleSync(int delayMs = 4000);
     void deferSync();
+    void fetchPoints(const QStringList& groups, const QStringList& users, std::function<void(bool ok)> done);
 
     void sendSeen(const QString& convId, bool isGroup, const QVector<Models::MessageItem>& rows,
                   const QHash<QString, QJsonObject>& raws);
     int seenRowLimit() const { return canSendSeen() ? kSeenBatchRows : 0; }
-    void forgetSeen(const QString& msgId) { m_seenSent.remove(msgId); }
-    void trimSeen();
 
     Q_INVOKABLE bool isMarkedUnread(const QString& id) const { return m_markedUnread.contains(id); }
     Q_INVOKABLE void toggleMark(const QString& id);
@@ -59,7 +58,7 @@ public:
     void applyRemoteMarks(bool add, const QJsonObject& data);
 
     int pendingSeenForTesting() const { return static_cast<int>(m_seenInFlight.size()); }
-    int sentSeenForTesting() const { return static_cast<int>(m_seenSent.size()); }
+    qulonglong seenUpToForTesting(const QString& convId) const { return m_seenUpTo.value(convId); }
 
 signals:
     void pointsReceived(const QJsonArray& clearUnreads);
@@ -69,7 +68,6 @@ private:
     static constexpr int kSeenBatchRows = 50;
     static constexpr int kSeenBurst = 4;
     static constexpr int kSeenPaceMs = 250;
-    static constexpr int kMaxSeenSent = 5000;
     static constexpr qint64 kReadPointMaxWaitMs = 15000;
 
     struct PendingSeen {
@@ -77,11 +75,13 @@ private:
         bool isGroup{false};
         QJsonArray msgs;
         QStringList ids;
+        qulonglong newest{0};
     };
 
     static QStringList markedIdsOf(const QJsonObject& data);
     bool canSendSeen() const { return session() && !m_hooks.blocksSeen(); }
     void syncPoints();
+    void announcePoints(const QJsonValue& data);
     void pumpSeenQueue();
     void postSeen(const PendingSeen& pending);
 
@@ -94,7 +94,7 @@ private:
     int m_syncInFlight{0};
     int m_syncRetries{0};
 
-    QSet<QString> m_seenSent;
+    QHash<QString, qulonglong> m_seenUpTo;
     QSet<QString> m_seenInFlight;
     QVector<PendingSeen> m_seenQueue;
     QTimer* m_seenPaceTimer{nullptr};

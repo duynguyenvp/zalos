@@ -49,7 +49,6 @@ public:
     Q_INVOKABLE void selectCategory(const QString& categoryId);
     Q_INVOKABLE void search(const QString& query);
     Q_INVOKABLE void recordRecent(const QString& entry);
-    Q_INVOKABLE QVariantList flatRows(int columns, int revision = 0) const;
 
     static int totalCount();
     static int categoryCount();
@@ -78,6 +77,8 @@ class EmojiRowModel : public QAbstractListModel {
     Q_PROPERTY(int columns READ columns WRITE setColumns NOTIFY columnsChanged FINAL)
     Q_PROPERTY(bool empty READ empty NOTIFY countChanged FINAL)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged FINAL)
+    Q_PROPERTY(int keyRow READ keyRow NOTIFY keyCellChanged FINAL)
+    Q_PROPERTY(int keyCol READ keyCol NOTIFY keyCellChanged FINAL)
 
 public:
     enum Roles {
@@ -104,14 +105,23 @@ public:
     Q_INVOKABLE int cellCountAt(int row) const;
     Q_INVOKABLE QString glyphAt(int row, int col) const;
     Q_INVOKABLE QString codeAt(int row, int col) const;
+    Q_INVOKABLE QStringList glyphsAt(int row) const;
+    Q_INVOKABLE QStringList codesAt(int row) const;
+    Q_INVOKABLE QStringList iconsAt(int row) const;
+    Q_INVOKABLE QStringList insertsAt(int row) const;
     Q_INVOKABLE QString insertTextAt(int row, int col) const;
     Q_INVOKABLE QString iconAt(int row, int col) const;
-    Q_INVOKABLE int nextContentRow(int start, int step) const;
+    int nextContentRow(int start, int step) const;
+
+    int keyRow() const { return m_keyRow; }
+    int keyCol() const { return m_keyCol; }
+    Q_INVOKABLE bool moveKey(int rowStep, int colStep);
 
 signals:
     void catalogChanged();
     void columnsChanged();
     void countChanged();
+    void keyCellChanged();
 
 private:
     struct RowSlice {
@@ -124,16 +134,20 @@ private:
 
     struct CellEntry {
         int emojiIndex{-1};
-        QString customGlyph;
+        int recentIndex{-1};
     };
 
     void rebuild();
+    void setKeyCell(int row, int col);
     const CellEntry* cellAt(int row, int col) const;
 
     QPointer<EmojiCatalog> m_catalog;
     int m_columns{8};
+    int m_keyRow{-1};
+    int m_keyCol{0};
     QVector<RowSlice> m_rows;
     QVector<CellEntry> m_cells;
+    QVector<QString> m_recentGlyphs;
 };
 
 }

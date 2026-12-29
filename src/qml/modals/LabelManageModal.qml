@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -24,6 +23,15 @@ Item {
     function saveEdit(text: string): void {
         root.error = ZaloClient.labels.edit(root.editingId, text, root.editColor);
         if (root.error.length === 0) root.editingId = 0;
+    }
+
+    function cancelEdit(): void {
+        root.error = "";
+        root.editingId = 0;
+    }
+
+    function openDeleteDialog(): void {
+        deleteDialogLazy.open();
     }
 
     ZModalScrim {
@@ -113,7 +121,7 @@ Item {
 
         ListView {
             id: list
-            T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+            ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -129,7 +137,7 @@ Item {
                 readonly property int labelRowCount: labelRow.modelData.count
                 readonly property bool editing: root.editingId === labelRow.labelRowId
                 width: list.width
-                height: editing ? editCol.implicitHeight + Theme.dp(16) : Theme.dp(44)
+                height: editing ? editLoader.implicitHeight + Theme.dp(16) : Theme.dp(44)
                 radius: Theme.radiusMedium
                 color: rowHover.hovered || editing ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
                 HoverHandler { id: rowHover }
@@ -179,43 +187,47 @@ Item {
                         onTriggered: {
                             root.deleteId = labelRow.labelRowId;
                             root.deleteName = labelRow.labelRowText;
-                            deleteDialog.open();
+                            root.openDeleteDialog();
                         }
                     }
                 }
 
-                ColumnLayout {
-                    id: editCol
-                    visible: labelRow.editing
+                Loader {
+                    id: editLoader
+                    active: labelRow.editing
                     anchors.left: labelRow.left
                     anchors.right: labelRow.right
                     anchors.top: labelRow.top
                     anchors.margins: 8
-                    spacing: 8
-                    ZTextField {
-                        id: editName
-                        Layout.fillWidth: true
-                        text: labelRow.labelRowText
-                        maximumLength: ZaloClient.labels.maxNameLength
-                        onAccepted: root.saveEdit(text)
-                        onVisibleChanged: if (visible) { text = labelRow.labelRowText; forceActiveFocus(); }
-                    }
-                    Swatches {
-                        selected: root.editColor
-                        onPicked: function(c: string): void { root.editColor = c; }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Item { Layout.fillWidth: true }
-                        ZButton {
-                            variant: "secondary"
-                            text: I18n.t("Hủy", "Cancel")
-                            onClicked: { root.editingId = 0; root.error = ""; }
+                    sourceComponent: ColumnLayout {
+                        spacing: 8
+                        ZTextField {
+                            id: editName
+                            Layout.fillWidth: true
+                            maximumLength: ZaloClient.labels.maxNameLength
+                            onAccepted: root.saveEdit(editName.text)
+                            Component.onCompleted: {
+                                editName.text = labelRow.labelRowText;
+                                editName.forceActiveFocus();
+                            }
                         }
-                        ZButton {
-                            text: I18n.t("Lưu", "Save")
-                            enabled: !ZaloClient.labels.busy
-                            onClicked: root.saveEdit(editName.text)
+                        Swatches {
+                            selected: root.editColor
+                            onPicked: function(c: string): void { root.editColor = c; }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Item { Layout.fillWidth: true }
+                            ZButton {
+                                variant: "secondary"
+                                text: I18n.t("Hủy", "Cancel")
+                                onClicked: root.cancelEdit()
+                            }
+                            ZButton {
+                                text: I18n.t("Lưu", "Save")
+                                enabled: !ZaloClient.labels.busy
+                                onClicked: root.saveEdit(editName.text)
+                            }
                         }
                     }
                 }
@@ -260,14 +272,17 @@ Item {
         }
     }
 
-    ZConfirmDialog {
-        id: deleteDialog
-        maxWidth: 340
-        danger: true
-        title: I18n.t("Xóa thẻ phân loại?", "Delete label?")
-        message: I18n.t("Thẻ “%1” sẽ bị gỡ khỏi mọi hội thoại trên tất cả thiết bị.",
-                        "“%1” is removed from every conversation on all devices.").arg(root.deleteName)
-        okText: I18n.t("Xóa", "Delete")
-        onAccepted: ZaloClient.labels.remove(root.deleteId)
+    LazyPopup {
+        id: deleteDialogLazy
+        destroyOnClose: true
+        ZConfirmDialog {
+            maxWidth: 340
+            danger: true
+            title: I18n.t("Xóa thẻ phân loại?", "Delete label?")
+            message: I18n.t("Thẻ “%1” sẽ bị gỡ khỏi mọi hội thoại trên tất cả thiết bị.",
+                            "“%1” is removed from every conversation on all devices.").arg(root.deleteName)
+            okText: I18n.t("Xóa", "Delete")
+            onAccepted: ZaloClient.labels.remove(root.deleteId)
+        }
     }
 }

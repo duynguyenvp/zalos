@@ -141,8 +141,6 @@ public:
     Q_INVOKABLE int resetInterfaceScale();
     bool customWindowFrameActive() const { return m_startupCustomWindowFrame; }
     bool windowFrameRestartRequired() const { return m_customWindowFrame != m_startupCustomWindowFrame; }
-    Q_INVOKABLE QVariantMap windowGeometry() const;
-    Q_INVOKABLE void saveWindowGeometry(int x, int y, int width, int height, bool maximized);
 
 signals:
     void notifyNewMessageChanged();

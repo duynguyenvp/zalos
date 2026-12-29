@@ -1,6 +1,7 @@
 #include "zalo_session.h"
 #include "base/json_view.h"
 #include "base/url_policy.h"
+#include "base/zalo_hosts.h"
 #include "realtime_socket.h"
 #include "zalo_crypto.h"
 
@@ -17,6 +18,8 @@ namespace Zalos::Core::Network {
 namespace {
 
 constexpr int kLogOutTimeoutMs = 4000;
+constexpr int kActiveReportMs = 60000;
+constexpr int kMinActiveReportMs = 10000;
 
 }
 
@@ -185,7 +188,7 @@ bool ZaloSession::syncV2AckOf(const QJsonObject& frame, QString* reqId, int* err
 
 bool ZaloSession::sendSyncV2Request(const QString& syncId, const QJsonObject& syncData) {
     Q_UNUSED(syncId)
-    const bool wsReady = m_ws && m_ws->state() == QAbstractSocket::ConnectedState;
+    const bool wsReady = m_realtimeReady && m_ws && m_ws->state() == QAbstractSocket::ConnectedState;
     if (wsReady) {
         sendWs(590, 0, {{"data", syncData}}, QStringLiteral("reqId"));
     }
@@ -220,7 +223,7 @@ void ZaloSession::logOutServer(Callback cb) {
         {"computer_name", QStringLiteral("Web")},
         {"language", m_language},
     };
-    const QString encrypted = ZaloCrypto::encodeAES(m_secretKey, compactJson(params).toUtf8());
+    const QString encrypted = ZaloCrypto::encodeAES(QByteArrayView(m_secretKeyBytes), compactJson(params).toUtf8());
     const QByteArray body = "params=" + QUrl::toPercentEncoding(encrypted);
     QNetworkRequest req(makeUrl(base + QStringLiteral("/api/v2/login/logOut"), {}));
     applyHeaders(req, true);
@@ -267,22 +270,13 @@ void ZaloSession::encryptToGlobalIds(const QStringList& ids, Callback cb) {
     apiGet("profile", "/api/gid/encrypt", {{"noiseUids", QJsonArray::fromStringList(ids)}}, cb);
 }
 
-static bool hostWithin(const QString& host, QLatin1String domain) {
-    return host == domain || (host.endsWith(domain) && host.size() > domain.size()
-                              && host.at(host.size() - domain.size() - 1) == QLatin1Char('.'));
-}
-
-static bool isZaloHost(const QString& rawHost) {
-    const QString host = rawHost.toLower();
-    return hostWithin(host, QLatin1String("zalo.me")) || hostWithin(host, QLatin1String("zaloapp.com"))
-        || hostWithin(host, QLatin1String("zdn.vn")) || hostWithin(host, QLatin1String("zadn.vn"))
-        || hostWithin(host, QLatin1String("zalo.vn")) || hostWithin(host, QLatin1String("dlmd.me"))
-        || hostWithin(host, QLatin1String("dlfl.vn")) || hostWithin(host, QLatin1String("dlfl.me"));
+static bool isZaloHost(const QString& host) {
+    return isZaloMediaHost(host) || isHostWithin(host.toLower(), QLatin1String("zalo.vn"));
 }
 
 static bool isSessionCookieHost(const QString& rawHost) {
     const QString host = rawHost.toLower();
-    return hostWithin(host, QLatin1String("zalo.me")) || hostWithin(host, QLatin1String("zaloapp.com"));
+    return isHostWithin(host, QLatin1String("zalo.me")) || isHostWithin(host, QLatin1String("zaloapp.com"));
 }
 
 bool ZaloSession::sendsSessionCookies(const QUrl& url) {
@@ -347,6 +341,10 @@ QNetworkReply* ZaloSession::getWithCookies(const QUrl& requested, bool manualRed
     return reply;
 }
 
+void ZaloSession::convertVoiceToText(const QString& url, Callback cb) {
+    apiPost("ai_features", "/api/aifeatures/voice2text", {{"url", url}}, std::move(cb));
+}
+
 void ZaloSession::fetchQuickMessages(Callback cb) {
     apiGet("quick_message", "/api/quickmessage/list", {{"version", 0}, {"lang", 0}, {"imei", m_imei}}, cb);
 }
@@ -394,6 +392,21 @@ void ZaloSession::updateAutoReply(const QString& lang, qint64 id, const QString&
 
 void ZaloSession::deleteAutoReply(const QString& lang, qint64 id, Callback cb) {
     apiPost("auto_reply", "/api/autoreply/delete", {{"cliLang", lang}, {"id", id}}, std::move(cb));
+}
+
+void ZaloSession::reportActive(int status, Callback cb) {
+    apiGet("profile", "/api/social/profile/ping", {{"status", status}, {"imei", m_imei}}, cb);
+}
+
+void ZaloSession::reportInactive(Callback cb) {
+    apiGet("profile", "/api/social/profile/deactive", {{"status", 0}, {"imei", m_imei}}, cb);
+}
+
+int ZaloSession::activeReportIntervalMs() const {
+    const int configured = jsonInt32(m_serverSettings.value(QStringLiteral("features")).toObject()
+                                         .value(QStringLiteral("online_configs")).toObject()
+                                         .value(QStringLiteral("update_action_interval")));
+    return configured > 0 ? qMax(kMinActiveReportMs, configured) : kActiveReportMs;
 }
 
 void ZaloSession::getSettings(Callback cb) {

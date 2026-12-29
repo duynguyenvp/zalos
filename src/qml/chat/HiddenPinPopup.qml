@@ -1,16 +1,15 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZDialog {
     id: root
     objectName: "hiddenPinPopup"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     anchors.centerIn: parent
-    width: Math.min(Theme.dp(380), T.Overlay.overlay ? T.Overlay.overlay.width - Theme.dp(32) : Theme.dp(380))
-    closePolicy: root.busy ? T.Popup.NoAutoClose : (T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside)
+    width: Math.min(Theme.dp(380), ZOverlay.overlay ? ZOverlay.overlay.width - Theme.dp(32) : Theme.dp(380))
+    closePolicy: root.busy ? ZPopupBase.NoAutoClose : (ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside)
     title: root.stepTitle()
     titleCentered: true
     closeEnabled: !root.busy

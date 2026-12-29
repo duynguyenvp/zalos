@@ -1,29 +1,27 @@
 #include "voice_recorder.h"
+
+#include "ffmpeg_lazy.h"
+#include "miniaudio_engine.h"
 #include "platform/multimedia_support.h"
 
-#include <QAudioDevice>
-#include <QAudioInput>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
-#include <QMediaCaptureSession>
-#include <QMediaDevices>
-#include <QMediaFormat>
-#include <QMediaRecorder>
+#include <QMutexLocker>
 #include <QStandardPaths>
-#include <QUrl>
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace Zalos::Core::Media {
 
 namespace {
 
-QMediaFormat aacFormat() {
-    QMediaFormat format(QMediaFormat::AAC);
-    format.setAudioCodec(QMediaFormat::AudioCodec::AAC);
-    return format;
-}
+constexpr int kRecordSampleRate = 16000;
+constexpr int kRecordChannels = 1;
+constexpr size_t kMaxSamples = size_t(kRecordSampleRate) * 60 * 6;
 
 bool hasCaptureDeviceNode() {
     const QDir snd(QStringLiteral("/dev/snd"));
@@ -43,7 +41,6 @@ VoiceRecorder::VoiceRecorder(QObject* parent) : QObject(parent) {
 
 VoiceRecorder::~VoiceRecorder() {
     if (m_recording) finish(false);
-    if (m_stopping.id != 0) QFile::remove(m_stopping.path);
     if (m_active.id != 0) QFile::remove(m_active.path);
 }
 
@@ -60,10 +57,13 @@ void VoiceRecorder::refreshAvailability() {
     QString reason;
     if (!Platform::MultimediaSupport::available()) {
         reason = QStringLiteral("no_multimedia");
-    } else if (QMediaDevices::audioInputs().isEmpty()) {
+    } else if (!Audio::hasCaptureDevice()) {
         reason = QStringLiteral("no_microphone");
-    } else if (!aacFormat().isSupported(QMediaFormat::Encode)) {
-        reason = QStringLiteral("no_aac_encoder");
+    } else {
+        const FFmpegApi& ff = loadFFmpeg();
+        if (!ff.loaded || !ff.avcodec_find_encoder(AV_CODEC_ID_AAC)) {
+            reason = QStringLiteral("no_aac_encoder");
+        }
     }
     if (reason != m_unavailableReason) {
         m_unavailableReason = reason;
@@ -78,50 +78,35 @@ bool VoiceRecorder::start() {
         emit failed(m_unavailableReason);
         return false;
     }
-    if (!m_session) {
-        m_session = new QMediaCaptureSession(this);
-        m_input = new QAudioInput(this);
-        m_recorder = new QMediaRecorder(this);
-        m_session->setAudioInput(m_input);
-        m_session->setRecorder(m_recorder);
-        connect(m_recorder, &QMediaRecorder::errorOccurred, this, [this](QMediaRecorder::Error, const QString& text) {
-            if (!m_recording) return;
-            finish(false);
-            emit failed(text);
-        });
-        connect(m_recorder, &QMediaRecorder::recorderStateChanged, this, [this](QMediaRecorder::RecorderState state) {
-            if (state == QMediaRecorder::StoppedState) settleStopped();
-        });
-    }
-    if (m_recorder->recorderState() != QMediaRecorder::StoppedState) {
-        emit startRefused();
-        return false;
-    }
-    settleStopped();
-    m_input->setDevice(QMediaDevices::defaultAudioInput());
-    m_recorder->setMediaFormat(aacFormat());
-    m_recorder->setQuality(QMediaRecorder::NormalQuality);
-    m_recorder->setAudioChannelCount(1);
-    m_recorder->setAudioSampleRate(16000);
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + QStringLiteral("/voice");
     QDir().mkpath(dir);
     m_active = Clip{++m_clipSeq,
                     dir + QStringLiteral("/voice-%1-%2.aac").arg(QDateTime::currentMSecsSinceEpoch()).arg(m_clipSeq),
                     0, true};
-    m_recorder->setOutputLocation(QUrl::fromLocalFile(m_active.path));
+    {
+        QMutexLocker lock(&m_pcmMutex);
+        m_pcm.clear();
+        m_pcm.reserve(kRecordSampleRate * 10);
+    }
+    m_accepting.store(true);
+    m_capture = std::make_unique<Audio::CaptureStream>();
+    const bool ok = m_capture->start(kRecordSampleRate, kRecordChannels, [this](const float* in, quint32 frames) {
+        if (!m_accepting.load() || !in || frames == 0) return;
+        QMutexLocker lock(&m_pcmMutex);
+        if (m_pcm.size() >= kMaxSamples) return;
+        const size_t take = std::min<size_t>(frames, kMaxSamples - m_pcm.size());
+        m_pcm.insert(m_pcm.end(), in, in + take);
+    });
+    if (!ok) {
+        m_accepting.store(false);
+        m_capture.reset();
+        m_active = Clip{};
+        emit startRefused();
+        return false;
+    }
     m_startedAt = QDateTime::currentMSecsSinceEpoch();
     m_durationMs = 0;
     m_recording = true;
-    m_recorder->record();
-    if (m_recorder->recorderState() == QMediaRecorder::StoppedState) {
-        QFile::remove(m_active.path);
-        m_active = Clip{};
-        m_recording = false;
-        m_tick.stop();
-        emit startRefused();
-        emit recordingChanged();
-        return false;
-    }
     m_tick.start();
     emit durationChanged();
     emit recordingChanged();
@@ -146,27 +131,169 @@ VoiceClipAction voiceClipAction(int durationMs, const QString& recordedFor, cons
     return reachedLimit && recordedFor != currentConvId ? VoiceClipAction::Discard : VoiceClipAction::Send;
 }
 
+bool VoiceRecorder::writeAacFile(const QString& path, const std::vector<float>& pcm) {
+    if (pcm.empty()) return false;
+    const FFmpegApi& ff = loadFFmpeg();
+    if (!ff.loaded) return false;
+    const AVCodec* encoder = ff.avcodec_find_encoder(AV_CODEC_ID_AAC);
+    if (!encoder) return false;
+
+    AVFormatContext* fmt = nullptr;
+    if (ff.avformat_alloc_output_context2(&fmt, nullptr, "adts", path.toUtf8().constData()) < 0 || !fmt) {
+        return false;
+    }
+    AVCodecContext* ctx = ff.avcodec_alloc_context3(encoder);
+    AVStream* stream = ff.avformat_new_stream(fmt, encoder);
+    SwrContext* swr = nullptr;
+    AVFrame* frame = nullptr;
+    AVPacket* pkt = nullptr;
+    auto cleanup = [&]() {
+        if (pkt) ff.av_packet_free(&pkt);
+        if (frame) ff.av_frame_free(&frame);
+        if (swr) ff.swr_free(&swr);
+        if (ctx) ff.avcodec_free_context(&ctx);
+        if (fmt) {
+            if (fmt->pb) ff.avio_closep(&fmt->pb);
+            ff.avformat_free_context(fmt);
+        }
+    };
+    if (!ctx || !stream) {
+        cleanup();
+        return false;
+    }
+
+    ctx->sample_rate = kRecordSampleRate;
+    ff.av_channel_layout_default(&ctx->ch_layout, kRecordChannels);
+    ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    ctx->bit_rate = 32000;
+    if (ff.avcodec_open2(ctx, encoder, nullptr) < 0) {
+        cleanup();
+        return false;
+    }
+    if (ff.avcodec_parameters_from_context(stream->codecpar, ctx) < 0) {
+        cleanup();
+        return false;
+    }
+    stream->time_base = AVRational{1, kRecordSampleRate};
+    if (ff.avio_open(&fmt->pb, path.toUtf8().constData(), AVIO_FLAG_WRITE) < 0) {
+        cleanup();
+        return false;
+    }
+    if (ff.avformat_write_header(fmt, nullptr) < 0) {
+        cleanup();
+        return false;
+    }
+
+    AVChannelLayout inLayout{};
+    ff.av_channel_layout_default(&inLayout, kRecordChannels);
+    const int swrRc = ff.swr_alloc_set_opts2(&swr, &ctx->ch_layout, ctx->sample_fmt, ctx->sample_rate,
+                                             &inLayout, AV_SAMPLE_FMT_FLT, kRecordSampleRate, 0, nullptr);
+    ff.av_channel_layout_uninit(&inLayout);
+    if (swrRc < 0 || !swr || ff.swr_init(swr) < 0) {
+        cleanup();
+        return false;
+    }
+
+    frame = ff.av_frame_alloc();
+    pkt = ff.av_packet_alloc();
+    if (!frame || !pkt) {
+        cleanup();
+        return false;
+    }
+    const int frameSamples = ctx->frame_size > 0 ? ctx->frame_size : 1024;
+    frame->nb_samples = frameSamples;
+    frame->format = ctx->sample_fmt;
+    ff.av_channel_layout_copy(&frame->ch_layout, &ctx->ch_layout);
+    if (ff.av_frame_get_buffer(frame, 0) < 0) {
+        cleanup();
+        return false;
+    }
+
+    auto drainPackets = [&]() -> bool {
+        int rc = 0;
+        while ((rc = ff.avcodec_receive_packet(ctx, pkt)) >= 0) {
+            ff.av_packet_rescale_ts(pkt, ctx->time_base, stream->time_base);
+            pkt->stream_index = stream->index;
+            if (ff.av_interleaved_write_frame(fmt, pkt) < 0) {
+                ff.av_packet_unref(pkt);
+                return false;
+            }
+            ff.av_packet_unref(pkt);
+        }
+        return rc == AVERROR(EAGAIN) || rc == AVERROR_EOF;
+    };
+
+    qint64 pts = 0;
+    size_t offset = 0;
+    bool ok = true;
+    while (offset < pcm.size()) {
+        if (ff.av_frame_make_writable(frame) < 0) {
+            ok = false;
+            break;
+        }
+        const int chunk = int(std::min<size_t>(size_t(frameSamples), pcm.size() - offset));
+        const uint8_t* src[1] = {reinterpret_cast<const uint8_t*>(pcm.data() + offset)};
+        if (ff.swr_convert(swr, frame->data, chunk, src, chunk) < 0) {
+            ok = false;
+            break;
+        }
+        if (chunk < frameSamples) {
+            for (int c = 0; c < ctx->ch_layout.nb_channels; ++c) {
+                auto* out = reinterpret_cast<float*>(frame->data[c]);
+                std::memset(out + chunk, 0, size_t(frameSamples - chunk) * sizeof(float));
+            }
+        }
+        frame->pts = pts;
+        pts += frameSamples;
+        if (ff.avcodec_send_frame(ctx, frame) < 0 || !drainPackets()) {
+            ok = false;
+            break;
+        }
+        offset += size_t(chunk);
+    }
+
+    if (ok) {
+        ff.avcodec_send_frame(ctx, nullptr);
+        ok = drainPackets();
+    }
+    if (ok) {
+        ok = ff.av_write_trailer(fmt) >= 0;
+    }
+    cleanup();
+    return ok;
+}
+
 void VoiceRecorder::finish(bool keep) {
     if (!m_recording) return;
     m_tick.stop();
+    m_accepting.store(false);
+    const bool hadCapture = m_capture != nullptr;
+    m_capture.reset();
     m_durationMs = int(QDateTime::currentMSecsSinceEpoch() - m_startedAt);
-    m_active.durationMs = m_durationMs;
-    m_active.keep = keep;
-    m_stopping = std::exchange(m_active, Clip{});
+    Clip clip = std::exchange(m_active, Clip{});
+    clip.durationMs = m_durationMs;
+    clip.keep = keep;
     m_recording = false;
     emit recordingChanged();
-    if (!m_recorder) {
-        settleStopped();
+
+    std::vector<float> pcm;
+    {
+        QMutexLocker lock(&m_pcmMutex);
+        pcm.swap(m_pcm);
+    }
+
+    if (!clip.keep || clip.durationMs < kMinDurationMs) {
+        QFile::remove(clip.path);
         return;
     }
-    m_recorder->stop();
-    if (m_recorder->recorderState() == QMediaRecorder::StoppedState) settleStopped();
-}
-
-void VoiceRecorder::settleStopped() {
-    if (m_stopping.id == 0) return;
-    const Clip clip = std::exchange(m_stopping, Clip{});
-    if (clip.keep && clip.durationMs >= kMinDurationMs && QFile::exists(clip.path)) emit finished(clip.path, clip.durationMs);
+    if (hadCapture) {
+        if (!writeAacFile(clip.path, pcm)) {
+            QFile::remove(clip.path);
+            emit failed(QStringLiteral("encode_failed"));
+            return;
+        }
+    }
+    if (QFile::exists(clip.path)) emit finished(clip.path, clip.durationMs);
     else QFile::remove(clip.path);
 }
 

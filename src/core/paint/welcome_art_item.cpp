@@ -11,6 +11,7 @@
 #include <QtMath>
 
 #include <limits>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -477,7 +478,7 @@ int WelcomeArtItem::overflowCountForTesting() const {
 }
 
 QSGNode* WelcomeArtItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
-    delete oldNode;
+    const std::unique_ptr<QSGNode> replaced(oldNode);
     if (m_slide < 0 || m_slide >= int(std::size(kSlides)) || width() <= 0.0 || height() <= 0.0 || !window() || !ThemeManager::s_instance) {
         return nullptr;
     }

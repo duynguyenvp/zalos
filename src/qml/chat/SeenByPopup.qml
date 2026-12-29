@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZDialog {
@@ -22,7 +21,7 @@ ZDialog {
 
     ListView {
         id: seenList
-        T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+        ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true

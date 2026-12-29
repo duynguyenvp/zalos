@@ -26,15 +26,19 @@ MobileHistorySync::MobileHistorySync(Network::ZaloSession* session, QObject* par
     m_clock.start();
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, &MobileHistorySync::onTimeout);
+    m_logFlushTimer.setSingleShot(true);
+    m_logFlushTimer.setInterval(500);
+    connect(&m_logFlushTimer, &QTimer::timeout, this, [this]() { flushLog(); });
 }
 
 MobileHistorySync::~MobileHistorySync() {
     cleanup();
+    flushLog();
 }
 
 void MobileHistorySync::armTimeout(Wait wait) {
     const bool confirmWait = wait == Wait::FirstConfirm || wait == Wait::Confirm;
-    if (m_v2Active && m_state == WaitingConfirm && !confirmWait && wait != Wait::Download) {
+    if (m_v2Active && m_state == WaitingConfirm && !confirmWait && wait != Wait::Download && wait != Wait::Link) {
         if (m_timeout.isActive() && (m_wait == Wait::FirstConfirm || m_wait == Wait::Confirm)) return;
         wait = m_v2Phase == V2Phase::Conversation ? Wait::FirstConfirm : Wait::Confirm;
     }
@@ -67,6 +71,7 @@ int MobileHistorySync::waitMs(Wait wait) {
     case Wait::FirstBatch:
     case Wait::SessionInfo: return kFirstBatchMs;
     case Wait::BatchIdle: return kBatchIdleMs;
+    case Wait::Link: return kLinkWaitMs;
     case Wait::None: break;
     }
     return 0;
@@ -88,7 +93,8 @@ void MobileHistorySync::onTimeout() {
         return;
     }
     const Wait expired = std::exchange(m_wait, Wait::None);
-    const bool askingUser = m_state == WaitingConfirm && expired != Wait::Download && expired != Wait::FirstConfirm;
+    const bool askingUser = m_state == WaitingConfirm && expired != Wait::Download && expired != Wait::FirstConfirm
+        && expired != Wait::Link;
     const Wait wait = askingUser ? Wait::Confirm : expired;
     switch (wait) {
     case Wait::FirstBatch:
@@ -109,7 +115,6 @@ void MobileHistorySync::onTimeout() {
         if (m_v2Active && !m_v2InFlightDownload && m_v2DownloadQueue.isEmpty()) {
             log(QStringLiteral("v2 session idle: seen=%1 expected=%2 last=%3")
                     .arg(m_v2SeenBatchIdxs.size()).arg(m_v2ExpectedBatches).arg(m_v2SawLastBatch));
-            ++m_v2PartialSessions;
             m_v2SessionPartial = true;
             m_v2SawLastBatch = true;
             m_v2ExpectedBatches = -1;
@@ -164,6 +169,9 @@ void MobileHistorySync::onTimeout() {
         endV2OnStall(L("Mạng bị gián đoạn quá lâu khi nhận tin nhắn từ điện thoại. Hãy kiểm tra kết nối rồi bấm Đồng bộ lại.",
                        "The network was down too long while receiving messages from the phone. Check your connection and choose Sync again."));
         return;
+    case Wait::Link:
+        if (m_v2Active) failV2LinkWait();
+        return;
     case Wait::SessionInfo:
     case Wait::None:
         break;
@@ -182,14 +190,30 @@ QString MobileHistorySync::L(const char* vi, const char* en) const {
 }
 
 void MobileHistorySync::log(const QString& line) const {
-    const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("logs");
-    QDir().mkpath(dir);
-    QFile f(QDir(dir).filePath(QStringLiteral("mobile-sync.log")));
+    m_logBuffer.append((QDateTime::currentDateTime().toString(Qt::ISODateWithMs) + " " + line + "\n").toUtf8());
+    if (m_logBuffer.size() >= 64 * 1024) {
+        flushLog();
+    } else if (!m_logFlushTimer.isActive()) {
+        m_logFlushTimer.start();
+    }
+}
+
+void MobileHistorySync::flushLog() const {
+    m_logFlushTimer.stop();
+    if (m_logBuffer.isEmpty()) return;
+    if (m_logPath.isEmpty()) {
+        const QString dir = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("logs");
+        QDir().mkpath(dir);
+        m_logPath = QDir(dir).filePath(QStringLiteral("mobile-sync.log"));
+    }
+    QFile f(m_logPath);
     const QIODevice::OpenMode mode = (f.exists() && f.size() > kMaxSyncLogBytes)
         ? (QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)
         : (QIODevice::Append | QIODevice::Text);
-    if (!f.open(mode)) return;
-    f.write((QDateTime::currentDateTime().toString(Qt::ISODateWithMs) + " " + line + "\n").toUtf8());
+    if (f.open(mode)) {
+        f.write(m_logBuffer);
+    }
+    m_logBuffer.clear();
 }
 
 bool MobileHistorySync::holdsImportingState(int current, int next, bool v2Active, bool importing) {
@@ -216,34 +240,10 @@ void MobileHistorySync::fail(const QString& reason) {
     ++m_generation;
     if (m_download) m_download->abort();
     if (m_v2Active) releaseV2Sessions(2);
-    m_v2OpenSyncIds.clear();
-    m_v2ConversationSyncId.clear();
-    m_v2Importing = false;
-    m_v2Parsing = false;
-    m_v2MetaDecoding = false;
-    m_v2Spooled.clear();
-    m_v2Stream.reset();
-    m_v2BatchPartitions = 0;
-    m_v2ChunkFirstPartition = 0;
-    m_v2Active = false;
-    m_v2SyncId.clear();
-    m_v2HasSession = false;
-    m_v2SawLastBatch = false;
-    m_v2InFlightDownload = false;
-    m_v2Phase = V2Phase::Conversation;
-    m_v2WakeUpSent = false;
-    m_v2ExpectedBatches = -1;
-    m_v2ConvCursor = 0;
-    m_v2UssIdx = 0;
-    m_v2SeenBatchIdxs.clear();
-    m_v2PendingConvs.clear();
-    m_v2PendingConvKeys.clear();
-    m_v2SeenUrls.clear();
-    m_v2DownloadQueue.clear();
-    m_v2Conversations.clear();
-    m_conversations.clear();
+    resetV2State();
     cleanup();
     log("failed: " + reason);
+    flushLog();
     setState(Failed, reason, 0);
 }
 
@@ -253,8 +253,50 @@ void MobileHistorySync::cancel() {
     ++m_generation;
     if (m_download) m_download->abort();
     if (m_v2Active) releaseV2Sessions(0);
+    resetV2State();
+    if (active && m_session && !m_keys.publicKeyBase64.isEmpty()) {
+        m_session->cancelPullMobileMessages(m_pcName, m_keys.publicKeyBase64, [](bool, const QJsonValue&, const QString&, int) {});
+    }
+    cleanup();
+    m_importIndex = 0;
+    m_importRowOffset = 0;
+    m_importedRowsOfConv = 0;
+    m_currentConvImported = false;
+    if (m_state != Idle) setState(Idle, QString(), 0);
+}
+
+void MobileHistorySync::resetV2State() {
+    m_v2Active = false;
+    m_v2Phase = V2Phase::Conversation;
+    m_v2SyncId.clear();
     m_v2OpenSyncIds.clear();
     m_v2ConversationSyncId.clear();
+    m_v2HasSession = false;
+    m_v2SawLastBatch = false;
+    m_v2InFlightDownload = false;
+    m_v2WakeUpSent = false;
+    m_v2AwaitingAck = false;
+    m_v2Request = {};
+    m_v2AwaitingLink = false;
+    m_v2AckLost = false;
+    m_v2Answered = false;
+    m_v2Resends = 0;
+    m_v2StatusBeforeLink.clear();
+    m_v2ExpectedBatches = -1;
+    m_v2SeenBatchIdxs.clear();
+    m_v2SeenUrls.clear();
+    m_v2DownloadQueue.clear();
+    m_v2ConvCursor = 0;
+    m_v2UssIdx = 0;
+    m_v2SessionStart = 0;
+    m_v2SessionPartial = false;
+    m_v2ListPartial = false;
+    m_v2UnfinishedConvs = 0;
+    m_stopNote.clear();
+    m_v2PendingConvs = {};
+    m_v2PendingConvKeys.clear();
+    m_v2Checkpoints.clear();
+    m_v2UnresolvedIds.clear();
     m_v2Importing = false;
     m_v2Parsing = false;
     m_v2MetaDecoding = false;
@@ -262,37 +304,9 @@ void MobileHistorySync::cancel() {
     m_v2Stream.reset();
     m_v2BatchPartitions = 0;
     m_v2ChunkFirstPartition = 0;
-    m_v2Active = false;
-    m_v2Phase = V2Phase::Conversation;
-    m_v2SyncId.clear();
-    m_v2HasSession = false;
-    m_v2SawLastBatch = false;
-    m_v2InFlightDownload = false;
-    m_v2WakeUpSent = false;
-    m_v2ExpectedBatches = -1;
-    m_v2ConvCursor = 0;
-    m_v2UssIdx = 0;
-    m_v2SeenBatchIdxs.clear();
-    m_v2SeenUrls.clear();
-    m_v2DownloadQueue.clear();
-    m_v2PendingConvs.clear();
-    m_v2PendingConvKeys.clear();
-    m_v2Checkpoints.clear();
-    m_v2SessionPartial = false;
-    m_v2StopNote.clear();
-    m_v2SessionStart = 0;
-    m_v2Conversations.clear();
-    if (active && m_session && !m_keys.publicKeyBase64.isEmpty()) {
-        m_session->cancelPullMobileMessages(m_pcName, m_keys.publicKeyBase64, [](bool, const QJsonValue&, const QString&, int) {});
-    }
-    cleanup();
-    m_conversations.clear();
+    m_v2Conversations = {};
+    m_conversations = {};
     m_ids.clear();
-    m_importIndex = 0;
-    m_importRowOffset = 0;
-    m_importedRowsOfConv = 0;
-    m_currentConvImported = false;
-    if (m_state != Idle) setState(Idle, QString(), 0);
 }
 
 void MobileHistorySync::cleanup() {
@@ -316,7 +330,9 @@ void MobileHistorySync::start(const QString& myNoisedUid, const QString& pcName)
         startV2Fallback(QStringLiteral("debug force_sync_v2"));
         return;
     }
-    if (m_metaGet && v2PreferIncremental(m_metaGet(kMetaPhoneSynced), m_metaGet(kMetaIncrementalFailed))) {
+    const bool hasCheckpoints = m_loadCheckpoints && !m_loadCheckpoints().isEmpty();
+    if (m_metaGet && v2PreferIncremental(hasCheckpoints ? QStringLiteral("1") : m_metaGet(kMetaPhoneSynced),
+                                         m_metaGet(kMetaIncrementalFailed))) {
         m_v2Incremental = true;
         startV2Fallback(QStringLiteral("incremental"));
         return;
@@ -456,6 +472,15 @@ void MobileHistorySync::importBackupForTesting(const QString& workDir, const QSt
     m_ids = ids;
     m_conversations = PhoneBackup::scan(workDir, ownPlainUid).conversations;
     startBackupImport();
+}
+
+void MobileHistorySync::resolveBackupForTesting(const QString& workDir, const QString& ownPlainUid, const QString& ownUid) {
+    m_workDir = workDir;
+    m_myPlainUid = ownPlainUid;
+    m_myNoisedUid = ownUid;
+    PhoneBackup::Scan scan = PhoneBackup::scan(workDir, ownPlainUid);
+    m_conversations = std::move(scan.conversations);
+    resolveIdsAndImport(scan.users, scan.groups);
 }
 
 }

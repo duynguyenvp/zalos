@@ -2,20 +2,6 @@
 
 namespace Zalos::Core::Views {
 
-namespace {
-
-template <typename T>
-qsizetype listCount(QQmlListProperty<T>* property) {
-    return static_cast<QList<T*>*>(property->data)->size();
-}
-
-template <typename T>
-T* listAt(QQmlListProperty<T>* property, qsizetype index) {
-    return static_cast<QList<T*>*>(property->data)->at(index);
-}
-
-}
-
 ReactionGroupView::ReactionGroupView(QObject* parent) : QObject(parent) {}
 
 void ReactionGroupView::apply(const QVariantMap& map) {
@@ -50,9 +36,11 @@ void ReactionDetailView::apply(const QVariantMap& map) {
     const QVariantList people = map.value(QStringLiteral("people")).toList();
     m_shown.clear();
     m_tabs.resize(this, groups.size() + 1);
+    m_tabs.shrink(8);
     m_tabs[0]->apply(QVariantMap{{QStringLiteral("emoji"), QString()}, {QStringLiteral("count"), m_total}});
     for (qsizetype i = 0; i < groups.size(); ++i) m_tabs[i + 1]->apply(groups.at(i).toMap());
     m_people.resize(this, people.size());
+    m_people.shrink(32);
     for (qsizetype i = 0; i < people.size(); ++i) m_people[i]->apply(people.at(i).toMap());
     rebuildShown();
     emit changed();
@@ -77,7 +65,7 @@ QQmlListProperty<ReactionGroupView> ReactionDetailView::tabs() {
 }
 
 QQmlListProperty<ReactionPersonView> ReactionDetailView::shownPeople() {
-    return QQmlListProperty<ReactionPersonView>(this, &m_shown, &listCount<ReactionPersonView>, &listAt<ReactionPersonView>);
+    return qmlListProperty(this, &m_shown);
 }
 
 void ReactionDetailView::shrinkPools() {

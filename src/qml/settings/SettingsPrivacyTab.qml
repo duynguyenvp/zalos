@@ -5,7 +5,7 @@ import Zalos
 
 ColumnLayout {
     id: privacyTab
-    spacing: 12
+    spacing: Theme.dp(8)
     readonly property string hideShortcut: ZaloClient.shortcuts.primaryText("privacy.antiPeeking") || "Ctrl+Shift+H"
 
     SettingsSectionTitle { text: I18n.t("Trên máy này", "On this computer") }
@@ -42,7 +42,7 @@ ColumnLayout {
     }
 
     SettingsSectionTitle {
-        Layout.topMargin: Theme.dp(8)
+        Layout.topMargin: Theme.dp(12)
         text: I18n.t("Trên mọi thiết bị", "On all devices")
     }
 
@@ -52,50 +52,50 @@ ColumnLayout {
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Hiện trạng thái hoạt động", "Show active status")
-            checked: ZaloClient.showOnlineStatus
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("show_online_status", value ? 1 : 0); }
+            checked: ZaloClient.serverSettings.showOnlineStatus
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("show_online_status", value ? 1 : 0); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Hiện trạng thái đã xem", "Show seen status")
-            checked: ZaloClient.displaySeenStatus
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("display_seen_status", value ? 1 : 0); }
+            checked: ZaloClient.serverSettings.displaySeenStatus
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("display_seen_status", value ? 1 : 0); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Nhận tin nhắn từ người lạ", "Receive messages from strangers")
-            checked: ZaloClient.receiveStrangerMessage
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("receive_message", value ? 1 : 2); }
+            checked: ZaloClient.serverSettings.receiveStrangerMessage
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("receive_message", value ? 1 : 2); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Nhận cuộc gọi từ người lạ", "Accept calls from strangers")
-            checked: ZaloClient.acceptStrangerCall
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("accept_stranger_call", value ? 3 : 2); }
+            checked: ZaloClient.serverSettings.acceptStrangerCall
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("accept_stranger_call", value ? 3 : 2); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Hiện tôi trong gợi ý kết bạn", "Show me in friend suggestions")
-            checked: ZaloClient.displayOnRecommendFriend
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("display_on_recommend_friend", value ? 1 : 0); }
+            checked: ZaloClient.serverSettings.displayOnRecommendFriend
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("display_on_recommend_friend", value ? 1 : 0); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Kết bạn qua số điện thoại", "Friend requests by phone number")
-            checked: ZaloClient.addFriendViaPhone
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("add_friend_via_phone", value ? 1 : 0); }
+            checked: ZaloClient.serverSettings.addFriendViaPhone
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("add_friend_via_phone", value ? 1 : 0); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Kết bạn qua mã QR", "Friend requests by QR code")
-            checked: ZaloClient.addFriendViaQr
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("add_friend_via_qr", value ? 1 : 0); }
+            checked: ZaloClient.serverSettings.addFriendViaQr
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("add_friend_via_qr", value ? 1 : 0); }
         }
         SettingsToggleRow {
             grouped: true
             title: I18n.t("Kết bạn qua nhóm chung", "Friend requests by common groups")
-            checked: ZaloClient.addFriendViaGroup
-            onToggled: function(value: bool): void { ZaloClient.setServerSetting("add_friend_via_group", value ? 1 : 0); }
+            checked: ZaloClient.serverSettings.addFriendViaGroup
+            onToggled: function(value: bool): void { ZaloClient.serverSettings.setServerSetting("add_friend_via_group", value ? 1 : 0); }
         }
     }
 }

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -35,7 +34,7 @@ ZSurface {
 
     Flickable {
         id: devFlick
-        T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+        ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
         anchors.fill: menu
         anchors.margins: Theme.dp(12)
         contentHeight: devCol.implicitHeight

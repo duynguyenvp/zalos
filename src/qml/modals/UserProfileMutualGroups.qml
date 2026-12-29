@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ColumnLayout {
@@ -67,11 +66,11 @@ ColumnLayout {
         boundsBehavior: Flickable.StopAtBounds
         interactive: mutualGroupsBox.mutualExpanded && mutualGroupsBox.totalCount > 3
         model: mutualGroupsBox.groupModel.limited
-        T.ScrollBar.vertical: ZScrollBar {
+        ZScroll.vertical: ZScrollBar {
             policy: mutualGroupsBox.mutualExpanded && mutualGroupsBox.totalCount > 3
-                    ? T.ScrollBar.AsNeeded : T.ScrollBar.AlwaysOff
+                    ? ZScroll.AsNeeded : ZScroll.AlwaysOff
         }
-        delegate: Rectangle {
+        delegate: PersonRowItem {
             id: mutGrpRow
             objectName: "mutualGroupRow"
             required property string groupId
@@ -81,39 +80,25 @@ ColumnLayout {
             width: mutGrpList.width - (mutualGroupsBox.mutualExpanded && mutualGroupsBox.totalCount > 3 ? Theme.dp(8) : 0)
             height: Theme.dp(36)
             radius: Theme.dp(6)
-            color: mutGrpMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.inputFillColor
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Theme.dp(10)
-                anchors.rightMargin: Theme.dp(10)
-                spacing: Theme.dp(8)
-                ZAvatar {
-                    size: 24
-                    avatarUrl: mutGrpRow.groupAvatar
-                    name: mutGrpRow.groupName
-                    isGroup: true
-                    memberCount: mutGrpRow.groupMemberCount
-                    memberAvatars: ZaloClient.groupComposite(mutGrpRow.groupId, mutGrpRow.groupMemberCount)
-                }
-                ZText {
-                    Layout.fillWidth: true
-                    text: mutGrpRow.groupName !== "" ? mutGrpRow.groupName : mutGrpRow.groupId
-                    elide: Text.ElideRight
-                    font.pixelSize: Theme.fontSmall
-                }
+            fillColor: ThemeManager.inputFillColor
+            leftInset: Theme.dp(10)
+            rightInset: Theme.dp(10)
+            itemSpacing: Theme.dp(8)
+            avatarSize: 24
+            avatarUrl: mutGrpRow.groupAvatar
+            personName: mutGrpRow.groupName
+            isGroup: true
+            memberCount: mutGrpRow.groupMemberCount
+            memberAvatars: ZaloClient.groupComposite(mutGrpRow.groupId, mutGrpRow.groupMemberCount)
+            title: mutGrpRow.groupName !== "" ? mutGrpRow.groupName : mutGrpRow.groupId
+            titlePixelSize: Theme.fontSmall
+            onClicked: {
+                ZaloClient.ui.showUserProfileModal = false;
+                ZaloClient.selectConversation(mutGrpRow.groupId, mutGrpRow.groupName, mutGrpRow.groupAvatar);
             }
 
-            MouseArea {
-                id: mutGrpMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    ZaloClient.ui.showUserProfileModal = false;
-                    ZaloClient.selectConversation(mutGrpRow.groupId, mutGrpRow.groupName, mutGrpRow.groupAvatar);
-                }
-            }
+            Accessible.role: Accessible.ListItem
+            Accessible.name: mutGrpRow.title
         }
     }
 }

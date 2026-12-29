@@ -57,6 +57,8 @@ signals:
     void usageSummaryChanged();
 
 private:
+    void clearDirectories(const QStringList& keys);
+
     int m_avatarLimitMb{300};
     int m_maxAgeDays{31};
     qint64 m_cacheTotalBytes{0};

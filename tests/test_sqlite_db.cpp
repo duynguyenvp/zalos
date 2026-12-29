@@ -85,6 +85,8 @@ private slots:
     void rebindAfterCompletedExecUsesNewValues();
     void nullVersusEmptyBindings();
     void persistentStatementReuse();
+    void applyOptionsAndTrailingSemicolons();
+    void positionalRebindAfterPartialRead();
     void lastInsertIdAndRowsAffected();
     void transactionRollsBackOnScopeExit();
     void statementOutlivesDatabase();
@@ -475,6 +477,53 @@ void TestSqliteDb::persistentStatementReuse()
         QCOMPARE(query.int64At(0), static_cast<qint64>(i));
         query.finish();
     }
+}
+
+void TestSqliteDb::applyOptionsAndTrailingSemicolons()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Database db = openIn(dir, "opts.sqlite");
+    QVERIFY(db.applyOptions({.cacheSizeKiB = 1024, .mmapSize = 0, .tempStoreMemory = true, .busyTimeoutMs = 2500}));
+    QCOMPARE(db.pragma(u"cache_size"), QStringLiteral("-1024"));
+    QCOMPARE(db.pragma(u"mmap_size"), QStringLiteral("0"));
+    QCOMPARE(db.pragma(u"temp_store"), QStringLiteral("2"));
+    QCOMPARE(db.pragma(u"busy_timeout"), QStringLiteral("2500"));
+
+    QVERIFY(db.exec(u"SELECT 1;   \t\r\n ; "));
+    QVERIFY(!db.exec(u"SELECT 1;   \n SELECT 2;"));
+}
+
+void TestSqliteDb::positionalRebindAfterPartialRead()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Database db = openIn(dir, "cursor.sqlite");
+    QVERIFY(db.exec(u"CREATE TABLE c(a INTEGER, b TEXT)"));
+
+    Query ins(db);
+    QVERIFY(ins.prepare(u"INSERT INTO c(a, b) VALUES(?, ?)"));
+    for (int i = 0; i < 3; ++i) {
+        ins.addBindValue(i);
+        ins.addBindValue(QStringLiteral("row-%1").arg(i));
+        QVERIFY2(ins.exec(), qPrintable(ins.lastErrorText()));
+    }
+
+    Query sel(db);
+    QVERIFY(sel.prepare(u"SELECT a, b FROM c WHERE a >= ? AND b <> ? ORDER BY a"));
+    sel.addBindValue(0);
+    sel.addBindValue(QStringLiteral("none"));
+    QVERIFY(sel.exec());
+    QVERIFY(sel.next());
+    QCOMPARE(sel.int64At(0), qint64(0));
+
+    sel.addBindValue(1);
+    sel.addBindValue(QStringLiteral("row-1"));
+    QVERIFY(sel.exec());
+    QVERIFY(sel.next());
+    QCOMPARE(sel.int64At(0), qint64(2));
+    QCOMPARE(sel.textAt(1), QStringLiteral("row-2"));
+    QVERIFY(!sel.next());
 }
 
 void TestSqliteDb::lastInsertIdAndRowsAffected()

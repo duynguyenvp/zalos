@@ -219,6 +219,7 @@ public:
     qsizetype richTextCacheCountForTesting() const { return m_richTextLru.count(); }
     bool richTextCachedForTesting(const QString& msgId) const { return m_richTextLru.contains(msgId); }
     qsizetype derivedCacheCountForTesting() const { return m_derivedLru.count(); }
+    qsizetype sharedOriginCountForTesting() const { return m_sharedOrigins.size(); }
     static constexpr qsizetype kRichTextCacheBytes = 4 * 1024 * 1024;
     static qsizetype richTextEntryCost(const QString& msgId, const QString& html) {
         return (msgId.size() + html.size()) * qsizetype(sizeof(QChar)) + 96;
@@ -257,6 +258,7 @@ public:
     QStringList pickIds(const QString& msgId) const;
     QStringList pickRange(const QString& fromId, const QString& toId) const;
     QStringList albumUrls(const QString& msgId) const;
+    QVariantList saveItems(const QStringList& msgIds) const;
     struct LinkSpan {
         int start = 0;
         int length = 0;
@@ -275,7 +277,6 @@ public:
     static QString internStatus(QStringView status);
     void setPollData(qint64 pollId, const QVariantMap& data, const QString& convId = QString());
     void refreshPollCards(const QString& convId);
-    QVariantList sharedItems(const QString& kind, int limit = 60) const;
 
 
 signals:
@@ -318,10 +319,11 @@ private:
         QString linkifiedDesc;
         QVariantMap extra;
     };
-    DerivedEntry derivedOf(const MessageItem& item) const;
+    const DerivedEntry* derivedOf(const MessageItem& item) const;
     DerivedEntry buildDerived(const MessageItem& item) const;
     static constexpr qsizetype kDerivedCacheBytes = 2 * 1024 * 1024;
     mutable QCache<QString, DerivedEntry> m_derivedLru{kDerivedCacheBytes};
+    mutable DerivedEntry m_uncachedDerived;
 
     QVector<MessageItem> m_items;
     mutable QVector<int> m_runStarts;

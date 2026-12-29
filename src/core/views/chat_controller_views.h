@@ -18,6 +18,8 @@ public:
 
     Q_INVOKABLE bool submitComposer(const QString& text, const QStringList& attachmentUrls);
     Q_INVOKABLE QVariantMap menuInfoFor(const QString& msgId) const;
+    Q_INVOKABLE QString bankPrefill(const QString& text, int bin, const QString& bankName, const QString& account,
+                                    const QString& holder) const;
     Q_INVOKABLE QVariantMap switchConversation(const QString& previousConvId, const QString& previousDraft);
 
 private:

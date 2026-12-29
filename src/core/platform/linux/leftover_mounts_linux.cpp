@@ -1,4 +1,4 @@
-#include "leftover_mounts.h"
+#include "platform/leftover_mounts.h"
 
 #include "fs/file_utils.h"
 
@@ -7,19 +7,16 @@
 #include <QFile>
 #include <QHash>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSet>
 #include <QStandardPaths>
 
 #include <algorithm>
-#include <utility>
-
-#ifdef Q_OS_LINUX
 #include <unistd.h>
-#endif
+#include <utility>
 
 namespace Zalos::Core::Platform {
 
-#ifdef Q_OS_LINUX
 namespace {
 
 constexpr int kUnmountWaitMs = 3000;
@@ -79,7 +76,7 @@ QList<LeftoverMount> LeftoverMounts::find(const QString& procRoot, const QString
     QSet<QString> inUse;
     for (const QString& pid : QDir(procRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool numeric = false;
-        pid.toUInt(&numeric);
+        static_cast<void>(pid.toUInt(&numeric));
         if (!numeric) continue;
         const QString process = procRoot + QLatin1Char('/') + pid;
         const QString workingDir = linkTarget(process + QStringLiteral("/cwd"));
@@ -112,10 +109,5 @@ int LeftoverMounts::release(const QString& ownAppDir) {
     for (const LeftoverMount& mount : find(QStringLiteral("/proc"), ownAppDir)) released += releaseMount(mount) ? 1 : 0;
     return released;
 }
-#else
-QList<LeftoverMount> LeftoverMounts::find(const QString&, const QString&) { return {}; }
-
-int LeftoverMounts::release(const QString&) { return 0; }
-#endif
 
 }

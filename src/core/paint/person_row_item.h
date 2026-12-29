@@ -25,14 +25,17 @@ class PersonRowItem : public PressableItem {
     Q_PROPERTY(int memberCount READ memberCount WRITE setMemberCount NOTIFY memberCountChanged FINAL)
     Q_PROPERTY(QVariantList memberAvatars READ memberAvatars WRITE setMemberAvatars NOTIFY memberAvatarsChanged FINAL)
     Q_PROPERTY(int avatarSize READ avatarSize WRITE setAvatarSize NOTIFY avatarSizeChanged FINAL)
+    Q_PROPERTY(QString avatarIcon READ avatarIcon WRITE setAvatarIcon NOTIFY avatarIconChanged FINAL)
     Q_PROPERTY(bool avatarOpens READ avatarOpens WRITE setAvatarOpens NOTIFY avatarOpensChanged FINAL)
     Q_PROPERTY(bool avatarHovered READ avatarHovered NOTIFY avatarHoveredChanged FINAL)
     Q_PROPERTY(bool checkable READ checkable WRITE setCheckable NOTIFY checkableChanged FINAL)
+    Q_PROPERTY(bool radio READ radio WRITE setRadio NOTIFY radioChanged FINAL)
     Q_PROPERTY(bool checked READ checked WRITE setChecked NOTIFY checkedChanged FINAL)
     Q_PROPERTY(bool checkEnabled READ checkEnabled WRITE setCheckEnabled NOTIFY checkEnabledChanged FINAL)
     Q_PROPERTY(bool interactive READ interactive WRITE setInteractive NOTIFY interactiveChanged FINAL)
     Q_PROPERTY(bool passive READ passive WRITE setPassive NOTIFY passiveChanged FINAL)
     Q_PROPERTY(bool highlighted READ highlighted WRITE setHighlighted NOTIFY highlightedChanged FINAL)
+    Q_PROPERTY(bool selectedFill READ selectedFill WRITE setSelectedFill NOTIFY selectedFillChanged FINAL)
     Q_PROPERTY(bool reusing READ reusing WRITE setReusing NOTIFY reusingChanged FINAL)
     Q_PROPERTY(int fadeDuration READ fadeDuration WRITE setFadeDuration NOTIFY fadeDurationChanged FINAL)
     Q_PROPERTY(qreal radius READ radius WRITE setRadius NOTIFY radiusChanged FINAL)
@@ -42,9 +45,11 @@ class PersonRowItem : public PressableItem {
     Q_PROPERTY(qreal lineSpacing READ lineSpacing WRITE setLineSpacing NOTIFY lineSpacingChanged FINAL)
     Q_PROPERTY(qreal trailingWidth READ trailingWidth WRITE setTrailingWidth NOTIFY trailingWidthChanged FINAL)
     Q_PROPERTY(int titlePixelSize READ titlePixelSize WRITE setTitlePixelSize NOTIFY titlePixelSizeChanged FINAL)
+    Q_PROPERTY(int notePixelSize READ notePixelSize WRITE setNotePixelSize NOTIFY notePixelSizeChanged FINAL)
     Q_PROPERTY(int detailPixelSize READ detailPixelSize WRITE setDetailPixelSize NOTIFY detailPixelSizeChanged FINAL)
     Q_PROPERTY(int detailLines READ detailLines WRITE setDetailLines NOTIFY detailLinesChanged FINAL)
     Q_PROPERTY(bool titleBold READ titleBold WRITE setTitleBold NOTIFY titleBoldChanged FINAL)
+    Q_PROPERTY(QColor fillColor READ fillColor WRITE setFillColor NOTIFY fillColorChanged FINAL)
     Q_PROPERTY(QColor titleColor READ titleColor WRITE setTitleColor NOTIFY titleColorChanged FINAL)
     Q_PROPERTY(QColor detailColor READ detailColor WRITE setDetailColor NOTIFY detailColorChanged FINAL)
     Q_PROPERTY(qreal contentHeight READ contentHeight NOTIFY contentHeightChanged FINAL)
@@ -87,11 +92,15 @@ public:
     void setMemberAvatars(const QVariantList& members) { assign(m_memberAvatars, members, &PersonRowItem::memberAvatarsChanged); }
     int avatarSize() const { return m_avatarSize; }
     void setAvatarSize(int size) { assign(m_avatarSize, size, &PersonRowItem::avatarSizeChanged); }
+    QString avatarIcon() const { return m_avatarIcon; }
+    void setAvatarIcon(const QString& name) { assign(m_avatarIcon, name, &PersonRowItem::avatarIconChanged); }
     bool avatarOpens() const { return m_avatarOpens; }
     void setAvatarOpens(bool opens) { assign(m_avatarOpens, opens, &PersonRowItem::avatarOpensChanged); }
     bool avatarHovered() const { return m_avatarHovered; }
     bool checkable() const { return m_checkable; }
     void setCheckable(bool checkable) { assign(m_checkable, checkable, &PersonRowItem::checkableChanged); }
+    bool radio() const { return m_radio; }
+    void setRadio(bool radio) { assign(m_radio, radio, &PersonRowItem::radioChanged); }
     bool checked() const { return m_checked; }
     void setChecked(bool checked) { assign(m_checked, checked, &PersonRowItem::checkedChanged); }
     bool checkEnabled() const { return m_checkEnabled; }
@@ -102,6 +111,8 @@ public:
     void setPassive(bool passive);
     bool highlighted() const { return m_highlighted; }
     void setHighlighted(bool highlighted);
+    bool selectedFill() const { return m_selectedFill; }
+    void setSelectedFill(bool selected);
     bool reusing() const { return m_reusing; }
     void setReusing(bool reusing) { assign(m_reusing, reusing, &PersonRowItem::reusingChanged); }
     int fadeDuration() const { return m_fadeDuration; }
@@ -120,12 +131,16 @@ public:
     void setTrailingWidth(qreal width) { assign(m_trailingWidth, width, &PersonRowItem::trailingWidthChanged); }
     int titlePixelSize() const { return m_titlePixelSize; }
     void setTitlePixelSize(int size) { assign(m_titlePixelSize, size, &PersonRowItem::titlePixelSizeChanged); }
+    int notePixelSize() const { return m_notePixelSize; }
+    void setNotePixelSize(int size) { assign(m_notePixelSize, size, &PersonRowItem::notePixelSizeChanged); }
     int detailPixelSize() const { return m_detailPixelSize; }
     void setDetailPixelSize(int size) { assign(m_detailPixelSize, size, &PersonRowItem::detailPixelSizeChanged); }
     int detailLines() const { return m_detailLines; }
     void setDetailLines(int lines) { assign(m_detailLines, lines, &PersonRowItem::detailLinesChanged); }
     bool titleBold() const { return m_titleBold; }
     void setTitleBold(bool bold) { assign(m_titleBold, bold, &PersonRowItem::titleBoldChanged); }
+    QColor fillColor() const { return m_fillColor; }
+    void setFillColor(const QColor& color) { assign(m_fillColor, color, &PersonRowItem::fillColorChanged); }
     QColor titleColor() const { return m_titleColor; }
     void setTitleColor(const QColor& color) { assign(m_titleColor, color, &PersonRowItem::titleColorChanged); }
     QColor detailColor() const { return m_detailColor; }
@@ -144,14 +159,17 @@ signals:
     void memberCountChanged();
     void memberAvatarsChanged();
     void avatarSizeChanged();
+    void avatarIconChanged();
     void avatarOpensChanged();
     void avatarHoveredChanged();
     void checkableChanged();
+    void radioChanged();
     void checkedChanged();
     void checkEnabledChanged();
     void interactiveChanged();
     void passiveChanged();
     void highlightedChanged();
+    void selectedFillChanged();
     void reusingChanged();
     void fadeDurationChanged();
     void radiusChanged();
@@ -161,9 +179,11 @@ signals:
     void lineSpacingChanged();
     void trailingWidthChanged();
     void titlePixelSizeChanged();
+    void notePixelSizeChanged();
     void detailPixelSizeChanged();
     void detailLinesChanged();
     void titleBoldChanged();
+    void fillColorChanged();
     void titleColorChanged();
     void detailColorChanged();
     void contentHeightChanged();
@@ -173,8 +193,10 @@ protected:
     void activate() override;
     void measure() override;
     void stateChanged() override;
+    void frame() override;
     bool animating() const override { return m_tint.running(); }
     void paintBack(QSGNode* parent, qreal dpr) const override;
+    void patchBack(QSGNode* back) const override;
     void paintFront(QSGNode* parent, qreal dpr) const override;
     void hoverMoveEvent(QHoverEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -184,6 +206,7 @@ private:
     QFont noteFont() const;
     void placeAvatar();
     void setAvatarHovered(bool hovered);
+    bool drawsFill() const { return !m_selectedFill && m_fillColor.alpha() > 0; }
 
     AvatarItem* m_avatar{nullptr};
     TextBlock m_detailBlock;
@@ -194,7 +217,9 @@ private:
     QString m_title;
     QString m_detail;
     QString m_note;
+    QString m_avatarIcon;
     QVariantList m_memberAvatars;
+    QColor m_fillColor{Qt::transparent};
     QColor m_titleColor;
     QColor m_detailColor;
     qreal m_radius{0.0};
@@ -207,6 +232,7 @@ private:
     int m_avatarSize{32};
     int m_fadeDuration{0};
     int m_titlePixelSize{0};
+    int m_notePixelSize{0};
     int m_detailPixelSize{0};
     int m_detailLines{1};
     bool m_group{false};
@@ -216,11 +242,13 @@ private:
     bool m_avatarHovered{false};
     bool m_avatarPressed{false};
     bool m_checkable{false};
+    bool m_radio{false};
     bool m_checked{false};
     bool m_checkEnabled{true};
     bool m_interactive{true};
     bool m_passive{false};
     bool m_highlighted{false};
+    bool m_selectedFill{false};
     bool m_reusing{false};
     bool m_titleBold{false};
 };

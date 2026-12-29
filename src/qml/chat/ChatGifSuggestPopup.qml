@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import Zalos
 
 ZPopup {
@@ -23,7 +22,7 @@ ZPopup {
     height: Math.max(Theme.dp(160), Math.min(Theme.dp(300), gifSuggestPopup.areaHeight - Theme.dp(96)))
     padding: Theme.dp(4)
     focus: false
-    closePolicy: T.Popup.NoAutoClose
+    closePolicy: ZPopupBase.NoAutoClose
     GridView {
         id: gifSuggestGrid
         objectName: "gifSuggestGrid"

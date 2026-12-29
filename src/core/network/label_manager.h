@@ -54,7 +54,7 @@ public:
 
     void applyCached(const QJsonObject& data);
     void applyServer(const QJsonObject& data);
-    void reset();
+    void reset() override;
 
     Q_INVOKABLE void reload();
     int labelOf(const QString& convId) const;
@@ -88,7 +88,6 @@ private:
     QJsonArray m_data;
     qint64 m_version{0};
     bool m_loaded{false};
-    quint64 m_generation{0};
     bool m_busy{false};
     bool m_manageOpen{false};
     QJsonArray m_lastSubmitted;

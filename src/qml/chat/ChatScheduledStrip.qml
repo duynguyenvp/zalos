@@ -31,8 +31,22 @@ ZSurface {
                     font.pixelSize: Theme.fontSmall
                     font.weight: Font.Normal
                     text: (schedView.sendState === "failed" ? I18n.t("Gửi lỗi · ", "Failed · ")
-                           : schedView.sendState === "sending" ? I18n.t("Đang gửi · ", "Sending · ") : "")
+                           : schedView.sendState === "sending" ? I18n.t("Đang gửi · ", "Sending · ")
+                           : schedView.sendState === "waiting" ? I18n.t("Đang chờ mạng · ", "Waiting for network · ") : "")
                           + TextUtils.formatLocalTime(schedView.sendAt, "HH:mm dd/MM") + " — " + schedView.text
+                }
+                ZText {
+                    id: retryScheduled
+                    objectName: "retryScheduled"
+                    visible: schedView.sendState === "failed"
+                    text: I18n.t("Gửi lại", "Resend")
+                    font.pixelSize: Theme.fontSmall
+                    color: Theme.zaloBlue
+                    MouseArea {
+                        anchors.fill: retryScheduled
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ZaloClient.retryScheduledMessage(schedView.messageId)
+                    }
                 }
                 ZText {
                     id: cancelScheduled

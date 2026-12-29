@@ -29,6 +29,7 @@ public:
     Q_INVOKABLE QString fileSize(double bytes, bool english) const;
     QString localizeNotice(const QString& text, bool english) const;
     Q_INVOKABLE QString flattenLines(const QString& text) const;
+    Q_INVOKABLE QString selectionText(const QString& text) const;
     Q_INVOKABLE QString trimmed(const QString& text) const;
     Q_INVOKABLE bool startsWith(const QString& text, const QString& prefix) const;
     Q_INVOKABLE bool contains(const QString& text, const QString& needle) const;
@@ -40,6 +41,7 @@ public:
     Q_INVOKABLE QString clockText(double seconds) const;
     Q_INVOKABLE double nowMs() const;
     Q_INVOKABLE double nextHourMs(int hour) const;
+    Q_INVOKABLE QString nextHourLabel(int hour, double nowMs, bool english) const;
     Q_INVOKABLE QString urlEncode(const QString& text) const;
     Q_INVOKABLE QString urlText(const QVariant& url) const;
     Q_INVOKABLE QVariantList sliceList(const QVariantList& list, int from, int to) const;

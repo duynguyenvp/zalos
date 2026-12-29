@@ -14,10 +14,11 @@ QVariant RowListModel::data(const QModelIndex& index, int role) const {
 }
 
 QHash<int, QByteArray> RowListModel::roleNames() const {
-    QHash<int, QByteArray> names;
-    int role = kFirstRole;
-    for (const RowColumn& column : columns()) names.insert(role++, column.name);
-    return names;
+    if (m_roleNames.isEmpty()) {
+        int role = kFirstRole;
+        for (const RowColumn& column : columns()) m_roleNames.insert(role++, column.name);
+    }
+    return m_roleNames;
 }
 
 QList<int> RowListModel::changedRoles(const void* a, const void* b) const {

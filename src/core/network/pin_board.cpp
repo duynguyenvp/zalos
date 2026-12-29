@@ -181,7 +181,6 @@ void PinBoard::setCurrent(const QString& convId) {
 
 void PinBoard::reset() {
     dropPendingReplies();
-    ++m_generation;
     m_boards.clear();
     m_current.clear();
     emit pinsChanged();
@@ -224,13 +223,10 @@ void PinBoard::load(const QString& convId, const std::function<void(bool)>& afte
         return;
     }
     const bool group = isGroup(convId);
-    QPointer<PinBoard> self(this);
-    const quint64 gen = m_generation;
-    auto done = [self, convId, group, gen, after](bool ok, const QJsonValue& data, const QString&, int) {
-        if (!self || gen != self->m_generation) return;
+    auto done = whileCurrent([this, convId, group, after](bool ok, const QJsonValue& data, const QString&, int) {
         const QJsonObject obj = data.toObject();
         if (ok && (!group || !parseList(obj, true, nullptr, nullptr).isEmpty())) {
-            self->applyList(convId, obj, group);
+            applyList(convId, obj, group);
             if (after) after(true);
             return;
         }
@@ -238,20 +234,19 @@ void PinBoard::load(const QString& convId, const std::function<void(bool)>& afte
             if (after) after(false);
             return;
         }
-        ZaloSession* fallbackSession = self->session();
+        ZaloSession* fallbackSession = session();
         if (!fallbackSession) {
-            if (ok) self->applyList(convId, obj, true);
+            if (ok) applyList(convId, obj, true);
             if (after) after(ok);
             return;
         }
         fallbackSession->fetchGroupBoardList(
-            convId, [self, convId, gen, ok, obj, after](bool boardOk, const QJsonValue& boardData, const QString&, int) {
-                if (!self || gen != self->m_generation) return;
-                if (boardOk) self->applyList(convId, boardData.toObject(), true);
-                else if (ok) self->applyList(convId, obj, true);
+            convId, whileCurrent([this, convId, ok, obj, after](bool boardOk, const QJsonValue& boardData, const QString&, int) {
+                if (boardOk) applyList(convId, boardData.toObject(), true);
+                else if (ok) applyList(convId, obj, true);
                 if (after) after(boardOk || ok);
-            });
-    };
+            }));
+    });
     if (group) s->fetchGroupPins(convId, 0, done);
     else s->fetchFriendPins(convId, 0, done);
 }
@@ -315,25 +310,21 @@ void PinBoard::pinMessage(const QString& msgId) {
 void PinBoard::pinAttempt(const QString& convId, const QJsonObject& topic, bool retried) {
     ZaloSession* s = session();
     if (!s) return;
-    QPointer<PinBoard> self(this);
-    const quint64 gen = m_generation;
-    auto done = [self, convId, gen, topic, retried](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self || gen != self->m_generation) return;
+    auto done = whileCurrent([this, convId, topic, retried](bool ok, const QJsonValue&, const QString& e, int code) {
         if (ok) {
-            self->notice(self->t("Đã ghim tin nhắn", "Message pinned"));
-            self->load(convId);
+            notice(t("Đã ghim tin nhắn", "Message pinned"));
+            load(convId);
             return;
         }
-        if (retried || self->isGroup(convId) || code != kStaleBoardVersion) {
-            self->notice(self->t("Không ghim được tin nhắn: ", "Could not pin the message: ") + self->err(e, code));
+        if (retried || isGroup(convId) || code != kStaleBoardVersion) {
+            notice(t("Không ghim được tin nhắn: ", "Could not pin the message: ") + err(e, code));
             return;
         }
-        self->load(convId, [self, convId, gen, topic, e, code](bool loaded) {
-            if (!self || gen != self->m_generation) return;
-            if (loaded) self->pinAttempt(convId, topic, true);
-            else self->notice(self->t("Không ghim được tin nhắn: ", "Could not pin the message: ") + self->err(e, code));
-        });
-    };
+        load(convId, whileCurrent([this, convId, topic, e, code](bool loaded) {
+            if (loaded) pinAttempt(convId, topic, true);
+            else notice(t("Không ghim được tin nhắn: ", "Could not pin the message: ") + err(e, code));
+        }));
+    });
     if (isGroup(convId)) s->createGroupPin(convId, topic, done);
     else s->createFriendPin(convId, topic, m_boards.value(convId).version, done);
 }
@@ -347,37 +338,33 @@ void PinBoard::unpin(const QString& topicId) {
 void PinBoard::unpinAttempt(const QString& convId, const QString& topicId, bool retried) {
     ZaloSession* s = session();
     if (!s) return;
-    QPointer<PinBoard> self(this);
-    const quint64 gen = m_generation;
-    auto done = [self, convId, gen, topicId, retried](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self || gen != self->m_generation) return;
+    auto done = whileCurrent([this, convId, topicId, retried](bool ok, const QJsonValue&, const QString& e, int code) {
         if (ok) {
-            self->notice(self->t("Đã bỏ ghim", "Unpinned"));
-            self->load(convId);
+            notice(t("Đã bỏ ghim", "Unpinned"));
+            load(convId);
             return;
         }
         if (retried) {
-            self->notice(self->t("Không bỏ ghim được: ", "Could not unpin: ") + self->err(e, code));
-            self->load(convId);
+            notice(t("Không bỏ ghim được: ", "Could not unpin: ") + err(e, code));
+            load(convId);
             return;
         }
-        self->load(convId, [self, convId, gen, topicId, e, code](bool loaded) {
-            if (!self || gen != self->m_generation) return;
+        load(convId, whileCurrent([this, convId, topicId, e, code](bool loaded) {
             if (!loaded) {
-                self->notice(self->t("Không bỏ ghim được: ", "Could not unpin: ") + self->err(e, code));
+                notice(t("Không bỏ ghim được: ", "Could not unpin: ") + err(e, code));
                 return;
             }
-            if (!self->hasTopic(convId, topicId)) {
-                self->notice(self->t("Đã bỏ ghim", "Unpinned"));
+            if (!hasTopic(convId, topicId)) {
+                notice(t("Đã bỏ ghim", "Unpinned"));
                 return;
             }
             if (code == kStaleBoardVersion) {
-                self->unpinAttempt(convId, topicId, true);
+                unpinAttempt(convId, topicId, true);
                 return;
             }
-            self->notice(self->t("Không bỏ ghim được: ", "Could not unpin: ") + self->err(e, code));
-        });
-    };
+            notice(t("Không bỏ ghim được: ", "Could not unpin: ") + err(e, code));
+        }));
+    });
     const QJsonArray refs = topicRefs({topicId}, convId);
     const qint64 version = m_boards.value(convId).version;
     if (isGroup(convId)) s->unpinGroupPins(convId, refs, version, done);
@@ -409,13 +396,10 @@ void PinBoard::moveToTop(const QString& topicId) {
         const QString id = v.toMap().value("id").toString();
         if (id != topicId) order << id;
     }
-    QPointer<PinBoard> self(this);
-    const quint64 gen = m_generation;
-    auto done = [self, convId, gen](bool ok, const QJsonValue&, const QString& e, int code) {
-        if (!self || gen != self->m_generation) return;
-        if (!ok) self->notice(self->t("Không sắp xếp được tin ghim: ", "Could not reorder pins: ") + self->err(e, code));
-        self->load(convId);
-    };
+    auto done = whileCurrent([this, convId](bool ok, const QJsonValue&, const QString& e, int code) {
+        if (!ok) notice(t("Không sắp xếp được tin ghim: ", "Could not reorder pins: ") + err(e, code));
+        load(convId);
+    });
     const QJsonArray refs = topicRefs(order, convId);
     const qint64 version = m_boards.value(convId).version;
     if (isGroup(convId)) s->reorderGroupPins(convId, refs, version, done);

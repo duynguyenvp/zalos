@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZPopupMenu {
@@ -41,7 +40,7 @@ ZPopupMenu {
 
     objectName: "reactionDetailsPopup"
     closePolicy: reactionPopup.pill !== null && reactionPopup.pill.hovered
-                 ? T.Popup.CloseOnEscape : T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+                 ? ZPopupBase.CloseOnEscape : ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
     minMenuWidth: Math.min(reactionPopup.areaWidth - Theme.dp(16), Theme.dp(240))
     maxMenuWidth: reactionPopup.minMenuWidth
     cornerRadius: Theme.dp(16)
@@ -101,7 +100,7 @@ ZPopupMenu {
         }
         ListView {
             id: reactionList
-            T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+            ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(reactionList.contentHeight, reactionPopup.listLimit)
             visible: reactionPopup.view.known
@@ -109,46 +108,54 @@ ZPopupMenu {
             reuseItems: true
             spacing: 2
             model: reactionPopup.view.shownPeople
-            delegate: Rectangle {
+            delegate: PersonRowItem {
                 id: personRow
                 required property ReactionPersonView modelData
+                readonly property string reactionText: reactionPopup.tab !== ""
+                    ? reactionPopup.tab + " " + personRow.modelData.countOf(reactionPopup.tab)
+                    : personRow.modelData.emojis + (personRow.modelData.count > 1 ? " " + personRow.modelData.count : "")
                 width: reactionList.width
-                height: Math.max(Theme.dp(46), personRowLayout.implicitHeight + Theme.dp(8))
+                height: Math.max(Theme.dp(46), personRow.contentHeight + Theme.dp(8))
                 radius: Theme.dp(8)
-                color: personHover.hovered ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
-                HoverHandler { id: personHover }
-                RowLayout {
-                    id: personRowLayout
-                    anchors.fill: personRow
-                    anchors.leftMargin: Theme.dp(6)
-                    anchors.rightMargin: Theme.dp(6)
-                    spacing: Theme.dp(10)
-                    ZAvatar { size: 34; avatarUrl: personRow.modelData.avatar; name: personRow.modelData.name }
-                    ZText {
-                        id: personName
-                        Layout.fillWidth: true
-                        text: personRow.modelData.name + (personRow.modelData.isMe ? I18n.t(" (Bạn)", " (You)") : "")
-                        elide: Text.ElideRight
-                        font.weight: Font.Normal
-                        MouseArea {
-                            anchors.fill: personName
-                            enabled: !personRow.modelData.isMe
-                            cursorShape: personRow.modelData.isMe ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            onClicked: { reactionPopup.close(); ZaloClient.viewProfile(personRow.modelData.uid); }
+                avatarSize: 34
+                leftInset: Theme.dp(6)
+                rightInset: Theme.dp(6)
+                itemSpacing: Theme.dp(10)
+                interactive: !personRow.modelData.isMe
+                avatarUrl: personRow.modelData.avatar
+                personName: personRow.modelData.name
+                title: personRow.modelData.name + (personRow.modelData.isMe ? I18n.t(" (Bạn)", " (You)") : "")
+                note: personRow.modelData.isMe ? "" : personRow.reactionText
+                notePixelSize: Theme.fontSubtitle
+                trailingWidth: ownReaction.width
+                onClicked: {
+                    if (personRow.modelData.isMe) return;
+                    reactionPopup.close();
+                    ZaloClient.viewProfile(personRow.modelData.uid);
+                }
+
+                Accessible.role: Accessible.ListItem
+                Accessible.name: personRow.title + ". " + personRow.reactionText
+
+                Loader {
+                    id: ownReaction
+                    active: personRow.modelData.isMe
+                    x: personRow.width - personRow.rightInset - ownReaction.width
+                    y: Math.round((personRow.height - ownReaction.height) / 2)
+                    sourceComponent: Row {
+                        id: ownRow
+                        spacing: personRow.itemSpacing
+                        ZButton {
+                            variant: "secondary"
+                            text: I18n.t("Gỡ", "Remove")
+                            onClicked: ZaloClient.reactionBoard.removeMine(reactionPopup.messageId)
                         }
-                    }
-                    ZButton {
-                        visible: personRow.modelData.isMe
-                        variant: "secondary"
-                        text: I18n.t("Gỡ", "Remove")
-                        onClicked: ZaloClient.reactionBoard.removeMine(reactionPopup.messageId)
-                    }
-                    ZText {
-                        text: reactionPopup.tab !== ""
-                              ? reactionPopup.tab + " " + personRow.modelData.countOf(reactionPopup.tab)
-                              : personRow.modelData.emojis + (personRow.modelData.count > 1 ? " " + personRow.modelData.count : "")
-                        font.pixelSize: Theme.fontSubtitle
-                        color: ThemeManager.secondaryTextColor
+                        ZText {
+                            anchors.verticalCenter: ownRow.verticalCenter
+                            text: personRow.reactionText
+                            font.pixelSize: Theme.fontSubtitle
+                            color: ThemeManager.secondaryTextColor
+                        }
                     }
                 }
             }

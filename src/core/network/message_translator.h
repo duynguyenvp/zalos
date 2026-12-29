@@ -69,6 +69,12 @@ signals:
     void settingsChanged();
     void changed();
 
+public:
+    void trimMemory() {
+        m_entries.clear();
+        touch();
+    }
+
 private:
     enum class Endpoint { Primary, Fallback };
 

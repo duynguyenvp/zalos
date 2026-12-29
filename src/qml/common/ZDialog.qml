@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZPopup {
@@ -21,7 +20,7 @@ ZPopup {
     modal: true
     focus: true
     padding: Theme.dp(22)
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
 
     background: ZSurface {
         border.color: ThemeManager.popupBorderColor

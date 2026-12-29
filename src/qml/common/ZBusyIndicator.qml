@@ -1,15 +1,15 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import Zalos
 
-T.BusyIndicator {
+Item {
     id: control
+    property bool running: true
     implicitWidth: Theme.dp(24)
     implicitHeight: Theme.dp(24)
 
-    contentItem: BusyArcItem {
-        id: arc
+    BusyArcItem {
+        anchors.fill: control
         color: ThemeManager.accentColor
         strokeWidth: Theme.dp(2)
         RotationAnimator on rotation {

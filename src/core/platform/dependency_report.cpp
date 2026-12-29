@@ -2,25 +2,21 @@
 
 #include "call/call_wire.h"
 #include "call/h264_codec.h"
+#include "core/media/ffmpeg_lazy.h"
 #include "db/sqlite_db.h"
 #include "multimedia_support.h"
 #include "network/curl_runtime.h"
 
 #include <QCoreApplication>
-#include <QDBusConnection>
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QLibraryInfo>
-#include <QMediaFormat>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QSslSocket>
 
 #include <cstdio>
-#ifdef __linux__
-#include <dlfcn.h>
-#endif
 
 namespace Db = Zalos::Core::Db;
 
@@ -41,8 +37,7 @@ bool pluginPresent(const QStringList& files) {
 
 QStringList missingQmlModules() {
     QQmlEngine engine;
-    const QStringList required{"QtQuick/Layouts", "QtQuick/Templates", "QtQuick/Window",
-                               "QtMultimedia"};
+    const QStringList required{"QtQuick/Layouts", "QtQuick/Window"};
     QStringList missing;
     for (const QString& module : required) {
         bool found = false;
@@ -87,30 +82,14 @@ QList<Line> collect() {
     if (!MultimediaSupport::available()) {
         out.append({"media-decode", QStringLiteral("missing (") + MultimediaSupport::unavailableReason() + ")"});
     } else {
-    QMediaFormat media;
-    const auto audio = media.supportedAudioCodecs(QMediaFormat::Decode);
-    const auto video = media.supportedVideoCodecs(QMediaFormat::Decode);
-    bool hasAac = audio.contains(QMediaFormat::AudioCodec::AAC);
-    bool hasMp3 = audio.contains(QMediaFormat::AudioCodec::MP3);
-    bool hasH264 = video.contains(QMediaFormat::VideoCodec::H264);
-#ifdef __linux__
-    for (const char* libName : {"libavcodec.so.63", "libavcodec.so.61", "libavcodec.so.60", "libavcodec.so.59", "libavcodec.so.58"}) {
-        void* handle = dlopen(libName, RTLD_LAZY | RTLD_NOLOAD);
-        if (!handle) continue;
-        using FindDecFn = const void* (*)(const char*);
-        if (auto findDec = reinterpret_cast<FindDecFn>(dlsym(handle, "avcodec_find_decoder_by_name"))) {
-            hasAac = hasAac || findDec("aac") != nullptr;
-            hasMp3 = hasMp3 || findDec("mp3") != nullptr || findDec("mp3float") != nullptr;
-            hasH264 = hasH264 || findDec("h264") != nullptr;
-        }
-        dlclose(handle);
-        break;
-    }
-#endif
-    out.append({"media-decode", (!hasAac && !hasMp3 && !hasH264 && audio.isEmpty() && video.isEmpty())
-                                    ? QStringLiteral("missing (no Qt Multimedia backend/codecs)")
-                                    : QStringLiteral("aac=%1 mp3=%2 h264=%3")
-                                          .arg(yesNo(hasAac), yesNo(hasMp3), yesNo(hasH264))});
+        const auto& ff = Media::loadFFmpeg();
+        const bool hasAac = ff.loaded && ff.avcodec_find_decoder(AV_CODEC_ID_AAC) != nullptr;
+        const bool hasMp3 = ff.loaded && ff.avcodec_find_decoder(AV_CODEC_ID_MP3) != nullptr;
+        const bool hasH264 = ff.loaded && ff.avcodec_find_decoder(AV_CODEC_ID_H264) != nullptr;
+        out.append({"media-decode", (!hasAac && !hasMp3 && !hasH264)
+                                        ? QStringLiteral("missing (no media codecs)")
+                                        : QStringLiteral("aac=%1 mp3=%2 h264=%3")
+                                              .arg(yesNo(hasAac), yesNo(hasMp3), yesNo(hasH264))});
     }
 
     auto& h264 = Call::OpenH264::instance();
@@ -118,7 +97,7 @@ QList<Line> collect() {
     out.append({"libcurl", Network::Curl::available() ? Network::Curl::version()
                                                      : QStringLiteral("missing (") + Network::Curl::unavailableReason() + ")"});
 
-    out.append({"dbus-session", yesNo(QDBusConnection::sessionBus().isConnected())});
+    out.append(checkDbusSession());
 
     const QString engine = Call::CallWire::findEngine();
     out.append({"call-engine", engine.isEmpty() ? QStringLiteral("missing") : engine});

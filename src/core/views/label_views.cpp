@@ -6,19 +6,6 @@ namespace Zalos::Core::Views {
 
 namespace {
 
-QColor withAlpha(const QColor& color, double alpha) {
-    return QColor::fromRgbF(static_cast<float>(color.redF()), static_cast<float>(color.greenF()),
-                            static_cast<float>(color.blueF()), static_cast<float>(alpha));
-}
-
-QColor blendTowardWhite(const QColor& color, double factor) {
-    const double t = qBound(0.0, factor, 1.0);
-    return QColor::fromRgbF(
-        static_cast<float>(color.redF() + (1.0 - color.redF()) * t),
-        static_cast<float>(color.greenF() + (1.0 - color.greenF()) * t),
-        static_cast<float>(color.blueF() + (1.0 - color.blueF()) * t));
-}
-
 QStringList codePoints(const QString& text) {
     QStringList out;
     qsizetype i = 0;
@@ -51,14 +38,6 @@ void LabelView::apply(const QVariantMap& map) {
     m_emoji = map.value(QStringLiteral("emoji")).toString();
     m_count = map.value(QStringLiteral("count")).toInt();
     m_dotColor = QColor(m_color);
-    m_dotLighter = m_dotColor.lighter(112);
-    const double lum = 0.299 * m_dotColor.redF() + 0.587 * m_dotColor.greenF() + 0.114 * m_dotColor.blueF();
-    m_dotOnDark = lum < 0.30 ? blendTowardWhite(m_dotColor, 0.38) : m_dotColor;
-    m_dotOnRail = lum < 0.45 ? blendTowardWhite(m_dotColor, 0.26) : m_dotColor;
-    m_dotFillStrong = withAlpha(m_dotColor, 0.42);
-    m_dotFillSoft = withAlpha(m_dotColor, 0.28);
-    m_dotFillClear = withAlpha(m_dotColor, 0.0);
-    m_lightDot = lum > 0.62;
     m_initials = initialsOf(m_text);
     emit changed();
 }
@@ -83,6 +62,7 @@ void LabelRowsView::refresh() {
     if (!m_source) return;
     const QVariantList labels = m_source->labels();
     m_rows.resize(this, labels.size());
+    m_rows.shrink(16);
     for (qsizetype i = 0; i < labels.size(); ++i) m_rows[i]->apply(labels.at(i).toMap());
     ++m_revision;
     emit changed();

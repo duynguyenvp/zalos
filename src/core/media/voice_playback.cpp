@@ -2,17 +2,11 @@
 
 #include "platform/media_controls.h"
 #include "platform/multimedia_support.h"
+#include "z_media_player.h"
 
-#include <QAudioOutput>
 #include <QDebug>
-#include <QMediaPlayer>
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-#include <QPlaybackOptions>
-#endif
 #include <QTimer>
 #include <QUrl>
-
-#include <chrono>
 
 namespace Zalos::Core::Media {
 
@@ -40,7 +34,7 @@ qreal VoicePlayback::voiceProgress() const {
 }
 
 bool VoicePlayback::voicePaused() const {
-    return m_player && m_player->playbackState() == QMediaPlayer::PausedState;
+    return m_player && m_player->playbackState() == ZMediaPlayer::PausedState;
 }
 
 void VoicePlayback::reset() {
@@ -48,6 +42,20 @@ void VoicePlayback::reset() {
     if (m_player) m_player->stop();
     m_playingVoiceId.clear();
     m_errors.clear();
+    emit changed();
+}
+
+void VoicePlayback::setLocked(bool locked) {
+    if (m_locked == locked) return;
+    m_locked = locked;
+    if (locked && m_player && !m_playingVoiceId.isEmpty() && m_player->playbackState() == ZMediaPlayer::StoppedState) {
+        m_startedId.clear();
+        m_playingVoiceId.clear();
+        m_player->stop();
+        releaseFinishedSource();
+    } else if (locked) {
+        pauseVoice();
+    }
     emit changed();
 }
 
@@ -62,12 +70,12 @@ void VoicePlayback::seekVoiceTo(qreal progress) {
 }
 
 void VoicePlayback::pauseVoice() {
-    if (!m_player || m_playingVoiceId.isEmpty() || m_player->playbackState() != QMediaPlayer::PlayingState) return;
+    if (!m_player || m_playingVoiceId.isEmpty() || m_player->playbackState() != ZMediaPlayer::PlayingState) return;
     m_player->pause();
 }
 
 void VoicePlayback::resumeVoice() {
-    if (!m_player || m_playingVoiceId.isEmpty() || m_player->playbackState() != QMediaPlayer::PausedState) return;
+    if (m_locked || !m_player || m_playingVoiceId.isEmpty() || m_player->playbackState() != ZMediaPlayer::PausedState) return;
     m_player->play();
 }
 
@@ -97,7 +105,7 @@ void VoicePlayback::syncMediaControls() {
     if (!m_mediaControls) return;
     using Status = Platform::MediaControls::Status;
     Status status = Status::Stopped;
-    if (!m_playingVoiceId.isEmpty()) status = voicePaused() ? Status::Paused : Status::Playing;
+    if (!m_locked && !m_playingVoiceId.isEmpty()) status = voicePaused() ? Status::Paused : Status::Playing;
     const QString title = status == Status::Stopped ? QString() : localized("Tin nhắn thoại", "Voice message");
     m_mediaControls->update(status, title, voiceDuration(), voicePosition());
 }
@@ -105,37 +113,25 @@ void VoicePlayback::syncMediaControls() {
 void VoicePlayback::setVoicePlaybackRate(qreal rate) {
     if (qFuzzyCompare(m_playbackRate, rate) || rate <= 0.0) return;
     m_playbackRate = rate;
-    if (m_player) {
-        m_player->setPlaybackRate(m_playbackRate);
-    }
+    if (m_player) m_player->setPlaybackRate(m_playbackRate);
     emit changed();
 }
 
 void VoicePlayback::ensurePlayer() {
+    m_teardownTimer.stop();
     if (m_player) return;
-    m_player = new QMediaPlayer(this);
-    m_player->setAudioOutput(new QAudioOutput(m_player));
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    QPlaybackOptions options;
-    options.setProbeSize(64 * 1024);
-    options.setNetworkTimeout(std::chrono::seconds(20));
-    m_player->setPlaybackOptions(options);
-#endif
-    connect(m_player, &QMediaPlayer::positionChanged, this, [this](qint64) {
-        emit changed();
-    });
-    connect(m_player, &QMediaPlayer::durationChanged, this, [this](qint64) {
-        emit changed();
-    });
-    connect(m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
-        if (state == QMediaPlayer::StoppedState) {
+    m_player = new ZMediaPlayer(this);
+    connect(m_player, &ZMediaPlayer::positionChanged, this, [this](qint64) { emit changed(); });
+    connect(m_player, &ZMediaPlayer::durationChanged, this, [this](qint64) { emit changed(); });
+    connect(m_player, &ZMediaPlayer::playbackStateChanged, this, [this](ZMediaPlayer::PlaybackState state) {
+        if (state == ZMediaPlayer::StoppedState) {
             m_playingVoiceId.clear();
             releaseFinishedSource();
         }
         emit changed();
     });
-    connect(m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
-        if (status != QMediaPlayer::EndOfMedia || m_startedId.isEmpty()) return;
+    connect(m_player, &ZMediaPlayer::mediaStatusChanged, this, [this](ZMediaPlayer::MediaStatus status) {
+        if (status != ZMediaPlayer::EndOfMedia || m_startedId.isEmpty()) return;
         const QString finished = m_startedId;
         m_startedId.clear();
         if (!m_nextLookup) return;
@@ -144,10 +140,10 @@ void VoicePlayback::ensurePlayer() {
         const QString id = next.value(QStringLiteral("id")).toString();
         const QString url = next.value(QStringLiteral("url")).toString();
         QTimer::singleShot(250, this, [this, id, url]() {
-            if (m_playingVoiceId.isEmpty()) toggleVoice(id, url);
+            if (!m_locked && m_playingVoiceId.isEmpty()) toggleVoice(id, url);
         });
     });
-    connect(m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& err) {
+    connect(m_player, &ZMediaPlayer::errorOccurred, this, [this](ZMediaPlayer::Error, const QString& err) {
         m_startedId.clear();
         const QString url = m_player->source().toString();
         const QString id = m_playingVoiceId;
@@ -163,20 +159,48 @@ void VoicePlayback::ensurePlayer() {
     });
 }
 
+void VoicePlayback::teardownPlayer() {
+    m_teardownTimer.stop();
+    if (!m_player) return;
+    ZMediaPlayer* old = m_player;
+    m_player = nullptr;
+    old->disconnect(this);
+    old->stop();
+    old->setSource(QUrl());
+    old->deleteLater();
+}
+
+void VoicePlayback::trimMemory() {
+    if (m_playingVoiceId.isEmpty()) teardownPlayer();
+}
+
 void VoicePlayback::releaseFinishedSource() {
     QMetaObject::invokeMethod(this, [this]() {
-        if (m_player && m_playingVoiceId.isEmpty()) m_player->setSource(QUrl());
+        if (m_player && m_playingVoiceId.isEmpty()) {
+            m_player->setSource(QUrl());
+            if (!m_teardownTimer.isSingleShot()) {
+                m_teardownTimer.setSingleShot(true);
+                m_teardownTimer.setInterval(10000);
+                connect(&m_teardownTimer, &QTimer::timeout, this, [this]() {
+                    if (m_player && m_playingVoiceId.isEmpty() && m_player->playbackState() == ZMediaPlayer::StoppedState) {
+                        teardownPlayer();
+                    }
+                });
+            }
+            m_teardownTimer.start();
+        }
     }, Qt::QueuedConnection);
 }
 
 void VoicePlayback::toggleVoice(const QString& msgId, const QString& url) {
     if (msgId.isEmpty() || url.isEmpty()) return;
+    m_teardownTimer.stop();
     if (m_player && m_playingVoiceId == msgId) {
         if (voicePaused()) {
             resumeVoice();
             return;
         }
-        if (m_player->playbackState() == QMediaPlayer::PlayingState) {
+        if (m_player->playbackState() == ZMediaPlayer::PlayingState) {
             pauseVoice();
             return;
         }

@@ -28,6 +28,27 @@ class TestPcTransfer : public QObject {
         QFile f(path);
         return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
     }
+    static QHash<QString, QByteArray> backupEntries(const QString& path) {
+        QHash<QString, QByteArray> out;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly) || f.read(8).size() != 8) return out;
+        while (!out.contains("manifest.json")) {
+            const QByteArray size = f.read(4);
+            if (size.size() != 4) return {};
+            const QString name = QString::fromUtf8(f.read(qFromBigEndian<quint32>(size.constData())));
+            const QByteArray head = f.read(1 + 8 + 8 + 32);
+            if (head.size() != 49) return {};
+            const auto rawSize = qFromBigEndian<quint64>(head.constData() + 1);
+            QByteArray payload = f.read(qint64(qFromBigEndian<quint64>(head.constData() + 9)));
+            if (head.at(0) == 1) {
+                QByteArray prefix(4, Qt::Uninitialized);
+                qToBigEndian(quint32(rawSize), prefix.data());
+                payload = qUncompress(prefix + payload);
+            }
+            out.insert(name, payload);
+        }
+        return out;
+    }
 private slots:
     void testImportedMessagesNeedNoSecondParse() {
         using namespace Zalos::Core;
@@ -925,6 +946,181 @@ private slots:
         std::exchange(pending, {})({});
         QTRY_COMPARE_WITH_TIMEOUT(imported.size(), 1, 10000);
         QVERIFY(!imported.first().at(0).toBool());
+    }
+    void hiddenThreadsLeaveNoTraceInAnyTable() {
+        QTemporaryDir tmp;
+        const QString hidden = QStringLiteral("conv-hiddenfixture");
+        ZaloOfflineStore store(tmp.filePath("live.db"));
+        store.bindOwner("7");
+        for (const QString& conv : {QStringLiteral("42"), hidden}) {
+            Zalos::Core::Models::MessageItem item;
+            item.id = conv == hidden ? QStringLiteral("msg-hiddenfixture") : QStringLiteral("142");
+            item.senderId = conv;
+            item.messageType = "text";
+            item.text = conv == hidden ? "text hiddenfixture" : "visiblefixture";
+            item.ts = 1796100000000;
+            QVERIFY(store.saveMessage(conv, item));
+        }
+        const auto run = [](const Db::Database& db, const QString& sql) {
+            Db::Query q(db);
+            return q.exec(sql);
+        };
+        for (const char* sql : {
+                 "INSERT OR REPLACE INTO conversations (id, name, last_message) VALUES ('conv-hiddenfixture', 'name hiddenfixture', 'last hiddenfixture')",
+                 "INSERT INTO profiles (id, name, avatar) VALUES ('conv-hiddenfixture', 'name hiddenfixture', '')",
+                 "INSERT INTO reaction_events (msg_id, uid, icon, event_id) VALUES ('msg-hiddenfixture', 'u-1', '+', 'e-1')",
+                 "INSERT INTO reaction_events (msg_id, uid, icon, event_id) VALUES ('gone-hiddenfixture', 'u-1', '+', 'e-2')",
+                 "INSERT INTO reaction_events (msg_id, uid, icon, event_id) VALUES ('142', 'u-1', '+', 'e-3')",
+                 "INSERT INTO reactions (msg_id, uid, icon) VALUES ('msg-hiddenfixture', 'u-1', '+')",
+                 "INSERT INTO unread_reactions (conv_id, msg_id, event_id, uid) VALUES ('conv-hiddenfixture', 'msg-hiddenfixture', 'e-1', 'u-1')",
+                 "INSERT OR REPLACE INTO read_points (conv_id, msg_id) VALUES ('conv-hiddenfixture', 'msg-hiddenfixture')",
+                 "INSERT INTO message_tombstones (conv_id, msg_id, kind, text) VALUES ('conv-hiddenfixture', 'old-hiddenfixture', 'recall', 'was hiddenfixture')",
+                 "INSERT INTO sync_checkpoints (partition, synced_to) VALUES ('oneone/enc-hiddenfixture', 5)",
+                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_chat', 'conv-hiddenfixture')",
+                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('labels_cache', '[\"conv-hiddenfixture\"]')"}) {
+            QVERIFY2(run(store.databaseForTesting(), QString::fromLatin1(sql)), sql);
+        }
+        MediaArchive archive;
+        archive.setBaseDirectoryForTesting(tmp.filePath("media"));
+        archive.setCacheDirectoryForTesting(tmp.filePath("cache"));
+        QVERIFY(archive.bindAccount("7"));
+        QVERIFY(write(QDir(archive.accountDirectory()).filePath("photos/shown.jpg"), "shown-bytes"));
+        QVERIFY(write(QDir(archive.accountDirectory()).filePath("photos/hiddenfixture.jpg"), "secret-hiddenfixture"));
+        {
+            Db::Database index = Db::Database::open(archive.indexDatabasePath(), Db::OpenMode::ReadWrite);
+            const QString columns = QStringLiteral("(url_hash, url, msg_id, conv_id, kind, local_path) VALUES ");
+            QVERIFY(run(index, "INSERT INTO media_items " + columns + "('h1', 'https://example.test/shown', '142', '42', 'photos', 'photos/shown.jpg')"));
+            QVERIFY(run(index, "INSERT INTO media_items " + columns
+                                   + "('h2', 'https://example.test/hiddenfixture', 'msg-hiddenfixture', 'conv-hiddenfixture', 'photos', 'photos/hiddenfixture.jpg')"));
+            QVERIFY(run(index, "INSERT INTO media_queue (url_hash, url, msg_id, conv_id, kind, file_name, next_retry_ms) VALUES "
+                               "('h3', 'https://example.test/queued-hiddenfixture', 'msg-hiddenfixture', 'conv-hiddenfixture', 'files', 'hiddenfixture.pdf', 9000000000000)"));
+        }
+        DataTransfer transfer(&store, &archive);
+        transfer.setHiddenThreadsProvider([hidden] { return QSet<QString>{hidden}; });
+        QSignalSpy exported(&transfer, &DataTransfer::exportFinished);
+        const QString path = tmp.filePath("clean.zbak");
+        transfer.startExport(path, true, true, false, true, false);
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 10000);
+        QVERIFY2(exported.first().at(0).toBool(), qPrintable(exported.first().at(2).toString()));
+        const auto entries = backupEntries(path);
+        QVERIFY(entries.contains("offline.db"));
+        QVERIFY(entries.contains("media_index.db"));
+        QCOMPARE(entries.value("media/photos/shown.jpg"), QByteArray("shown-bytes"));
+        QVERIFY(entries.value("offline.db").contains("visiblefixture"));
+        for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+            QVERIFY2(!it.key().contains("hiddenfixture") && !it.value().contains("hiddenfixture"), qPrintable(it.key()));
+        }
+        QVERIFY(write(tmp.filePath("copy.db"), entries.value("offline.db")));
+        Db::Database copy = Db::Database::open(tmp.filePath("copy.db"), Db::OpenMode::ReadWrite);
+        Db::Query q(copy);
+        QVERIFY(q.exec(QStringLiteral("SELECT COUNT(*) FROM reaction_events")) && q.next());
+        QCOMPARE(q.int64At(0), 1);
+        QVERIFY(q.exec(QStringLiteral("SELECT value FROM meta WHERE key = 'owner_uid'")) && q.next());
+        QCOMPARE(q.textAt(0), QStringLiteral("7"));
+    }
+    void failedExportKeepsTheOldBackupAndMissingFilesAreCounted() {
+        QTemporaryDir tmp;
+        const auto language = qScopeGuard([] { DataTransfer::setLanguage(QStringLiteral("vi")); });
+        DataTransfer::setLanguage(QStringLiteral("en"));
+        ZaloOfflineStore store(tmp.filePath("live.db"));
+        store.bindOwner("7");
+        Zalos::Core::Models::MessageItem item;
+        item.id = "142";
+        item.senderId = "42";
+        item.messageType = "text";
+        item.text = "fixture";
+        item.ts = 1796100000000;
+        QVERIFY(store.saveMessage("42", item));
+        MediaArchive archive;
+        archive.setBaseDirectoryForTesting(tmp.filePath("media"));
+        archive.setCacheDirectoryForTesting(tmp.filePath("cache"));
+        QVERIFY(archive.bindAccount("7"));
+        QVERIFY(write(QDir(archive.accountDirectory()).filePath("photos/a.jpg"), "a-bytes"));
+        const auto run = [&archive](const QString& sql) {
+            Db::Database index = Db::Database::open(archive.indexDatabasePath(), Db::OpenMode::ReadWrite);
+            Db::Query q(index);
+            return q.exec(sql);
+        };
+        QVERIFY(run("INSERT INTO media_items (url_hash, url, msg_id, conv_id, kind, local_path) VALUES "
+                    "('h1', 'https://example.test/a', '142', '42', 'photos', 'photos/a.jpg'), "
+                    "('h2', 'https://example.test/b', '142', '42', 'photos', 'photos/b.jpg')"));
+        const QString path = tmp.filePath("kept.zbak");
+        QVERIFY(write(path, "previous backup"));
+
+        DataTransfer transfer(&store, &archive);
+        QSignalSpy exported(&transfer, &DataTransfer::exportFinished);
+        QVERIFY(QDir().mkpath(path + ".part/occupied"));
+        transfer.startExport(path, true, true, false, false, false);
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 10000);
+        QVERIFY(!exported.takeFirst().at(0).toBool());
+        QFile kept(path);
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), QByteArray("previous backup"));
+        kept.close();
+
+        QVERIFY(QDir(path + ".part").removeRecursively());
+        transfer.startExport(path, true, true, false, false, false);
+        QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 10000);
+        const auto result = exported.takeFirst();
+        QVERIFY2(result.at(0).toBool(), qPrintable(result.at(2).toString()));
+        QVERIFY2(result.at(2).toString().contains("Skipped 1 attachments"), qPrintable(result.at(2).toString()));
+        const auto entries = backupEntries(path);
+        QCOMPARE(entries.value("media/photos/a.jpg"), QByteArray("a-bytes"));
+        QCOMPARE(QJsonDocument::fromJson(entries.value("manifest.json")).object().value("mediaCount").toInt(), 1);
+        QVERIFY(!QFile::exists(path + ".part"));
+    }
+    void mediaImportCountsOnlyWhatWasCommitted() {
+        QTemporaryDir tmp;
+        MediaArchive archive;
+        archive.setBaseDirectoryForTesting(tmp.filePath("media"));
+        archive.setCacheDirectoryForTesting(tmp.filePath("cache"));
+        QVERIFY(archive.bindAccount("7"));
+        const QString content = tmp.filePath("input");
+        const QString indexPath = QDir(content).filePath("media_index.db");
+        QVERIFY(QDir().mkpath(content + "/media/photos"));
+        {
+            Db::Database index = Db::Database::open(indexPath, Db::OpenMode::ReadWriteCreate);
+            Db::Query q(index);
+            QVERIFY(q.exec(QStringLiteral("CREATE TABLE media_items (url_hash TEXT, url TEXT, msg_id TEXT, cli_msg_id TEXT, "
+                                          "conv_id TEXT, kind TEXT, local_path TEXT, file_name TEXT, msg_ts INTEGER)")));
+            QVERIFY(q.exec(QStringLiteral("BEGIN")));
+            for (int i = 0; i < 250; ++i) {
+                const QString url = QStringLiteral("https://example.test/slice-%1.jpg").arg(i);
+                const QString rel = QStringLiteral("photos/%1.jpg").arg(i);
+                QVERIFY(write(content + "/media/" + rel, "bytes " + QByteArray::number(i)));
+                QVERIFY(q.prepare(QStringLiteral("INSERT INTO media_items VALUES (?, ?, ?, '', '42', 'photos', ?, '', ?)")));
+                q.addBindValue(MediaArchive::urlHashOf(url));
+                q.addBindValue(url);
+                q.addBindValue(QStringLiteral("m-%1").arg(i));
+                q.addBindValue(rel);
+                q.addBindValue(1796100000000LL + i);
+                QVERIFY(q.exec());
+            }
+            QVERIFY(q.exec(QStringLiteral("COMMIT")));
+        }
+        const auto run = [&archive](const QString& sql) {
+            Db::Database live = Db::Database::open(archive.indexDatabasePath(), Db::OpenMode::ReadWrite);
+            Db::Query q(live);
+            return q.exec(sql);
+        };
+        QVERIFY(run("CREATE TRIGGER refuse BEFORE INSERT ON media_items WHEN new.msg_id = 'm-150' BEGIN SELECT RAISE(ABORT, 'fixture'); END"));
+        QSignalSpy archived(&archive, &MediaArchive::mediaArchived);
+        bool complete = true;
+        QCOMPARE(archive.mergeImportedMedia(content, indexPath, nullptr, {}, true, &complete), 100);
+        QVERIFY(!complete);
+        QCOMPARE(archive.totalFiles(), 100);
+        QCOMPARE(archived.size(), 100);
+        const QDir photos(QDir(archive.accountDirectory()).filePath("photos"));
+        QCOMPARE(photos.entryList(QDir::Files).size(), 100);
+
+        QVERIFY(run("DROP TRIGGER refuse"));
+        QCOMPARE(archive.mergeImportedMedia(content, indexPath, nullptr, {}, true, &complete), 150);
+        QVERIFY(complete);
+        QCOMPARE(archive.totalFiles(), 250);
+
+        archive.removeForConversation("42");
+        QVERIFY(photos.entryList(QDir::Files).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(QDir(archive.accountDirectory()).entryList({".trash-*"}, QDir::Dirs | QDir::Hidden).isEmpty(), 5000);
     }
 };
 QTEST_GUILESS_MAIN(TestPcTransfer)

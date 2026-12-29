@@ -48,7 +48,7 @@ class PollOptionView : public QObject {
     Q_PROPERTY(double weight READ weight NOTIFY changed FINAL)
     Q_PROPERTY(int percent READ percent NOTIFY changed FINAL)
     Q_PROPERTY(QQmlListProperty<Zalos::Core::Models::PollVoterView> voters READ voters NOTIFY changed FINAL)
-    Q_PROPERTY(QQmlListProperty<Zalos::Core::Models::PollVoterView> preview READ preview NOTIFY changed FINAL)
+    Q_PROPERTY(QVariantList preview READ preview NOTIFY changed FINAL)
 
 public:
     explicit PollOptionView(QObject* parent = nullptr);
@@ -60,7 +60,7 @@ public:
     double weight() const { return m_weight; }
     int percent() const { return m_percent; }
     QQmlListProperty<PollVoterView> voters();
-    QQmlListProperty<PollVoterView> preview();
+    QVariantList preview() const { return m_preview; }
     const QList<PollVoterView*>& voterList() const { return m_voters; }
 
 signals:
@@ -74,7 +74,7 @@ private:
     double m_weight{0.0};
     int m_percent{0};
     QList<PollVoterView*> m_voters;
-    QList<PollVoterView*> m_preview;
+    QVariantList m_preview;
 };
 
 class PollView : public QObject {

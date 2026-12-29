@@ -102,7 +102,7 @@ private:
     void setStickers(int cateId, const QVariantList& list, const QString& query = QString());
     void busy(int delta);
     QVariantList recent() const;
-    bool saveCache();
+    void saveCache();
     void ensureCacheLoaded() const;
     void loadCache() const;
 

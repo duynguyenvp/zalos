@@ -2,6 +2,8 @@
 
 #include "call_bridge.h"
 
+#include <QDateTime>
+
 #include <cmath>
 
 namespace Zalos::Core::Call {
@@ -115,16 +117,43 @@ QString callNoticeText(const QString& phase, const CallNotice& notice, bool engl
     return phase == QLatin1String("ended") ? QString() : callStatusText(notice, english);
 }
 
-CallTexts::CallTexts(QObject* parent) : QObject(parent) {}
+QString callVideoNoteText(const CallVideoTrouble& trouble, bool english) {
+    if (!trouble.videoCall && !trouble.sharing && trouble.error.isEmpty()) return {};
+    if (trouble.codecMissing)
+        return pick(english,
+                    "Máy chưa có OpenH264 nên không gửi và xem được hình. Cài gói openh264 (Fedora) hoặc libopenh264 (Ubuntu/Debian) rồi mở lại Zalos. Cuộc gọi này chỉ có âm thanh.",
+                    "OpenH264 is not installed, so no pictures are sent or shown. Install openh264 (Fedora) or libopenh264 (Ubuntu/Debian) and restart Zalos. This call is audio only.");
+    const bool cameraMissing = trouble.error == QLatin1String("no_camera");
+    if (trouble.error == QLatin1String("no_screen"))
+        return pick(english, "Không tìm thấy màn hình để chia sẻ.", "No screen found to share.");
+    if (trouble.videoCall && (cameraMissing || trouble.noCamera))
+        return pick(english, "Không tìm thấy camera: người kia chỉ nghe thấy tiếng.", "No camera found: the other person only hears you.");
+    if (trouble.error == QLatin1String("screen_capture_unavailable"))
+        return callStatusText({trouble.error, {}, 0, 0, {}}, english);
+    if (trouble.error.isEmpty() || cameraMissing || trouble.error == QLatin1String("no_encoder")) return {};
+    return pick(english, "Không mở được camera. Camera có thể đang được ứng dụng khác dùng.",
+                "Couldn't open the camera. Another app may be using it.");
+}
+
+CallTexts::CallTexts(QObject* parent) : QObject(parent) {
+    m_clock.setInterval(1000);
+    connect(&m_clock, &QTimer::timeout, this, &CallTexts::refreshDuration);
+}
 CallTexts::~CallTexts() = default;
 
 CallBridge* CallTexts::calls() const { return m_calls; }
 
 void CallTexts::setCalls(CallBridge* calls) {
     if (m_calls == calls) return;
-    if (m_calls) disconnect(m_calls, nullptr, this, nullptr);
+    if (m_calls) {
+        disconnect(m_calls, nullptr, this, nullptr);
+        disconnect(m_calls->capture(), nullptr, this, nullptr);
+    }
     m_calls = calls;
-    if (m_calls) connect(m_calls, &CallBridge::stateChanged, this, &CallTexts::refresh);
+    if (m_calls) {
+        connect(m_calls, &CallBridge::stateChanged, this, &CallTexts::refresh);
+        connect(m_calls->capture(), &CallCapture::stateChanged, this, &CallTexts::refresh);
+    }
     emit callsChanged();
     refresh();
 }
@@ -136,20 +165,49 @@ void CallTexts::setEnglish(bool english) {
     refresh();
 }
 
+void CallTexts::setTicking(bool ticking) {
+    if (m_ticking == ticking) return;
+    m_ticking = ticking;
+    emit tickingChanged();
+    refreshDuration();
+}
+
 void CallTexts::refresh() {
     QString phaseText;
     QString noticeText;
+    QString videoNoteText;
     if (m_calls) {
         const QString phase = m_calls->phase();
-        phaseText = callPhaseText(phase, m_calls->isVideo(), m_calls->isGroup(), m_calls->statusNotice(), m_english);
+        const bool video = m_calls->isVideo();
+        phaseText = callPhaseText(phase, video, m_calls->isGroup(), m_calls->statusNotice(), m_english);
         noticeText = callNoticeText(phase, m_calls->activeNotice(), m_english);
+        if (phase != QLatin1String("ended")) {
+            const CallCapture* capture = m_calls->capture();
+            const bool sharing = capture->screenShareOn();
+            const bool noCamera = video && !sharing && !capture->cameraOn() && !capture->cameraAvailable();
+            videoNoteText = callVideoNoteText({capture->cameraError(), !CallBridge::videoSupported(), video, noCamera, sharing}, m_english);
+        }
     }
     const bool phaseChanged = m_phaseText != phaseText;
     const bool noticeChanged = m_noticeText != noticeText;
+    const bool videoNoteChanged = m_videoNoteText != videoNoteText;
     m_phaseText = phaseText;
     m_noticeText = noticeText;
+    m_videoNoteText = videoNoteText;
     if (phaseChanged) emit phaseTextChanged();
     if (noticeChanged) emit noticeTextChanged();
+    if (videoNoteChanged) emit videoNoteTextChanged();
+    refreshDuration();
+}
+
+void CallTexts::refreshDuration() {
+    const qint64 since = m_calls && m_calls->phase() == QLatin1String("connected") ? m_calls->since() : 0;
+    if (since <= 0 || !m_ticking) m_clock.stop();
+    else if (!m_clock.isActive()) m_clock.start();
+    const QString text = since > 0 ? clockText(double(QDateTime::currentMSecsSinceEpoch() - since) / 1000.0) : QString();
+    if (m_durationText == text) return;
+    m_durationText = text;
+    emit durationTextChanged();
 }
 
 }

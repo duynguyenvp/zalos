@@ -34,12 +34,17 @@ add_library(zcall_core STATIC
     src/stub_media.cpp
     src/zrtc_media.h
     src/zrtc_media.cpp
+    src/zrtc_media_video.cpp
+    src/zrtc_media_group.cpp
     src/engine_core.h
     src/engine_core.cpp
+    src/engine_core_group.cpp
     src/group_invites.h
     src/group_invites.cpp
     src/ipc_link.h
     src/ipc_link.cpp
+    src/engine_runner.h
+    src/engine_runner.cpp
 )
 target_include_directories(zcall_core PUBLIC src)
 target_compile_definitions(zcall_core PRIVATE $<$<BOOL:${BUILD_TESTING}>:ZCALL_TEST_HOOKS>)

@@ -7,6 +7,109 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.1] - 2026-12-29
+
+### Added
+
+- **Read a Voice Message as Text:** press the text button on a voice message, or right-click it and choose "Chuyển thành văn bản", and Zalo turns it into text shown under the message. You can copy the text or hide it again.
+- **Group Reminders When They Are Due:** when a reminder in a group comes due, or is 30 minutes or 1 day away, Zalos now shows a notice in the chat and a notification.
+
+### Changed
+
+- **Downloads Continue Where They Stopped:** when the connection drops while a file is downloading, Zalos picks up from the part it already has instead of starting over. If the server can't do that, or the file has changed, it downloads the whole file again.
+- **Your Online Status Follows Zalos:** friends see you online while Zalos is open on your screen, and no longer once you hide it, lock the screen or quit. This follows the online status setting of your Zalo account.
+
+### Optimized
+
+- **Paused Videos and Voice Messages Rest:** while a video or voice message is paused, Zalos no longer keeps the processor and the sound device busy.
+- **Lighter Video Playback:** playing a video now uses at most four decoding threads instead of one for every processor core, which takes less memory.
+- **Steadier Photo Albums:** when another photo joins an album or you resize the window, the photos already shown stay in place instead of being loaded again. The error and play marks on photos are created only when they are needed.
+- **Fewer Read Receipts:** opening a chat you have already read no longer sends its read receipts again.
+
+### Fixed
+
+- **Signing In With the QR Code Works Again:** in 1.8.0, after you confirmed the sign-in on your phone, Zalos stayed on "Đã xác nhận trên điện thoại. Đang đăng nhập..." and never opened your chats. It now signs in as before (#106, #107, thanks @zitsmez).
+- **Building With FFmpeg 6.1:** Zalos can now be built from source on systems that ship FFmpeg 6.1, such as Void Linux with `ffmpeg6-devel`, and plays and records with the same FFmpeg version it was built with. When FFmpeg is missing or older than 6.1, the build now stops at the start and says which version it needs, instead of failing halfway with compiler errors (#105).
+- **Files and Pictures From Zalo's New Servers:** Zalo is moving some files to new addresses that Zalos refused to download from. They now download again, and pictures and files that were skipped for this reason are fetched the next time Zalos starts.
+- **Leaving a Group Says So:** after you leave a group yourself, in Zalos or on your phone, the chat now says "Bạn đã rời nhóm" instead of saying you were removed.
+- **Formatting Kept When Sending One Picture:** bold, colors and other formatting were lost when you sent text together with a single picture. The text is now sent as its own message, followed by the picture.
+- **Camera After Sharing Your Screen in a Group Call:** when you stop sharing your screen, Zalos no longer tells the server to close your media connection, which could stop others from seeing your camera.
+- **No Alerts for Messages You Already Read:** after Zalos reconnects, messages that you already read on your phone no longer show a notification or play a sound.
+- **Syncing From Your Phone Survives a Dropped Connection:** if the connection drops while Zalos is asking your phone for messages, it now waits for the connection and asks again instead of stopping.
+- **Chat List After Many New Messages:** when many chats got new messages at once, such as after reconnecting, some rows kept showing the old message or stood in the wrong place. All of them are now updated and in order.
+- **Links With Text in the Info Panel:** a link sent together with several lines of text no longer spills over the rows around it in the conversation info panel.
+- **Buttons Stay Highlighted After a Click:** the "..." button of a pinned message, and other round buttons, no longer keep their background after you click them and close the menu.
+- **Sound and Picture After a Pause:** when you resume a video or voice message, playback no longer jumps about two seconds ahead.
+- **Calls When Zalo Doesn't Send a Call Server:** Zalos now uses Zalo's standard call address when the server list is missing one, instead of failing to call.
+
+## [1.8.0] - 2026-12-28
+
+### Added
+
+- **Copy Part of a Message:** drag over the text of a message to pick just the part you need, then press Ctrl+C or right-click and choose "Sao chép đoạn chọn". Captions of photos and videos work too. Before, you had to double-click the message first, and the right-click menu always copied all of it (#104).
+- **Send a Scheduled Message Again:** a scheduled message that failed now has a "Gửi lại" button. If it was long and part of it had already gone out, only the rest is sent.
+- **Save Several Pictures and Files at Once:** select the messages you want and press the new download button. Pictures, videos and files go into one new folder in your downloads, and files keep their names.
+
+### Changed
+
+- **Scheduled Messages Wait for the Network:** when the connection is down at the chosen time, the message now waits and is sent once Zalos is connected again, instead of failing at once.
+- **Clear Days for Scheduled Times:** the 18:00 and 08:00 buttons now say whether they mean today or tomorrow.
+- **Double-click Picks a Word:** double-clicking the text of a message, or holding a finger on it, now picks the word under it right away.
+- **Tidier Inside:** opening links and suggesting stickers or contact cards while you type now live in their own parts of the code, and all keyboard shortcuts share one definition.
+- **Cleaner Internal Layout:** oversized source files across messages, themes, tray, pictures, backups, and calling were split into smaller, focused files without changing how Zalos looks or works.
+- **Unified Screenshot Preview:** capturing the Zalos window or chat area now opens directly in the photo and video viewer instead of a separate popup, keeping blur, crop, styled frame, drawing tools, color swatches, zoom, copy, save, add to composer, and send in one simpler interface.
+- **Flat Conversation Info Panel:** replaced horizontal divider lines in the conversation info panel with grouped flat tonal cards for disappearing messages and reminders, group members, and shared media/files/links.
+- **Cross-Platform Layer Separation:** isolated Linux desktop, keyring, camera, screen-share, and call-audio integrations behind platform interfaces with a clean non-Linux stub backend to simplify porting Zalos to macOS, Windows, and Android.
+- **Redesigned Settings:** the Settings window now keeps one size on every tab, with a full-height list of tabs sorted into groups and the page name beside the close button. Options sit in matching cards, and choices such as language or message layout are shown as one joined control.
+- **Friend Suggestions Open Profiles:** click a person in "Gợi ý kết bạn" to see their profile, as in the received and sent requests. The rows now look the same as in those lists.
+
+### Optimized
+
+- **Lighter My Documents, Notifications and Polls:** the rows of these lists are now drawn directly instead of being built from many small parts. Poll choices look the same in the chat and in the poll window, and the mark lights up wherever you point on the row.
+- **Lighter Lists of People:** the names suggested after @, the people who reacted to a message, the groups you share with someone and the choice of a new group owner are now drawn directly. In the reaction list you can click anywhere on a row to open the profile, not only on the name.
+- **Lighter Welcome Screen:** the row of dots is now drawn in one piece, and the buttons under each picture arrange themselves without hidden copies for measuring. The dots also grow with the interface size.
+- **Built Only When Needed:** the undo bars, the friend request notice, and the search tabs and phone lookup card in the sidebar are now created when they appear instead of when Zalos starts.
+- **Lighter and Faster Under Load:** large message histories, shared media lists, emojis, system tray handling, and call screens now use less memory, do less work when messages arrive, and load popups and panels only when opened.
+- **Drawn Emoji Grid & On-Demand Dialogs:** the emoji picker rows are now drawn directly instead of building dozens of small items per row, and dialogs in Data settings, Security settings, My Documents, the profile QR view, and the add-friend menu are created only when opened.
+- **Lower Idle & Minimized Memory Use:** the voice message player releases its audio backend shortly after playback finishes, and hiding or minimizing Zalos trims cached boards, polls, translations, GIF results, reactions, business tool lists, and screen-share previews.
+- **Faster Saves, Backups & Lookups:** saving unchanged messages skips extra search indexing, merging Zalo PC backups avoids duplicate lookups, auto-saved media lookups reuse a background database reader, font listing avoids repeated scans, and file uploads no longer hold sent chunks in memory while waiting for confirmation.
+- **Lighter Shared Media, Calls and Popups:** shared media and My Documents no longer copy every row into a general-purpose table, pictures uploaded to the graphics card are released once nothing shows them, and popups are all built the same way, only when opened.
+- **Smaller AppImage & Lower Startup Memory:** dropped unused bundled Qt files and loaded system Kerberos only when a Kerberos proxy is actually used.
+- **Smaller Release Binary:** release builds now merge identical generated code to reduce package size.
+- **Lighter Controls:** replaced `QtQuick.Templates` with Zalos's own lightweight controls and overlays for a smaller bundle and lower startup memory.
+- **Simpler Audio, Video & Camera:** replaced `Qt6::Multimedia` with built-in lightweight audio, on-demand video/voice playback and recording, and direct Linux camera support, trimming bundle size and runtime dependencies.
+
+### Fixed
+
+- **Sharp Emoticons on Scaled Screens:** emoticons drawn in messages are no longer blurry at 125% or 200% display scaling.
+- **Drawings Stay on the Picture:** lines drawn on a photo keep their place when you zoom, resize or rotate the view, and "try again" on a picture that failed to load works.
+- **Screen Picker Frees Its Previews:** closing the screen sharing picker now releases the previews of your screens and windows.
+- **Message Box Stays Usable:** a group whose member list has not arrived yet no longer locks the message box.
+- **Microphone Stays Off on Hold:** your microphone now stays off for the whole time a call is on hold, and call recordings keep the other person's voice when your microphone is silent.
+- **Safer Backups:** an export that fails no longer destroys your previous backup, exports say how many attachments were skipped, and hidden chats leave no trace in them.
+- **Honest Phone Sync:** when messages are missing after a sync from your phone, Zalos now says so, and syncing again gets the rest.
+- **Saved Photos and Files Are Retried:** downloads that failed are tried again automatically, and an interrupted import of photos and files can be completed by importing again.
+- **Deleting a Chat Elsewhere:** removing history on another device no longer takes newer messages with it on this computer.
+- **Lists Stay Visible:** group request lists, blocked lists and reminders are no longer emptied when a refresh fails.
+- **Start Hidden When Maximized:** Zalos set to start hidden no longer opens its window because it was maximized last time.
+- **Typing Indicator:** a chat no longer keeps saying someone is typing after Zalos frees memory in the background.
+- **Contacts Search in Narrow Windows:** the search box in Contacts now works when the window is narrow.
+- **Contacts Search Starts at the Top:** searching or switching lists in Contacts after scrolling down now shows the first result instead of staying in the middle.
+- **Fewer Alerts for Messages Already Read:** a message Zalos already knows you read on another device no longer shows a notification or plays a sound when it arrives late.
+- **Spreadsheet Cells Paste as Text:** pasting something that was copied as both text and a picture, such as cells of a table, now puts the text in the message box instead of a picture.
+- **Waiting Pictures and Files Stay in Their Chat:** switching to another chat no longer drops the pictures and files you had not sent yet. They are there again when you come back, until you close Zalos.
+- **Pasted Pictures Are Kept Longer:** a pasted picture or screenshot that waited more than 15 minutes in the message box could be cleaned up before you sent it. It is now kept for a day.
+- **Locking Zalos Pauses Sound:** a voice message or video that is playing now pauses when Zalos locks, and the media keys cannot start it again until you unlock.
+- **Steady Ringing Tone:** muting the microphone or speaker while a call is ringing no longer restarts the tone.
+- **Line Breaks Stay When Copying From a Pinned Message:** copying a picked part of a pinned message or note now puts normal line breaks on the clipboard, so other apps show them correctly.
+- **Group Pictures in Search Results:** groups without a picture of their own now show their members' pictures in the search results, as they do in the chat list, instead of a plain group icon.
+- **Quicker Search by Date:** searching inside a chat with both a start and an end date could take a second or more in a long chat. It now answers right away.
+- **Ringing Stops When a Group Call Fails:** the ringing tone now stops as soon as Zalos says the group call could not start, instead of going on for three more seconds.
+- **No Late Results After Signing Out:** a profile opened from a QR link, a contact card looked up while you typed, or a late reply about pinning, muting, archiving or privacy settings no longer shows up or changes anything after you signed out.
+- **Open Chat Stays Loaded in the Background:** trimming memory in the background no longer clears the messages of the chat you currently have open, and sticker categories keep their links intact.
+- **Call Recording & Background Safety Fixes:** ending a call while recording now closes the audio file properly, recalled messages always stay scrubbed from search when replayed, and late group-action or member-lookup replies after signing out are ignored.
+- **Clean Message Edges After Closing Menus:** closing a right-click menu over a message on scaled screens (such as 125% or 175%) in software rendering mode no longer leaves a thin white streak along the edge of the message bubble.
+
 ## [1.7.4] - 2026-12-25
 
 ### Added

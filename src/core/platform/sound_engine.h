@@ -1,16 +1,19 @@
 #pragma once
 
-#include <QHash>
 #include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
 
-class QAudioOutput;
 class QProcess;
-class QMediaPlayer;
-class QSoundEffect;
+
+namespace Zalos::Core::Media {
+class ZMediaPlayer;
+namespace Audio {
+class SoundFilePlayer;
+}
+}
 
 namespace Zalos::Core::Platform {
 
@@ -41,8 +44,8 @@ signals:
     void playingChanged(bool playing);
 
 private:
-    QSoundEffect* ensureEffect();
-    QMediaPlayer* ensurePlayer();
+    Media::Audio::SoundFilePlayer* ensureFilePlayer();
+    Media::ZMediaPlayer* ensurePlayer();
     void startExternal();
     void playExternal(const QString& file, bool loop);
     void haltExternal();
@@ -53,8 +56,8 @@ private:
     bool m_externalStopping{false};
     bool m_externalRestart{false};
     QElapsedTimer m_externalStarted;
-    QSoundEffect* m_effect{nullptr};
-    QMediaPlayer* m_player{nullptr};
+    Media::Audio::SoundFilePlayer* m_filePlayer{nullptr};
+    Media::ZMediaPlayer* m_player{nullptr};
 };
 
 }

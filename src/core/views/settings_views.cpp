@@ -1,4 +1,5 @@
 #include "views/settings_views.h"
+#include "views/view_list_pool.h"
 
 #include "platform/shortcut_map.h"
 #include "platform/font_choice.h"
@@ -38,16 +39,6 @@ const QList<GroupSpec>& groupSpecs() {
     return specs;
 }
 
-template <typename T>
-qsizetype listCount(QQmlListProperty<T>* property) {
-    return static_cast<QList<T*>*>(property->data)->size();
-}
-
-template <typename T>
-T* listAt(QQmlListProperty<T>* property, qsizetype index) {
-    return static_cast<QList<T*>*>(property->data)->at(index);
-}
-
 }
 
 ShortcutCommandView::ShortcutCommandView(QObject* parent) : QObject(parent) {}
@@ -61,6 +52,8 @@ void ShortcutCommandView::apply(const QString& command, const QStringList& keyLi
 ShortcutGroupView::ShortcutGroupView(QObject* parent) : QObject(parent) {}
 
 void ShortcutGroupView::apply(const QString& groupKey, const QStringList& commandIds, const Platform::ShortcutMap* shortcuts) {
+    qDeleteAll(m_commands);
+    m_commands.clear();
     m_key = groupKey;
     m_hasKeys = false;
     m_commands.reserve(commandIds.size());
@@ -75,7 +68,7 @@ void ShortcutGroupView::apply(const QString& groupKey, const QStringList& comman
 }
 
 QQmlListProperty<ShortcutCommandView> ShortcutGroupView::commands() {
-    return QQmlListProperty<ShortcutCommandView>(this, &m_commands, &listCount<ShortcutCommandView>, &listAt<ShortcutCommandView>);
+    return qmlListProperty(this, &m_commands);
 }
 
 ShortcutLayout::ShortcutLayout(QObject* parent) : QObject(parent) {}
@@ -96,6 +89,7 @@ QStringList ShortcutLayout::chipsFor(const QString& combo) const {
 }
 
 void ShortcutLayout::rebuild() {
+    qDeleteAll(m_groups);
     m_groups.clear();
 
     QStringList grouped;

@@ -116,19 +116,17 @@ void TestQmlGates::qmlStyle() {
             const QString& line = lines[i];
             const QString where = QStringLiteral("%1:%2").arg(name).arg(i + 1);
 
-            if (line.trimmed().startsWith(QStringLiteral("import QtQuick.Controls")))
-                errors << QStringLiteral("%1: R14 QtQuick.Controls import (Z-kit is built on QtQuick.Templates)").arg(where);
+            if (line.trimmed().startsWith(QStringLiteral("import QtQuick.Controls"))
+                || line.trimmed().startsWith(QStringLiteral("import QtQuick.Templates")))
+                errors << QStringLiteral("%1: R14 QtQuick.Controls/Templates import (Z-kit is built on QtQuick)").arg(where);
             if (versionedImport.match(line.trimmed()).hasMatch() || bannedDialogRe.match(line).hasMatch())
                 errors << QStringLiteral("%1: R16 versioned Qt import or banned QtQuick.Dialogs").arg(where);
             if (r18BanRe.match(line).hasMatch())
                 errors << QStringLiteral("%1: R18 banned QML pattern").arg(where);
             if (line.trimmed().startsWith(QStringLiteral("import QtQuick.Effects")))
                 errors << QStringLiteral("%1: R19 QtQuick.Effects import is banned").arg(where);
-            if (line.trimmed().startsWith(QStringLiteral("import QtMultimedia"))
-                && name != QLatin1String("call/CallOverlay.qml")
-                && name != QLatin1String("chat/ImageViewer.qml")
-                && name != QLatin1String("common/ZVideoView.qml"))
-                errors << QStringLiteral("%1: R19 QtMultimedia import outside allowed files").arg(where);
+            if (line.trimmed().startsWith(QStringLiteral("import QtMultimedia")))
+                errors << QStringLiteral("%1: R19 QtMultimedia import is banned").arg(where);
             if (sourceCompEffectRe.match(line).hasMatch())
                 errors << QStringLiteral("%1: R19 sourceComponent loading Effects/Multimedia wrapper").arg(where);
             if (const QRegularExpressionMatch sp = sectionPropRe.match(line); sp.hasMatch()
@@ -205,7 +203,7 @@ void TestQmlGates::qmlStyle() {
             }
 
             if (line.contains(QStringLiteral("Qt.openUrlExternally(")))
-                errors << QStringLiteral("%1: R6 direct Qt.openUrlExternally (use ZaloClient.openExternalUrl)").arg(where);
+                errors << QStringLiteral("%1: R6 direct Qt.openUrlExternally (use ZaloClient.links.openExternalUrl)").arg(where);
 
             if (QRegularExpression(QStringLiteral(R"re(\.atYEnd\b)re")).match(line).hasMatch())
                 errors << QStringLiteral("%1: R7 ListView.atYEnd (use distanceToEnd)").arg(where);
@@ -286,18 +284,15 @@ void TestQmlGates::qmlStyle() {
     }
 
     const QString settingsText = readLines(qmlDir + QStringLiteral("/settings/SettingsModal.qml")).join(QLatin1Char('\n'));
-    const QRegularExpression tabKeysRe(QStringLiteral(R"re(tabKeys:\s*\[([^\]]+)\])re"));
-    const QRegularExpressionMatch tkMatch = tabKeysRe.match(settingsText);
-    if (tkMatch.hasMatch()) {
-        QStringList keys;
-        const QRegularExpression keyLitRe(QStringLiteral(R"re("([a-z_]+)")re"));
-        for (auto it = keyLitRe.globalMatch(tkMatch.captured(1)); it.hasNext();) keys << it.next().captured(1);
-        for (const QString& k : keys) {
-            if (!settingsText.contains(QStringLiteral("key: \"%1\"").arg(k)))
-                errors << QStringLiteral("SettingsModal.qml: R10 rail model missing tab \"%1\"").arg(k);
-            if (k != QLatin1String("general") && !settingsText.contains(QStringLiteral("case \"%1\":").arg(k)))
-                errors << QStringLiteral("SettingsModal.qml: R10 activeTabHeight() missing case \"%1\"").arg(k);
-        }
+    const QRegularExpression settingsTabRe(QStringLiteral(R"re(ListElement \{ key: "[a-z_]+";.*page: "(Settings\w+Tab\.qml)" \})re"));
+    QStringList settingsPages;
+    for (auto it = settingsTabRe.globalMatch(settingsText); it.hasNext();) settingsPages << it.next().captured(1);
+    const QStringList settingsFiles = QDir(qmlDir + QStringLiteral("/settings")).entryList({QStringLiteral("Settings*Tab.qml")}, QDir::Files);
+    for (const QString& page : settingsPages) {
+        if (!settingsFiles.contains(page)) errors << QStringLiteral("SettingsModal.qml: R10 tab page \"%1\" does not exist").arg(page);
+    }
+    for (const QString& file : settingsFiles) {
+        if (settingsPages.count(file) != 1) errors << QStringLiteral("SettingsModal.qml: R10 rail model must list \"%1\" once").arg(file);
     }
     for (const QString& e : errors) qInfo("%s", qPrintable(e));
     QVERIFY2(errors.isEmpty(), qPrintable(QStringLiteral("QML style: %1 problem(s)").arg(errors.size())));
@@ -409,7 +404,8 @@ void TestQmlGates::coreLayers() {
         {QStringLiteral("fs"), {QStringLiteral("base")}},
         {QStringLiteral("models"), {QStringLiteral("base")}},
         {QStringLiteral("media"), {QStringLiteral("base"), QStringLiteral("fs"), QStringLiteral("platform/media_controls.h"),
-                                   QStringLiteral("platform/multimedia_support.h")}},
+                                   QStringLiteral("platform/multimedia_support.h"),
+                                   QStringLiteral("network/safe_network_access_manager.h")}},
         {QStringLiteral("platform"), {QStringLiteral("base"), QStringLiteral("db"), QStringLiteral("fs"), QStringLiteral("media"),
                                       QStringLiteral("network/curl_runtime.h"), QStringLiteral("network/guarded_network_access_manager.h"),
                                       QStringLiteral("call/call_wire.h"), QStringLiteral("call/h264_codec.h")}},
@@ -540,7 +536,7 @@ void TestQmlGates::cppInvariants() {
         const QString path = coreIt.next();
         const QString rel = path.mid(QStringLiteral(ZALOS_SOURCE_DIR).size() + 1);
         const bool allowDesktopOpen = (rel == QLatin1String("src/core/fs/file_utils.cpp")
-                                       || rel == QLatin1String("src/core/network/zalo_client.cpp"));
+                                       || rel == QLatin1String("src/core/network/link_opener.cpp"));
         const QStringList lines = readLines(path);
         for (int i = 0; i < lines.size(); ++i) {
             const QString& line = lines[i];

@@ -1,35 +1,27 @@
 #include "platform/screenshot_service.h"
 
-#include "fs/file_utils.h"
 #include "base/app_settings.h"
-#include "platform/portal_request.h"
 #include "platform/storage_manager.h"
 
 #include <QClipboard>
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusObjectPath>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLinearGradient>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
 #include <QProcess>
-#include <QProcessEnvironment>
 #include <QScreen>
-#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
 #include <cmath>
-#include <memory>
 #include <numeric>
 
 namespace Zalos::Core::Platform {
@@ -40,6 +32,57 @@ int normalizedCaptureDelay(int seconds) {
     return seconds == 3 || seconds == 5 ? seconds : 0;
 }
 
+struct PreviewSnapshot {
+    QMutex mutex;
+    QImage image;
+    quint64 revision{0};
+};
+
+PreviewSnapshot& previewSnapshot() {
+    static PreviewSnapshot snapshot;
+    return snapshot;
+}
+
+}
+
+ScreenshotPreviewProvider::ScreenshotPreviewProvider()
+    : QQuickImageProvider(QQuickImageProvider::Image) {}
+
+QString ScreenshotPreviewProvider::publish(const QImage& image, quint64 revision) {
+    if (image.isNull()) {
+        clear();
+        return {};
+    }
+    PreviewSnapshot& snapshot = previewSnapshot();
+    QMutexLocker lock(&snapshot.mutex);
+    snapshot.image = image;
+    snapshot.revision = revision;
+    return QStringLiteral("image://screenshot/%1").arg(revision);
+}
+
+void ScreenshotPreviewProvider::clear() {
+    PreviewSnapshot& snapshot = previewSnapshot();
+    QMutexLocker lock(&snapshot.mutex);
+    snapshot.image = QImage();
+    snapshot.revision = 0;
+}
+
+QImage ScreenshotPreviewProvider::requestImage(const QString&, QSize* size, const QSize& requestedSize) {
+    QImage image;
+    {
+        PreviewSnapshot& snapshot = previewSnapshot();
+        QMutexLocker lock(&snapshot.mutex);
+        image = snapshot.image;
+    }
+    if (image.isNull()) {
+        if (size) *size = QSize();
+        return {};
+    }
+    if (requestedSize.isValid() && (image.width() > requestedSize.width() || image.height() > requestedSize.height())) {
+        image = image.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    if (size) *size = image.size();
+    return image;
 }
 
 ScreenshotService::ScreenshotService(QObject* parent)
@@ -66,6 +109,7 @@ ScreenshotService::ScreenshotService(QObject* parent)
 }
 
 ScreenshotService::~ScreenshotService() {
+    ScreenshotPreviewProvider::clear();
     disconnectPortal();
     if (m_activeProcess) {
         m_activeProcess->kill();
@@ -97,6 +141,17 @@ void ScreenshotService::registerWindow(QQuickWindow* window) {
 
 void ScreenshotService::registerChatItem(QQuickItem* item) {
     m_chatItem = item;
+}
+
+QString ScreenshotService::previewPath() const {
+    if (m_renderedImage.isNull()) return {};
+    if (!m_previewPath.isEmpty() && QFile::exists(m_previewPath)) return m_previewPath;
+    const QString path = writeTempPng(m_renderedImage, QStringLiteral("zalos_shot_preview_%1").arg(m_previewSeq));
+    if (!path.isEmpty()) {
+        m_previewTempFiles.append(path);
+        m_previewPath = path;
+    }
+    return m_previewPath;
 }
 
 QString ScreenshotService::aspectRatioLabel() const {
@@ -247,175 +302,6 @@ void ScreenshotService::executeChatAreaCapture() {
     finishCaptureWithImage(img, QStringLiteral("chat"));
 }
 
-void ScreenshotService::executeRegionCapture() {
-    const quint64 token = m_captureToken;
-    const QString tempPath = StorageManager::privateTempDir()
-        + QStringLiteral("/zalos_shot_%1.png").arg(QDateTime::currentMSecsSinceEpoch());
-    m_pendingTempFile = tempPath;
-
-    auto runFileCapture = [this, token, tempPath](const QString& program, const QStringList& args, bool readStdout) {
-        auto* proc = new QProcess(this);
-        m_activeProcess = proc;
-        proc->setProcessEnvironment(Fs::FileUtils::launchEnvironment(QProcessEnvironment::systemEnvironment()));
-        auto settled = std::make_shared<bool>(false);
-        connect(proc, &QProcess::errorOccurred, this, [this, proc, token, tempPath, settled](QProcess::ProcessError) {
-            if (*settled) return;
-            *settled = true;
-            if (m_activeProcess == proc) m_activeProcess.clear();
-            proc->deleteLater();
-            QFile::remove(tempPath);
-            if (m_pendingTempFile == tempPath) m_pendingTempFile.clear();
-            if (!m_busy || token != m_captureToken) return;
-            finishCaptureFailed(L(QStringLiteral("Không thể khởi chạy công cụ chụp màn hình"), QStringLiteral("Couldn't start screenshot tool")));
-        });
-        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, token, tempPath, readStdout, settled](int exitCode, QProcess::ExitStatus status) {
-            if (*settled) return;
-            *settled = true;
-            const QByteArray stdoutData = readStdout ? proc->readAllStandardOutput() : QByteArray();
-            if (m_activeProcess == proc) m_activeProcess.clear();
-            proc->deleteLater();
-
-            QImage img;
-            if (status == QProcess::NormalExit && exitCode == 0) {
-                if (readStdout) {
-                    img = QImage::fromData(stdoutData, "PNG");
-                } else if (QFile::exists(tempPath) && QFileInfo(tempPath).size() > 0) {
-                    img = QImage(tempPath);
-                }
-            }
-            QFile::remove(tempPath);
-            if (m_pendingTempFile == tempPath) m_pendingTempFile.clear();
-
-            if (!m_busy || token != m_captureToken) return;
-            if (status != QProcess::NormalExit || exitCode != 0) {
-                finishCaptureFailed();
-                return;
-            }
-            if (img.isNull() || img.width() <= 4 || img.height() <= 4) {
-                finishCaptureFailed(L(QStringLiteral("Ảnh chụp màn hình không hợp lệ"), QStringLiteral("Captured screenshot is invalid")));
-                return;
-            }
-            finishCaptureWithImage(img, QStringLiteral("region"));
-        });
-        proc->start(program, args);
-    };
-
-    const QString spectacle = QStandardPaths::findExecutable(QStringLiteral("spectacle"));
-    if (!spectacle.isEmpty()) {
-        runFileCapture(spectacle, {QStringLiteral("-r"), QStringLiteral("-b"), QStringLiteral("-n"), QStringLiteral("-o"), tempPath}, false);
-        return;
-    }
-
-    const QString gnomeShot = QStandardPaths::findExecutable(QStringLiteral("gnome-screenshot"));
-    if (!gnomeShot.isEmpty()) {
-        runFileCapture(gnomeShot, {QStringLiteral("-a"), QStringLiteral("-f"), tempPath}, false);
-        return;
-    }
-
-    const QString flameshot = QStandardPaths::findExecutable(QStringLiteral("flameshot"));
-    if (!flameshot.isEmpty()) {
-        m_pendingTempFile.clear();
-        runFileCapture(flameshot, {QStringLiteral("gui"), QStringLiteral("--raw")}, true);
-        return;
-    }
-
-    const QString grim = QStandardPaths::findExecutable(QStringLiteral("grim"));
-    const QString slurp = QStandardPaths::findExecutable(QStringLiteral("slurp"));
-    if (!grim.isEmpty() && !slurp.isEmpty()) {
-        runFileCapture(QStringLiteral("sh"),
-                       {QStringLiteral("-c"), QStringLiteral("geom=$(\"$1\") || exit 1; exec \"$2\" -g \"$geom\" \"$3\""),
-                        QStringLiteral("sh"), slurp, grim, tempPath},
-                       false);
-        return;
-    }
-
-    const QString maim = QStandardPaths::findExecutable(QStringLiteral("maim"));
-    if (!maim.isEmpty()) {
-        runFileCapture(maim, {QStringLiteral("-s"), tempPath}, false);
-        return;
-    }
-
-    m_pendingTempFile.clear();
-    captureViaPortal();
-}
-
-void ScreenshotService::captureViaPortal() {
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) {
-        if (!tryScreenGrabFallback(L(QStringLiteral("Đã chụp toàn màn hình"), QStringLiteral("Captured full screen")))) {
-            finishCaptureFailed(L(QStringLiteral("Không tìm thấy công cụ chụp màn hình (cài đặt spectacle, gnome-screenshot hoặc flameshot)"),
-                                  QStringLiteral("No screenshot utility found (please install spectacle, gnome-screenshot, or flameshot)")));
-        }
-        return;
-    }
-
-    disconnectPortal();
-    const QString token = QStringLiteral("zalos_shot_%1").arg(QDateTime::currentMSecsSinceEpoch());
-    m_portalRequestPath = PortalRequest::objectPath(token);
-    PortalRequest::listen(m_portalRequestPath, this, SLOT(onPortalResponse(uint,QVariantMap)));
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.portal.Desktop"),
-                                                      QStringLiteral("/org/freedesktop/portal/desktop"),
-                                                      QStringLiteral("org.freedesktop.portal.Screenshot"),
-                                                      QStringLiteral("Screenshot"));
-    QVariantMap options{{QStringLiteral("interactive"), true}, {QStringLiteral("modal"), true}, {QStringLiteral("handle_token"), token}};
-    msg << QString() << options;
-
-    const quint64 captureToken = m_captureToken;
-    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, captureToken](QDBusPendingCallWatcher* w) {
-        w->deleteLater();
-        if (!m_busy || captureToken != m_captureToken) return;
-        if (!w->isError()) {
-            QDBusPendingReply<QDBusObjectPath> reply = *w;
-            if (reply.isValid() && !reply.value().path().isEmpty()) {
-                const QString actualPath = reply.value().path();
-                if (actualPath != m_portalRequestPath) {
-                    PortalRequest::unlisten(m_portalRequestPath, this, SLOT(onPortalResponse(uint,QVariantMap)));
-                    m_portalRequestPath = actualPath;
-                    PortalRequest::listen(m_portalRequestPath, this, SLOT(onPortalResponse(uint,QVariantMap)));
-                }
-            }
-            return;
-        }
-
-        disconnectPortal();
-        if (!tryScreenGrabFallback(L(QStringLiteral("Đã chụp toàn màn hình"), QStringLiteral("Captured full screen")))) {
-            finishCaptureFailed(L(QStringLiteral("Không mở được công cụ chụp màn hình (hãy cài đặt spectacle, gnome-screenshot hoặc xdg-desktop-portal)"),
-                                  QStringLiteral("Couldn't open screenshot tool (needs spectacle, gnome-screenshot, or xdg-desktop-portal)")));
-        }
-    });
-}
-
-void ScreenshotService::onPortalResponse(uint response, const QVariantMap& results) {
-    disconnectPortal();
-    if (!m_busy) return;
-    if (response == 1) {
-        finishCaptureFailed();
-        return;
-    }
-    if (response != 0) {
-        if (!tryScreenGrabFallback(L(QStringLiteral("Đã chụp toàn màn hình"), QStringLiteral("Captured full screen")))) {
-            finishCaptureFailed(L(QStringLiteral("Không thể chụp màn hình"), QStringLiteral("Unable to capture screenshot")));
-        }
-        return;
-    }
-    const QString uri = results.value(QStringLiteral("uri")).toString();
-    if (uri.isEmpty()) {
-        finishCaptureFailed(L(QStringLiteral("Không nhận được ảnh chụp màn hình"), QStringLiteral("No screenshot image returned")));
-        return;
-    }
-    const QUrl url(uri);
-    const QString localPath = url.isLocalFile() ? url.toLocalFile() : uri;
-    const QImage img(localPath);
-    if (img.isNull() || img.width() <= 4 || img.height() <= 4) {
-        finishCaptureFailed(L(QStringLiteral("Ảnh chụp màn hình không hợp lệ"), QStringLiteral("Captured screenshot is invalid")));
-        return;
-    }
-    finishCaptureWithImage(img, QStringLiteral("region"));
-}
-
 bool ScreenshotService::tryScreenGrabFallback(const QString& noticeText) {
     if (!QGuiApplication::platformName().contains(QLatin1String("xcb"))) return false;
     QScreen* screen = QGuiApplication::primaryScreen();
@@ -429,7 +315,7 @@ bool ScreenshotService::tryScreenGrabFallback(const QString& noticeText) {
     return true;
 }
 
-void ScreenshotService::finishCaptureWithImage(const QImage& img, const QString& mode) {
+void ScreenshotService::endCapture() {
     const bool shouldRestore = m_windowHiddenForCapture;
     m_busy = false;
     m_countdownSeconds = 0;
@@ -438,6 +324,10 @@ void ScreenshotService::finishCaptureWithImage(const QImage& img, const QString&
     m_windowHiddenForCapture = false;
     emit stateChanged();
     if (shouldRestore) emit restoreWindowRequested();
+}
+
+void ScreenshotService::finishCaptureWithImage(const QImage& img, const QString& mode) {
+    endCapture();
 
     m_captureMode = mode;
     m_baseImage = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
@@ -448,21 +338,8 @@ void ScreenshotService::finishCaptureWithImage(const QImage& img, const QString&
 }
 
 void ScreenshotService::finishCaptureFailed(const QString& noticeText) {
-    const bool shouldRestore = m_windowHiddenForCapture;
-    m_busy = false;
-    m_countdownSeconds = 0;
-    m_pendingTarget = PendingTarget::None;
-    m_pendingHideWindow = false;
-    m_windowHiddenForCapture = false;
-    emit stateChanged();
-    if (shouldRestore) emit restoreWindowRequested();
+    endCapture();
     if (!noticeText.isEmpty()) emit noticeRequested(noticeText);
-}
-
-void ScreenshotService::disconnectPortal() {
-    if (m_portalRequestPath.isEmpty()) return;
-    PortalRequest::unlisten(m_portalRequestPath, this, SLOT(onPortalResponse(uint,QVariantMap)));
-    m_portalRequestPath.clear();
 }
 
 QRectF ScreenshotService::mapFromRenderedToContent(qreal nx, qreal ny, qreal nw, qreal nh) const {
@@ -487,8 +364,13 @@ void ScreenshotService::applyCrop(qreal nx, qreal ny, qreal nw, qreal nh) {
     if (!m_previewOpen || m_baseImage.isNull()) return;
     const QRectF mapped = mapFromRenderedToContent(nx, ny, nw, nh);
     if (mapped.width() < 0.02 || mapped.height() < 0.02) return;
-    const QImage current = buildEditedImage();
-    const QRect r = normalizedToPixelRect(mapped, current.size());
+    QSize curSize = m_baseImage.size();
+    for (const EditOp& op : std::as_const(m_edits)) {
+        if (op.type != EditOp::Type::Crop) continue;
+        const QRect cr = normalizedToPixelRect(op.rect, curSize);
+        if (cr.width() >= 8 && cr.height() >= 8) curSize = cr.size();
+    }
+    const QRect r = normalizedToPixelRect(mapped, curSize);
     if (r.width() < 8 || r.height() < 8) return;
     m_edits.append(EditOp{EditOp::Type::Crop, mapped, ScreenshotAnnotationModel::nextStamp()});
     renderPreview();
@@ -587,6 +469,7 @@ void ScreenshotService::closePreview() {
     m_contentNormRect = QRectF(0.0, 0.0, 1.0, 1.0);
     m_edits.clear();
     m_annotations->reset();
+    ScreenshotPreviewProvider::clear();
     cleanupPreviewTempFiles();
     if (wasOpen) emit previewChanged();
 }
@@ -615,6 +498,8 @@ void ScreenshotService::renderPreview() {
         m_renderedImage = QImage();
         m_previewPath.clear();
         m_previewUrl.clear();
+        ScreenshotPreviewProvider::clear();
+        cleanupPreviewTempFiles();
         emit previewChanged();
         return;
     }
@@ -631,16 +516,9 @@ void ScreenshotService::renderPreview() {
         m_renderedImage = edited;
     }
     m_annotations->setPlacement(m_contentNormRect, contentInBase(), m_renderedImage.size());
-    const QString path = writeTempPng(m_renderedImage, QStringLiteral("zalos_shot_preview_%1").arg(++m_previewSeq));
     cleanupPreviewTempFiles();
-    if (!path.isEmpty()) {
-        m_previewTempFiles.append(path);
-        m_previewPath = path;
-        m_previewUrl = QUrl::fromLocalFile(path).toString();
-    } else {
-        m_previewPath.clear();
-        m_previewUrl.clear();
-    }
+    m_previewPath.clear();
+    m_previewUrl = ScreenshotPreviewProvider::publish(m_renderedImage, ++m_previewSeq);
     emit previewChanged();
 }
 

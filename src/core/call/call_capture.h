@@ -8,8 +8,8 @@
 #include <QPointer>
 #include <QRect>
 #include <QString>
+#include "core/media/z_video_frame.h"
 #include <QVariantList>
-#include <QVideoSink>
 #include <QtQml/qqmlregistration.h>
 
 #include <functional>
@@ -61,7 +61,7 @@ public:
     QQmlListProperty<CallScreenSourceView> screenSources() { return viewList(this, &m_screenViews); }
     bool screenPickerOpen() const { return m_screenPickerOpen; }
 
-    Q_INVOKABLE void setLocalVideoSink(QVideoSink* sink);
+    Q_INVOKABLE void setLocalVideoSink(Zalos::Core::Media::ZVideoSink* sink);
     Q_INVOKABLE void setCamera(bool on);
     void setScreenShare(bool on);
     Q_INVOKABLE void requestScreenShare();
@@ -92,7 +92,7 @@ private:
 
     Link m_link;
     CameraSender* m_sender{nullptr};
-    QPointer<QVideoSink> m_localSink;
+    QPointer<Media::ZVideoSink> m_localSink;
     QString m_preferredCameraId;
     QString m_cameraError;
     bool m_cameraOn{false};

@@ -7,6 +7,7 @@
 #include <QUrl>
 
 #include <functional>
+#include <memory>
 
 #include "session_service.h"
 
@@ -44,6 +45,7 @@ public:
                        std::function<void(qint64, qint64)> progress = {});
     void openRemote(const QString& url, const QString& fileName, const QString& goneText, bool openAfter);
     void reset();
+    void dropUnusedStates();
 
     Q_INVOKABLE void open(const QString& url, const QString& fileName);
     Q_INVOKABLE void save(const QString& url, const QString& fileName);
@@ -65,6 +67,11 @@ signals:
     void videoReady(const QString& originalUrl, const QString& localFileUrl, const QString& error);
 
 private:
+    struct Transfer;
+
+    static void requestTransfer(const std::shared_ptr<Transfer>& job);
+    static void receiveTransfer(const std::shared_ptr<Transfer>& job, QNetworkReply* reply);
+    static void resumeOrFail(const std::shared_ptr<Transfer>& job, const QString& error, bool transient);
     QNetworkReply* get(const QUrl& url) const;
     void fetchRemoteBytes(const QUrl& url, BytesReady done);
     bool isOwnLocalFile(const QString& path, const QString& url) const;
@@ -72,7 +79,6 @@ private:
     void applyState(Views::FileStateView* view, bool recheckPath);
     void refreshState(const QString& url, bool recheckPath);
     void resetStates();
-    void dropUnusedStates();
     void ensureDownloadIndex() const;
     QString knownDownloadPath(const QString& key) const;
     void rememberDownload(const QString& key, const QString& path);

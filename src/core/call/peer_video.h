@@ -1,8 +1,8 @@
 #pragma once
 
+#include "core/media/z_video_frame.h"
 #include <QByteArray>
 #include <QObject>
-#include <QVideoFrame>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -23,7 +23,7 @@ public slots:
     void reset();
 
 signals:
-    void frameDecoded(const QVideoFrame& frame, int src);
+    void frameDecoded(const Zalos::Core::Media::ZVideoFrame& frame, int src);
     void keyFrameNeeded(const QString& why, int src);
 
 private:

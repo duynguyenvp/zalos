@@ -11,7 +11,7 @@ zalos_banner
 BUILD_DIR="${WORKSPACE_DIR}/build-deb"
 PKG_DIR="${BUILD_DIR}/pkg"
 OUTPUT_DIR="${WORKSPACE_DIR}/dist"
-ZALOS_VERSION="1.7.4"
+ZALOS_VERSION="1.8.1"
 REVISION="1"
 case "${ZALOS_TARGET_ARCH:-$(dpkg --print-architecture)}" in
     aarch64|arm64) ARCH="arm64" ;;
@@ -25,15 +25,18 @@ QT_ROOT="${QT_ROOT:-/opt/qt6}"
 mkdir -p "${OUTPUT_DIR}"
 
 zalos_build_jobs
+zalos_unity_batch_size
+zalos_pack_threads
 
 if [ "${ZALOS_DEB_PACK_ONLY:-0}" != "1" ]; then
-    echo "==> Configuring and compiling Zalos (Qt 6.12.1 + QML AOT)..."
+    echo "==> Configuring and compiling Zalos (Qt 6.12.1 + QML AOT, jobs=${BUILD_JOBS}, unity=${UNITY_BATCH_SIZE})..."
     CMAKE_ARGS=(
         -B "${BUILD_DIR}" -S "${WORKSPACE_DIR}" -G Ninja
         -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_INSTALL_PREFIX=/usr
         -DBUILD_TESTING=OFF
         -DZALOS_QML_AOT=ON
+        -DZALOS_UNITY_BATCH_SIZE="${UNITY_BATCH_SIZE}"
     )
     if [ -n "${CMAKE_TOOLCHAIN_FILE:-}" ]; then
         CMAKE_ARGS+=(-DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}")
@@ -89,6 +92,6 @@ if [ "${ZALOS_DEB_STAGE_ONLY:-0}" = "1" ]; then
 fi
 
 echo "==> Building ${DEB_NAME}..."
-dpkg-deb -Zxz -z9 --threads-max="${BUILD_JOBS}" --build --root-owner-group "${PKG_DIR}" "${OUTPUT_DIR}/${DEB_NAME}"
+dpkg-deb -Zxz -z9 --threads-max="${PACK_THREADS}" --build --root-owner-group "${PKG_DIR}" "${OUTPUT_DIR}/${DEB_NAME}"
 dpkg-deb --info "${OUTPUT_DIR}/${DEB_NAME}"
 echo "✅ .deb saved: dist/${DEB_NAME}"

@@ -71,6 +71,7 @@ public:
     int groupCount() const { return static_cast<int>(m_groups.size()); }
     Q_INVOKABLE Zalos::Core::Views::ShortcutGroupView* groupAt(int index) const;
     Q_INVOKABLE QStringList chipsFor(const QString& combo) const;
+    void rebuildForTesting() { rebuild(); }
 
 signals:
     void changed();

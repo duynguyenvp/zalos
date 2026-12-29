@@ -30,7 +30,6 @@ void ZaloClient::wireSettings() {
     connect(m_settings, &AppPreferences::rememberScrollPositionChanged, this, [this]() {
         if (m_settings->rememberScrollPosition()) return;
         m_scrollAnchors.clear();
-        m_scrollAnchorOrder.clear();
     });
     connect(m_settings, &AppPreferences::chatBackgroundModeChanged, this, [this]() {
         emit currentConversationBackgroundChanged();

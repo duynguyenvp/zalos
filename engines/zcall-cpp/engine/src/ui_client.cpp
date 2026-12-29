@@ -41,9 +41,7 @@ void ElectronCallUi::setState(const QJsonObject& s) {
     m_state = s;
     if (m_plainMedia) m_state.insert(QStringLiteral("plainMedia"), true);
     m_hasState = true;
-    QJsonObject msg = m_state;
-    msg.insert(QStringLiteral("type"), QStringLiteral("state"));
-    send(msg);
+    sendState();
     if (m_fallback) {
         const QString phase = s.value(QStringLiteral("phase")).toString();
         if (phase == QLatin1String("outgoing")) {
@@ -52,6 +50,12 @@ void ElectronCallUi::setState(const QJsonObject& s) {
             m_fallback->status(s.value("statusCode").toString(), s.value("since").toDouble(), s.value("statusParams").toObject());
         }
     }
+}
+
+void ElectronCallUi::sendState() {
+    QJsonObject msg = m_state;
+    msg.insert(QStringLiteral("type"), QStringLiteral("state"));
+    send(msg);
 }
 
 void ElectronCallUi::send(const QJsonObject& msg) {
@@ -136,9 +140,7 @@ void ElectronCallUi::notice(const QString& code, const QJsonObject& params) {
     m_state.insert("noticeCode", code);
     m_state.insert("noticeParams", params);
     m_state.insert("notice", statusText(code, params));
-    QJsonObject msg = m_state;
-    msg.insert("type", "state");
-    send(msg);
+    sendState();
     if (m_fallback) m_fallback->status(code, m_state.value("since").toDouble(), params);
 }
 
@@ -147,9 +149,7 @@ void ElectronCallUi::setPlainMedia(bool on) {
     if (!m_hasState) return;
     if (on) m_state.insert("plainMedia", true);
     else m_state.remove("plainMedia");
-    QJsonObject msg = m_state;
-    msg.insert("type", "state");
-    send(msg);
+    sendState();
 }
 
 void ElectronCallUi::clearNotice() {
@@ -157,33 +157,25 @@ void ElectronCallUi::clearNotice() {
     m_state.remove("noticeCode");
     m_state.remove("noticeParams");
     m_state.remove("notice");
-    QJsonObject msg = m_state;
-    msg.insert("type", "state");
-    send(msg);
+    sendState();
 }
 
 void ElectronCallUi::micVolume(int pct) {
     if (!m_hasState) return;
     m_state.insert("micVolume", pct);
-    QJsonObject msg = m_state;
-    msg.insert("type", "state");
-    send(msg);
+    sendState();
 }
 
 void ElectronCallUi::micAutoGain(bool on) {
     if (!m_hasState) return;
     m_state.insert("micAutoGain", on);
-    QJsonObject msg = m_state;
-    msg.insert("type", "state");
-    send(msg);
+    sendState();
 }
 
 void ElectronCallUi::noiseSuppressionAvailable(bool available) {
     if (!m_hasState) return;
     m_state.insert("noiseSuppressionAvailable", available);
-    QJsonObject msg = m_state;
-    msg.insert("type", "state");
-    send(msg);
+    sendState();
 }
 
 void ElectronCallUi::micLevel(int level) { send(QJsonObject{{"type", "micLevel"}, {"level", level}}); }
@@ -256,17 +248,29 @@ void ElectronCallUi::video(const UiVideo& v) {
 
 void ElectronCallUi::onData() {
     m_buf += m_sock->readAll();
+    const auto compact = [this]() {
+        constexpr qsizetype kCompactThreshold = 64 * 1024;
+        if (m_bufPos >= m_buf.size()) {
+            m_buf.clear();
+            m_bufPos = 0;
+        } else if (m_bufPos >= kCompactThreshold && m_bufPos * 2 >= m_buf.size()) {
+            m_buf.remove(0, m_bufPos);
+            m_bufPos = 0;
+        }
+    };
     for (;;) {
+        const qsizetype available = m_buf.size() - m_bufPos;
         if (m_uiDiscardBytes > 0) {
-            const qint64 skip = qMin<qint64>(m_uiDiscardBytes, m_buf.size());
-            m_buf.remove(0, int(skip));
+            const qint64 skip = qMin<qint64>(m_uiDiscardBytes, available);
+            m_bufPos += skip;
             m_uiDiscardBytes -= skip;
-            if (m_uiDiscardBytes > 0) return;
+            if (m_uiDiscardBytes > 0) break;
+            continue;
         }
         if (m_pendingBinBytes > 0) {
-            if (m_buf.size() < m_pendingBinBytes) return;
-            const QByteArray payload = m_buf.left(int(m_pendingBinBytes));
-            m_buf.remove(0, int(m_pendingBinBytes));
+            if (available < m_pendingBinBytes) break;
+            const QByteArray payload = m_buf.mid(m_bufPos, m_pendingBinBytes);
+            m_bufPos += m_pendingBinBytes;
             m_pendingBinBytes = 0;
             const QJsonObject head = std::move(m_pendingBinHead);
             m_pendingBinHead = QJsonObject();
@@ -276,10 +280,10 @@ void ElectronCallUi::onData() {
             }
             continue;
         }
-        const int i = m_buf.indexOf('\n');
-        if (i < 0) return;
-        const QByteArray line = m_buf.left(i);
-        m_buf.remove(0, i + 1);
+        const qsizetype i = m_buf.indexOf('\n', m_bufPos);
+        if (i < 0) break;
+        const QByteArray line = m_buf.mid(m_bufPos, i - m_bufPos);
+        m_bufPos = i + 1;
         QJsonParseError err{};
         const QJsonDocument d = QJsonDocument::fromJson(line, &err);
         if (err.error != QJsonParseError::NoError || !d.isObject()) continue;
@@ -296,6 +300,7 @@ void ElectronCallUi::onData() {
         }
         onAction(obj);
     }
+    compact();
 }
 
 void ElectronCallUi::onAction(const QJsonObject& m) {

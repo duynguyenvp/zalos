@@ -115,6 +115,7 @@ bool FileUtils::openUrlDetached(const QString& url, const QString& failureFile) 
 
 bool FileUtils::openLocalPath(const QString& path) {
     if (path.isEmpty()) return false;
+#ifdef Q_OS_LINUX
     if (!sandboxed()) {
         const QString xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));
         if (!xdgOpen.isEmpty()) {
@@ -128,6 +129,7 @@ bool FileUtils::openLocalPath(const QString& path) {
             if (proc.startDetached()) return true;
         }
     }
+#endif
     return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 

@@ -12,9 +12,9 @@ using Platform::ThemeManager;
 namespace {
 
 constexpr int kWidth = 140;
-constexpr int kHeight = 24;
+constexpr int kSeekBarHeight = 24;
 constexpr int kTrack = 4;
-constexpr int kKnob = 12;
+constexpr int kSeekKnob = 12;
 
 }
 
@@ -30,7 +30,7 @@ void SeekBarItem::setPosition(qreal position) {
 }
 
 void SeekBarItem::measure() {
-    setImplicitSize(ScenePaint::dp(kWidth), ScenePaint::dp(kHeight));
+    setImplicitSize(ScenePaint::dp(kWidth), ScenePaint::dp(kSeekBarHeight));
 }
 
 void SeekBarItem::stateChanged() {
@@ -40,7 +40,7 @@ void SeekBarItem::stateChanged() {
 }
 
 qreal SeekBarItem::positionAt(qreal x) const {
-    const qreal knob = ScenePaint::dp(kKnob);
+    const qreal knob = ScenePaint::dp(kSeekKnob);
     const qreal travel = width() - knob;
     return travel > 0.0 ? qBound(0.0, (x - knob / 2.0) / travel, 1.0) : 0.0;
 }
@@ -76,7 +76,7 @@ void SeekBarItem::mouseReleaseEvent(QMouseEvent* event) {
 void SeekBarItem::paintBack(QSGNode* parent, qreal dpr) const {
     const auto* theme = ThemeManager::s_instance;
     const qreal track = ScenePaint::dp(kTrack);
-    const qreal knob = ScenePaint::dp(kKnob);
+    const qreal knob = ScenePaint::dp(kSeekKnob);
     const qreal top = ScenePaint::centered(boundingRect(), QSizeF(0.0, track)).y();
     ScenePaint::addBox(parent, window(), QRectF(0.0, top, width(), track), {.fill = theme->dividerColor(), .radius = track / 2.0}, dpr);
     if (!isEnabled()) return;

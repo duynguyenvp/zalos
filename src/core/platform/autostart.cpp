@@ -24,8 +24,12 @@ QString Autostart::filePath() {
 }
 
 bool Autostart::enabled() const {
+#ifdef ZALOS_PLATFORM_LINUX
     if (BackgroundPortal::inFlatpak()) return AppSettings::value("settings/flatpakAutostart", false).toBool();
     return QFile::exists(filePath());
+#else
+    return false;
+#endif
 }
 
 void Autostart::requestFromPortal(bool value) {
@@ -46,6 +50,7 @@ void Autostart::requestFromPortal(bool value) {
 }
 
 void Autostart::setEnabled(bool value) {
+#ifdef ZALOS_PLATFORM_LINUX
     if (BackgroundPortal::inFlatpak()) {
         requestFromPortal(value);
         return;
@@ -69,6 +74,10 @@ void Autostart::setEnabled(bool value) {
                                   "X-GNOME-Autostart-enabled=true\n").arg(desktopEntryExecQuote(exe)).toUtf8());
     }
     emit enabledChanged();
+#else
+    Q_UNUSED(value);
+    emit notice(m_translate("Máy này chưa hỗ trợ cho Zalos khởi động cùng hệ thống.", "Starting Zalos at login isn't available on this computer."));
+#endif
 }
 
 }

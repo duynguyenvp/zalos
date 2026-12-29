@@ -1,241 +1,15 @@
 #include "system_tray.h"
+#include "system_tray_icon.h"
 #include "fs/file_utils.h"
 
-#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QRegularExpression>
-#include <QDBusConnection>
-#include <QDBusMessage>
-#include <QDBusMetaType>
-#include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
-#include <QDBusReply>
-#include <QDBusServiceWatcher>
-#include <QDBusVariant>
-#include <QFont>
-#include <QFontMetrics>
-#include <QIcon>
-#include <QPainter>
-#include <QPainterPath>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QSaveFile>
 #include <QStandardPaths>
-#include <QtEndian>
-#include <atomic>
 
 namespace Zalos::Core::Platform {
 
-namespace {
-
-QDBusMessage hostRegisteredQuery() {
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.StatusNotifierWatcher"),
-        QStringLiteral("/StatusNotifierWatcher"),
-        QStringLiteral("org.freedesktop.DBus.Properties"),
-        QStringLiteral("Get"));
-    msg << QStringLiteral("org.kde.StatusNotifierWatcher")
-        << QStringLiteral("IsStatusNotifierHostRegistered");
-    return msg;
-}
-
-std::atomic<quint64> g_sniSeq{0};
-}
-
-QDBusArgument& operator<<(QDBusArgument& arg, const SniPixmap& p) {
-    arg.beginStructure();
-    arg << p.width << p.height << p.data;
-    arg.endStructure();
-    return arg;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& arg, SniPixmap& p) {
-    arg.beginStructure();
-    arg >> p.width >> p.height >> p.data;
-    arg.endStructure();
-    return arg;
-}
-
-QDBusArgument& operator<<(QDBusArgument& arg, const SniToolTip& t) {
-    arg.beginStructure();
-    arg << t.iconName << t.iconPixmap << t.title << t.subTitle;
-    arg.endStructure();
-    return arg;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& arg, SniToolTip& t) {
-    arg.beginStructure();
-    arg >> t.iconName >> t.iconPixmap >> t.title >> t.subTitle;
-    arg.endStructure();
-    return arg;
-}
-
-QDBusArgument& operator<<(QDBusArgument& arg, const DbusMenuLayoutItem& item) {
-    arg.beginStructure();
-    arg << item.id << item.properties << item.children;
-    arg.endStructure();
-    return arg;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& arg, DbusMenuLayoutItem& item) {
-    arg.beginStructure();
-    arg >> item.id >> item.properties >> item.children;
-    arg.endStructure();
-    return arg;
-}
-
-QDBusArgument& operator<<(QDBusArgument& arg, const DbusMenuItemProps& props) {
-    arg.beginStructure();
-    arg << props.id << props.properties;
-    arg.endStructure();
-    return arg;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& arg, DbusMenuItemProps& props) {
-    arg.beginStructure();
-    arg >> props.id >> props.properties;
-    arg.endStructure();
-    return arg;
-}
-
-QDBusArgument& operator<<(QDBusArgument& arg, const DbusMenuRemovedProps& props) {
-    arg.beginStructure();
-    arg << props.id << props.properties;
-    arg.endStructure();
-    return arg;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& arg, DbusMenuRemovedProps& props) {
-    arg.beginStructure();
-    arg >> props.id >> props.properties;
-    arg.endStructure();
-    return arg;
-}
-
-QDBusArgument& operator<<(QDBusArgument& arg, const DbusMenuEvent& ev) {
-    arg.beginStructure();
-    arg << ev.id << ev.eventId << ev.data << ev.timestamp;
-    arg.endStructure();
-    return arg;
-}
-
-const QDBusArgument& operator>>(const QDBusArgument& arg, DbusMenuEvent& ev) {
-    arg.beginStructure();
-    arg >> ev.id >> ev.eventId >> ev.data >> ev.timestamp;
-    arg.endStructure();
-    return arg;
-}
-
-namespace Detail {
-
-StatusNotifierAdaptor::StatusNotifierAdaptor(SystemTrayController* owner)
-    : QDBusAbstractAdaptor(owner), m_owner(owner) {}
-
-SniPixmapList StatusNotifierAdaptor::iconPixmap() const { return m_owner ? m_owner->sniPixmaps() : SniPixmapList{}; }
-QString StatusNotifierAdaptor::iconName() const { return m_owner ? m_owner->sniIconName() : QString(); }
-QString StatusNotifierAdaptor::iconThemePath() const { return m_owner ? m_owner->sniIconThemePath() : QString(); }
-SniPixmapList StatusNotifierAdaptor::overlayIconPixmap() const {
-    return m_owner ? m_owner->sniOverlayPixmaps() : SniPixmapList{};
-}
-SniToolTip StatusNotifierAdaptor::toolTip() const { return m_owner ? m_owner->sniToolTip() : SniToolTip{}; }
-void StatusNotifierAdaptor::Activate(int, int) {
-    if (m_owner) m_owner->activateFromHost();
-}
-void StatusNotifierAdaptor::SecondaryActivate(int, int) {
-    if (m_owner) m_owner->activateFromHost();
-}
-void StatusNotifierAdaptor::ContextMenu(int, int) {}
-void StatusNotifierAdaptor::Scroll(int, const QString&) {}
-void StatusNotifierAdaptor::ProvideXdgActivationToken(const QString& token) {
-    if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
-}
-
-DbusMenuAdaptor::DbusMenuAdaptor(SystemTrayController* owner)
-    : QDBusAbstractAdaptor(owner), m_owner(owner) {}
-
-uint DbusMenuAdaptor::GetLayout(int parentId, int recursionDepth, const QStringList& propertyNames,
-                                DbusMenuLayoutItem& layout) {
-    if (!m_owner) {
-        layout = {};
-        return 1u;
-    }
-    layout = m_owner->menuLayout(parentId, recursionDepth, propertyNames);
-    return m_owner->menuRevision();
-}
-
-DbusMenuItemPropsList DbusMenuAdaptor::GetGroupProperties(const QList<int>& ids, const QStringList& propertyNames) {
-    return m_owner ? m_owner->menuGroupProperties(ids, propertyNames) : DbusMenuItemPropsList{};
-}
-
-QDBusVariant DbusMenuAdaptor::GetProperty(int id, const QString& name) {
-    return QDBusVariant(m_owner ? m_owner->menuProperty(id, name) : QVariant());
-}
-
-void DbusMenuAdaptor::Event(int id, const QString& eventId, const QDBusVariant&, uint) {
-    if (m_owner && eventId == QLatin1String("clicked")) m_owner->triggerMenuItem(id);
-}
-
-QList<int> DbusMenuAdaptor::EventGroup(const DbusMenuEventList& events) {
-    if (m_owner) {
-        for (const DbusMenuEvent& ev : events) {
-            if (ev.eventId == QLatin1String("clicked")) m_owner->triggerMenuItem(ev.id);
-        }
-    }
-    return {};
-}
-
-bool DbusMenuAdaptor::AboutToShow(int) { return false; }
-
-void DbusMenuAdaptor::AboutToShowGroup(const QList<int>&, QList<int>& updatesNeeded, QList<int>& idErrors) {
-    updatesNeeded.clear();
-    idErrors.clear();
-}
-
-}
-
-void SystemTrayController::registerDbusTypes() {
-    static const bool registered = []() {
-        qDBusRegisterMetaType<SniPixmap>();
-        qDBusRegisterMetaType<SniPixmapList>();
-        qDBusRegisterMetaType<SniToolTip>();
-        qDBusRegisterMetaType<DbusMenuLayoutItem>();
-        qDBusRegisterMetaType<DbusMenuItemProps>();
-        qDBusRegisterMetaType<DbusMenuItemPropsList>();
-        qDBusRegisterMetaType<DbusMenuRemovedProps>();
-        qDBusRegisterMetaType<DbusMenuRemovedPropsList>();
-        qDBusRegisterMetaType<DbusMenuEvent>();
-        qDBusRegisterMetaType<DbusMenuEventList>();
-        return true;
-    }();
-    Q_UNUSED(registered);
-}
-
-bool SystemTrayController::isSystemTrayAvailable() {
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) return false;
-    const QDBusMessage msg = hostRegisteredQuery();
-    const QDBusReply<QDBusVariant> reply = bus.call(msg, QDBus::Block, 200);
-    return reply.isValid() && reply.value().variant().toBool();
-}
-
 QByteArray SystemTrayController::toSniArgb32(const QImage& image) {
-    if (image.isNull()) return {};
-    const QImage img = image.format() == QImage::Format_ARGB32
-        ? image
-        : image.convertToFormat(QImage::Format_ARGB32);
-    const int w = img.width();
-    const int h = img.height();
-    QByteArray out(w * h * 4, Qt::Uninitialized);
-    auto* dst = reinterpret_cast<uchar*>(out.data());
-    for (int y = 0; y < h; ++y) {
-        const auto* src = reinterpret_cast<const quint32*>(img.constScanLine(y));
-        for (int x = 0; x < w; ++x) {
-            qToBigEndian<quint32>(src[x], dst);
-            dst += 4;
-        }
-    }
-    return out;
+    return TrayIcon::toSniArgb32(image);
 }
 
 SystemTrayController::SystemTrayController(QObject* parent)
@@ -268,111 +42,6 @@ void SystemTrayController::setAvailable(bool available) {
     if (m_hostAvailable == available) return;
     m_hostAvailable = available;
     emit availabilityChanged();
-}
-
-void SystemTrayController::refreshAvailabilityAsync() {
-    const quint64 gen = ++m_probeGen;
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) {
-        setAvailable(false);
-        return;
-    }
-    const QDBusMessage msg = hostRegisteredQuery();
-    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 200), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, gen](QDBusPendingCallWatcher* call) {
-        call->deleteLater();
-        if (gen != m_probeGen) return;
-        const QDBusPendingReply<QDBusVariant> reply(*call);
-        setAvailable(!reply.isError() && reply.value().variant().toBool());
-    });
-}
-
-void SystemTrayController::shutdown() {
-    ++m_probeGen;
-    if (m_watcher) {
-        m_watcher->disconnect(this);
-        m_watcher->deleteLater();
-        m_watcher = nullptr;
-    }
-    if (m_busObjectsRegistered) {
-        QDBusConnection bus = QDBusConnection::sessionBus();
-        if (bus.isConnected()) {
-            bus.disconnect(QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("/StatusNotifierWatcher"),
-                           QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("StatusNotifierHostRegistered"),
-                           this, SLOT(registerWithWatcher()));
-            bus.disconnect(QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("/StatusNotifierWatcher"),
-                           QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("StatusNotifierHostUnregistered"),
-                           this, SLOT(registerWithWatcher()));
-            bus.unregisterObject(QStringLiteral("/StatusNotifierItem"));
-            bus.unregisterObject(QStringLiteral("/MenuBar"));
-            if (!m_serviceName.isEmpty()) bus.unregisterService(m_serviceName);
-        }
-        m_busObjectsRegistered = false;
-    }
-    m_serviceName.clear();
-    m_registered = false;
-    setAvailable(false);
-}
-
-void SystemTrayController::setupDbus() {
-    registerDbusTypes();
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected()) return;
-
-    m_sniAdaptor = new Detail::StatusNotifierAdaptor(this);
-    m_menuAdaptor = new Detail::DbusMenuAdaptor(this);
-
-    const bool sniOk = bus.registerObject(QStringLiteral("/StatusNotifierItem"), this,
-                                          QDBusConnection::ExportAdaptors);
-    const bool menuOk = bus.registerObject(QStringLiteral("/MenuBar"), this,
-                                           QDBusConnection::ExportAdaptors);
-    m_busObjectsRegistered = sniOk || menuOk;
-    if (!sniOk) return;
-
-    const QString candidate = QStringLiteral("org.kde.StatusNotifierItem-%1-%2")
-                                  .arg(QCoreApplication::applicationPid())
-                                  .arg(++g_sniSeq);
-    if (bus.registerService(candidate)) m_serviceName = candidate;
-
-    m_watcher = new QDBusServiceWatcher(QStringLiteral("org.kde.StatusNotifierWatcher"), bus,
-                                        QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForOwnerChange,
-                                        this);
-    connect(m_watcher, &QDBusServiceWatcher::serviceRegistered, this, &SystemTrayController::registerWithWatcher);
-    connect(m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
-            [this](const QString&, const QString&, const QString& newOwner) {
-                m_registered = false;
-                if (newOwner.isEmpty()) {
-                    ++m_probeGen;
-                    setAvailable(false);
-                    return;
-                }
-                registerWithWatcher();
-            });
-    bus.connect(QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("/StatusNotifierWatcher"),
-                QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("StatusNotifierHostRegistered"),
-                this, SLOT(registerWithWatcher()));
-    bus.connect(QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("/StatusNotifierWatcher"),
-                QStringLiteral("org.kde.StatusNotifierWatcher"), QStringLiteral("StatusNotifierHostUnregistered"),
-                this, SLOT(registerWithWatcher()));
-    registerWithWatcher();
-}
-
-void SystemTrayController::registerWithWatcher() {
-    refreshAvailabilityAsync();
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected() || !m_busObjectsRegistered) return;
-    const QString arg = m_serviceName.isEmpty() ? QStringLiteral("/StatusNotifierItem") : m_serviceName;
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QStringLiteral("org.kde.StatusNotifierWatcher"),
-        QStringLiteral("/StatusNotifierWatcher"),
-        QStringLiteral("org.kde.StatusNotifierWatcher"),
-        QStringLiteral("RegisterStatusNotifierItem"));
-    msg << arg;
-    auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 200), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher* call) {
-        if (m_busObjectsRegistered) m_registered = !call->isError();
-        call->deleteLater();
-    });
 }
 
 void SystemTrayController::setupMenu() {
@@ -464,41 +133,12 @@ SniPixmapList SystemTrayController::sniOverlayPixmaps() const {
     return {SniPixmap{m_overlayImage.width(), m_overlayImage.height(), toSniArgb32(m_overlayImage)}};
 }
 
-namespace {
-
-bool writeIconFile(const QString& path, const QByteArray& data) {
-    QFile current(path);
-    if (current.open(QIODevice::ReadOnly) && current.readAll() == data) return true;
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
-    QSaveFile out(path);
-    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther);
-    return out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit();
-}
-
-}
-
 QString SystemTrayController::installSymbolicIcon(const QString& baseDir) {
-    if (baseDir.isEmpty()) return {};
-    QFile source(QStringLiteral(":/Zalos/assets/icons/zalos-symbolic.svg"));
-    if (!source.open(QIODevice::ReadOnly)) return {};
-    const QByteArray svg = source.readAll();
-    const QByteArray indexTheme = "[Icon Theme]\nName=Zalos Tray\nComment=Zalos symbolic tray icon\n"
-                                  "Directories=scalable/apps\n\n[scalable/apps]\nSize=16\nMinSize=8\nMaxSize=512\n"
-                                  "Type=Scalable\nContext=Applications\n";
-    const QString themeDir = baseDir + QStringLiteral("/zalos-tray");
-    if (!writeIconFile(themeDir + QStringLiteral("/index.theme"), indexTheme)) return {};
-    if (!writeIconFile(themeDir + QStringLiteral("/scalable/apps/zalos-symbolic.svg"), svg)) return {};
-    if (!writeIconFile(baseDir + QStringLiteral("/zalos-symbolic.svg"), svg)) return {};
-    return baseDir;
+    return TrayIcon::installSymbolicIcon(baseDir);
 }
 
 bool SystemTrayController::installUserSymbolicIcon() {
-    QFile source(QStringLiteral(":/Zalos/assets/icons/zalos-symbolic.svg"));
-    if (!source.open(QIODevice::ReadOnly)) return false;
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                        + QStringLiteral("/icons/hicolor/scalable/apps");
-    return writeIconFile(dir + QLatin1Char('/') + QString::fromLatin1(kSymbolicIconName) + QStringLiteral(".svg"),
-                         source.readAll());
+    return TrayIcon::installUserSymbolicIcon(kSymbolicIconName);
 }
 
 SniToolTip SystemTrayController::sniToolTip() const {
@@ -590,7 +230,7 @@ bool SystemTrayController::triggerMenuItem(int id) {
 
 void SystemTrayController::notifyMenuChanged() {
     ++m_menuRevision;
-    if (m_menuAdaptor && m_busObjectsRegistered) emit m_menuAdaptor->LayoutUpdated(m_menuRevision, 0);
+    notifyMenuLayoutUpdated();
 }
 
 bool SystemTrayController::syncMarkAllReadAction() {
@@ -718,24 +358,7 @@ void SystemTrayController::setUnreadCount(int count, bool hasMentions, bool mute
     m_mutedOnly = mutedOnly;
     if (syncMarkAllReadAction()) notifyMenuChanged();
     refreshIconAndTooltip();
-
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (bus.isConnected()) {
-        QDBusMessage signal = QDBusMessage::createSignal(
-            QStringLiteral("/com/canonical/unity/launcherentry/zalos"),
-            QStringLiteral("com.canonical.Unity.LauncherEntry"),
-            QStringLiteral("Update"));
-        QVariantMap properties;
-        properties.insert(QStringLiteral("count"), qint64(m_unreadCount));
-        properties.insert(QStringLiteral("count-visible"), m_unreadCount > 0);
-        properties.insert(QStringLiteral("urgent"), m_hasMentions);
-        if (m_launcherDesktopFiles.isEmpty()) m_launcherDesktopFiles = launcherDesktopFiles();
-        for (const QString& desktopFile : std::as_const(m_launcherDesktopFiles)) {
-            QDBusMessage copy = signal;
-            copy << QStringLiteral("application://") + desktopFile << properties;
-            bus.send(copy);
-        }
-    }
+    broadcastLauncherUnreadCount();
 }
 
 QStringList SystemTrayController::launcherDesktopFiles() {
@@ -763,28 +386,11 @@ QStringList SystemTrayController::launcherDesktopFiles() {
 }
 
 QImage SystemTrayController::dimmedImage(const QImage& source) {
-    QImage out = source.convertToFormat(QImage::Format_ARGB32);
-    for (int y = 0; y < out.height(); ++y) {
-        auto* line = reinterpret_cast<QRgb*>(out.scanLine(y));
-        for (int x = 0; x < out.width(); ++x) {
-            const int gray = qGray(line[x]);
-            line[x] = qRgba(gray, gray, gray, qAlpha(line[x]) * 6 / 10);
-        }
-    }
-    return out;
+    return TrayIcon::dimmedImage(source);
 }
 
 QImage SystemTrayController::symbolicIconImage(const QColor& tint) {
-    constexpr int kSize = 64;
-    const QImage mark = QIcon(QStringLiteral(":/Zalos/assets/icons/zalos-symbolic.svg"))
-                            .pixmap(kSize, kSize).toImage().convertToFormat(QImage::Format_ARGB32);
-    if (mark.isNull() || mark.size().isEmpty()) return {};
-    QImage tinted = mark.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    QPainter painter(&tinted);
-    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    painter.fillRect(tinted.rect(), tint);
-    painter.end();
-    return tinted;
+    return TrayIcon::symbolicIconImage(tint);
 }
 
 void SystemTrayController::setIconAppearance(bool monochrome, bool panelDark) {
@@ -865,10 +471,7 @@ void SystemTrayController::refreshIconAndTooltip() {
             m_overlayImage = QImage();
         }
         if (m_offline) m_badgeImage = dimmedImage(m_badgeImage);
-        if (m_sniAdaptor && m_busObjectsRegistered) {
-            emit m_sniAdaptor->NewIcon();
-            if (hadOverlay || !m_overlayImage.isNull()) emit m_sniAdaptor->NewOverlayIcon();
-        }
+        notifySniIconChanged(hadOverlay || !m_overlayImage.isNull());
     }
     QString tip;
     if (m_offline) tip += L(QStringLiteral("Đang mất kết nối, Zalos sẽ tự kết nối lại\n"),
@@ -891,105 +494,14 @@ void SystemTrayController::refreshIconAndTooltip() {
     if (m_antiPeeking) tip += L(QStringLiteral("\nĐang bật chống nhìn lén"), QStringLiteral("\nAnti-peeking is on"));
     if (m_toolTip != tip) {
         m_toolTip = tip;
-        if (m_sniAdaptor && m_busObjectsRegistered) emit m_sniAdaptor->NewToolTip();
+        notifySniToolTipChanged();
     }
 }
 
 QImage SystemTrayController::createBadgeImage(int count, bool hasMentions, bool mutedOnly, bool overlayOnly) {
-    if (m_baseImage.isNull() && m_monochromeIcon) {
-        m_baseImage = symbolicIconImage(m_panelDark ? QColor(QStringLiteral("#FFFFFF")) : QColor(QStringLiteral("#2E3436")));
-    }
-    if (m_baseImage.isNull()) {
-        QIcon baseIcon(QStringLiteral(":/Zalos/assets/icons/zalos.svg"));
-        QImage base = baseIcon.pixmap(64, 64).toImage().convertToFormat(QImage::Format_ARGB32);
-        if (base.isNull() || base.size().isEmpty()) {
-            base = QImage(64, 64, QImage::Format_ARGB32);
-            base.fill(Qt::transparent);
-            QPainter p(&base);
-            p.setRenderHint(QPainter::Antialiasing);
-            p.setBrush(QColor("#0068FF"));
-            p.setPen(Qt::NoPen);
-            p.drawEllipse(4, 4, 56, 56);
-            p.setPen(Qt::white);
-            QFont f = p.font();
-            f.setPixelSize(34);
-            f.setBold(true);
-            p.setFont(f);
-            p.drawText(QRect(4, 4, 56, 56), Qt::AlignCenter, QStringLiteral("Z"));
-        }
-        m_baseImage = base;
-    }
-    const bool inCall = !m_callPhase.isEmpty() && m_callPhase != QLatin1String("ended");
-    if (overlayOnly && count <= 0 && !m_antiPeeking && !inCall) return {};
-    QImage image = m_baseImage.copy();
-    if (overlayOnly) image.fill(Qt::transparent);
-
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    if (count > 0) {
-        const QString badgeText = (count > 99) ? QStringLiteral("99+") : QString::number(count);
-
-        const int fontSize = (badgeText.length() >= 3) ? 22 : (badgeText.length() == 2 ? 26 : 28);
-        QFont badgeFont = painter.font();
-        badgeFont.setPixelSize(fontSize);
-        badgeFont.setBold(true);
-        badgeFont.setStyleStrategy(QFont::PreferAntialias);
-        painter.setFont(badgeFont);
-
-        QFontMetrics fm(badgeFont);
-        const int textWidth = fm.horizontalAdvance(badgeText);
-        const int badgeHeight = 40;
-        const int badgeWidth = qMin(62, qMax(badgeHeight, textWidth + 16));
-
-        const int badgeRight = 64;
-        const int badgeBottom = 64;
-        const int badgeX = qMax(2, badgeRight - badgeWidth);
-        const int badgeY = badgeBottom - badgeHeight;
-        const QRectF badgeRect(badgeX, badgeY, badgeWidth, badgeHeight);
-
-        const QColor badgeColor = (hasMentions || !mutedOnly) ? QColor("#EF4444") : QColor("#6B7280");
-
-        painter.setBrush(badgeColor);
-        painter.setPen(QPen(QColor(15, 23, 42, 230), 2.0));
-        painter.drawRoundedRect(badgeRect, badgeHeight / 2.0, badgeHeight / 2.0);
-
-        painter.setPen(Qt::white);
-        painter.drawText(badgeRect, Qt::AlignCenter, badgeText);
-    }
-
-    if (m_antiPeeking) {
-        painter.setBrush(QColor("#081B3A"));
-        painter.setPen(QPen(Qt::white, 2));
-        painter.drawEllipse(2, 36, 26, 26);
-        painter.setPen(QPen(Qt::white, 2.2));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawEllipse(QRectF(8, 44.5, 14, 9));
-        painter.drawEllipse(QRectF(13, 47, 4, 4));
-        painter.drawLine(QPointF(7, 56), QPointF(23, 42));
-    }
-
-    if (!m_callPhase.isEmpty() && m_callPhase != QLatin1String("ended")) {
-        const QColor callColor = m_callPhase == QLatin1String("connected") ? QColor("#22C55E") : QColor("#F59E0B");
-        painter.setBrush(callColor);
-        painter.setPen(QPen(QColor(15, 23, 42, 230), 2.0));
-        painter.drawEllipse(QRectF(36, 2, 26, 26));
-        QPainterPath handset;
-        handset.moveTo(43.5, 11.5);
-        handset.quadTo(44.5, 17.5, 51.5, 19.5);
-        handset.lineTo(54.0, 17.2);
-        handset.lineTo(51.8, 15.6);
-        handset.lineTo(50.2, 16.8);
-        handset.quadTo(47.2, 15.5, 45.8, 12.6);
-        handset.lineTo(47.0, 11.0);
-        handset.lineTo(45.4, 9.0);
-        handset.closeSubpath();
-        painter.setBrush(Qt::white);
-        painter.setPen(QPen(Qt::white, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(handset);
-    }
-
-    return image;
+    return TrayIcon::createBadgeImage(m_baseImage, TrayIcon::BadgeParams{
+        count, hasMentions, mutedOnly, overlayOnly, m_antiPeeking, m_monochromeIcon, m_panelDark, m_callPhase
+    });
 }
 
 }

@@ -28,6 +28,8 @@ std::span<const RowColumn> MessageSearchModel::columns() const {
         column<&Hit::senderName>("senderName"),
         column<&Hit::text>("text"),
         column<&Hit::ts>("ts"),
+        column<&Hit::memberAvatars>("memberAvatars"),
+        column<&Hit::memberCount>("memberCount"),
     };
     return kColumns;
 }
@@ -77,10 +79,24 @@ void MessageSearchModel::run(std::function<void()> onDone) {
 }
 
 void MessageSearchModel::apply(QVector<Hit>&& hits) {
+    if (m_groupPicture) {
+        for (Hit& hit : hits) {
+            if (hit.isGroup) m_groupPicture(hit);
+        }
+    }
     beginResetModel();
     m_hits = std::move(hits);
     endResetModel();
     emit countChanged();
+}
+
+void MessageSearchModel::setMemberAvatars(const QString& convId, const QVariantList& members) {
+    for (int row = 0; row < m_hits.size(); ++row) {
+        const Hit& hit = m_hits.at(row);
+        if (hit.convId != convId || !hit.isGroup || !hit.avatar.isEmpty() || hit.memberAvatars == members) continue;
+        m_hits[row].memberAvatars = members;
+        emit dataChanged(index(row), index(row), {MemberAvatarsRole});
+    }
 }
 
 QVariantMap MessageSearchModel::firstHitSummary() const {

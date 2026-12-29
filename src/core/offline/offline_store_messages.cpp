@@ -171,8 +171,7 @@ int ZaloOfflineStore::isMineMessage(const QString& msgId) const {
     if (!m_db.isOpen() || msgId.isEmpty()) return -1;
     Db::Query& q = Db::cached(m_isMineMessageQuery, m_db, QStringLiteral("SELECT is_mine FROM messages WHERE id = :id;"));
     q.bindValue(QStringLiteral(":id"), msgId);
-    if (!q.exec() || !q.next()) return -1;
-    return static_cast<int>(q.int64At(0)) != 0 ? 1 : 0;
+    return Db::firstRowOr(q, -1, [](const Db::Query& row) { return row.int64At(0) != 0 ? 1 : 0; });
 }
 
 QString ZaloOfflineStore::resolveMessageIdByCliId(const QString& convId, const QString& cliMsgId) const {
@@ -182,58 +181,33 @@ QString ZaloOfflineStore::resolveMessageIdByCliId(const QString& convId, const Q
         : Db::cached(m_idByConvAndCliIdQuery, m_db, QString::fromLatin1(kSqlIdByConvAndCliId));
     if (!convId.isEmpty()) q.bindValue(QStringLiteral(":c"), convId);
     q.bindValue(QStringLiteral(":cli"), cliMsgId);
-    if (!q.exec() || !q.next()) return {};
-    return q.textAt(0);
+    return Db::firstRowOr(q, QString(), [](const Db::Query& row) { return row.textAt(0); });
 }
 
 QString ZaloOfflineStore::messageText(const QString& msgId) const {
     if (!m_db.isOpen() || msgId.isEmpty()) return {};
     Db::Query& q = Db::cached(m_messageTextQuery, m_db, QStringLiteral("SELECT text FROM messages WHERE id = :id;"));
     q.bindValue(QStringLiteral(":id"), msgId);
-    if (!q.exec() || !q.next()) return {};
-    return q.textAt(0);
+    return Db::firstRowOr(q, QString(), [](const Db::Query& row) { return row.textAt(0); });
 }
 
 QHash<QString, QString> ZaloOfflineStore::savedMessageSenders(const QStringList& ids) const {
-    constexpr int kChunk = 500;
     QHash<QString, QString> out;
     if (!m_db.isOpen()) return out;
-    for (int i = 0; i < ids.size(); i += kChunk) {
-        const QStringList chunk = ids.mid(i, kChunk);
-        QStringList marks;
-        marks.reserve(chunk.size());
-        for (int j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
-        Db::Query q(m_db);
-        q.prepare(QStringLiteral("SELECT id, sender_id FROM messages WHERE id IN (%1);").arg(marks.join(',')));
-        for (const QString& id : chunk) q.addBindValue(id);
-        if (q.exec()) {
-            while (q.next()) out.insert(q.textAt(0), q.textAt(1));
-        }
-    }
+    selectInChunks(m_db, QStringLiteral("SELECT id, sender_id FROM messages WHERE id IN ("), QStringLiteral(");"), ids,
+                   [&out](const Db::Query& row) { out.insert(row.textAt(0), row.textAt(1)); });
     return out;
 }
 
 ZaloOfflineStore::ServerCopyMap ZaloOfflineStore::serverCopiesFor(const QString& convId, const QStringList& cliIds) {
     ServerCopyMap out;
     if (!m_db.isOpen() || convId.isEmpty() || cliIds.isEmpty()) return out;
-    constexpr int kChunk = 500;
-    for (int start = 0; start < cliIds.size(); start += kChunk) {
-        const QStringList chunk = cliIds.mid(start, kChunk);
-        QStringList marks;
-        marks.reserve(chunk.size());
-        for (int i = 0; i < chunk.size(); ++i) marks.append(QStringLiteral("?"));
-        Db::Query q(m_db);
-        q.prepare(QStringLiteral("SELECT cli_msg_id, id, is_mine, sender_id FROM messages WHERE conv_id = ? AND cli_msg_id IN (%1) "
-                                 "AND cli_msg_id <> '' AND instr(id, '_') = 0;")
-                      .arg(marks.join(QLatin1Char(','))));
-        q.addBindValue(convId);
-        for (const QString& cli : chunk) q.addBindValue(cli);
-        if (!q.exec()) continue;
-        while (q.next()) {
-            out[q.textAt(0)].append(ServerCopyCandidate{q.textAt(1), static_cast<int>(q.int64At(2)) == 1,
-                                                                  q.textAt(3)});
-        }
-    }
+    selectInChunks(m_db, QStringLiteral("SELECT cli_msg_id, id, is_mine, sender_id FROM messages WHERE conv_id = ? AND cli_msg_id IN ("),
+                   QStringLiteral(") AND cli_msg_id <> '' AND instr(id, '_') = 0;"), cliIds,
+                   [&out](const Db::Query& row) {
+                       out[row.textAt(0)].append(ServerCopyCandidate{row.textAt(1), row.int64At(2) == 1, row.textAt(3)});
+                   },
+                   convId);
     return out;
 }
 
@@ -303,13 +277,14 @@ bool ZaloOfflineStore::saveMessage(const QString& convId, const Models::MessageI
         }
     }
 
-    Db::cached(m_messageExistsQuery, m_db, QStringLiteral("SELECT media_url, href, file_size, is_recalled, sender_id, seen_uids FROM messages WHERE id = ?1;"));
+    Db::cached(m_messageExistsQuery, m_db, QStringLiteral("SELECT media_url, href, file_size, is_recalled, sender_id, seen_uids, text FROM messages WHERE id = ?1;"));
     bindNullableText(*m_messageExistsQuery, 1, item.id);
     const bool found = m_messageExistsQuery->exec() && m_messageExistsQuery->next();
     Models::MessageItem stored;
     bool storedRecalled = false;
     QString storedSender;
     QString storedSeenUids;
+    QString storedText;
     if (found) {
         stored.mediaUrl = m_messageExistsQuery->textAt(0);
         stored.href = m_messageExistsQuery->textAt(1);
@@ -317,6 +292,7 @@ bool ZaloOfflineStore::saveMessage(const QString& convId, const Models::MessageI
         storedRecalled = m_messageExistsQuery->int64At(3) != 0;
         storedSender = m_messageExistsQuery->textAt(4);
         storedSeenUids = m_messageExistsQuery->textAt(5);
+        storedText = m_messageExistsQuery->textAt(6);
     }
     m_messageExistsQuery->finish();
     const bool replacePlaceholder = storedRecalled && !item.isRecalled && !storedSender.isEmpty()
@@ -379,7 +355,7 @@ bool ZaloOfflineStore::saveMessage(const QString& convId, const Models::MessageI
     q.bindInt64(7, item.isE2EE ? 1 : 0);
     bindNullableText(q, 8, item.reaction);
     bindNullableText(q, 9, item.messageType);
-    bindNullableText(q, 10, out.mediaUrl);
+    bindNullableText(q, 10, recalled ? QString() : out.mediaUrl);
     q.bindInt64(11, item.ts);
     bindNullableText(q, 12, item.senderId);
     bindNullableText(q, 13, item.senderAvatar);
@@ -392,8 +368,8 @@ bool ZaloOfflineStore::saveMessage(const QString& convId, const Models::MessageI
     q.bindInt64(20, isGroup ? 1 : 0);
     const QByteArray encoded = kept ? QByteArray() : encodeRaw(recalled ? recalledRaw(raw) : raw);
     bindNullableBlob(q, 21, encoded);
-    bindNullableText(q, 22, out.href);
-    q.bindInt64(23, out.fileSize);
+    bindNullableText(q, 22, recalled ? QString() : out.href);
+    q.bindInt64(23, recalled ? 0 : out.fileSize);
     q.bindInt64(24, expiryOf(raw, item.ts));
     QStringList seenUidsToSave;
     if (existed && !item.seenUids.isEmpty()) {
@@ -409,9 +385,15 @@ bool ZaloOfflineStore::saveMessage(const QString& convId, const Models::MessageI
     }
     if (existed) ++m_saveStats.updated;
     else ++m_saveStats.inserted;
-    const qint64 rowid = existed ? -1 : q.lastInsertId().toLongLong();
-    if (recalled) scrubRecalled(item.id);
-    indexMessage(item.id, item, rowid);
+    const qint64 newRowid = existed ? -1 : q.lastInsertId().toLongLong();
+    if (recalled && (kept || (existed && encoded.isEmpty()))) scrubRecalled(item.id);
+    if (recalled && !item.isRecalled) {
+        Models::MessageItem scrubbed = item;
+        scrubbed.isRecalled = true;
+        indexMessage(item.id, scrubbed, newRowid);
+    } else if (!existed || storedRecalled != recalled || storedText != item.text) {
+        indexMessage(item.id, item, newRowid);
+    }
     return true;
 }
 
@@ -493,12 +475,9 @@ struct MessageRowReader {
         item.fileSize = q.int64At(20);
         const QString seenColumn = q.textAt(22);
         if (!seenColumn.isEmpty()) item.seenUids = seenColumn.split(QLatin1Char(','), Qt::SkipEmptyParts);
-        const bool needRaw = raws != nullptr
-            || (item.messageType == QLatin1String("image") && !item.href.isEmpty()
-                && !ZaloOfflineStore::isAnimatedImageHref(QString(), item.href));
-        const QJsonObject raw = needRaw ? ZaloOfflineStore::decodeRaw(q.value(18)) : QJsonObject();
-        if (item.messageType == QLatin1String("image")
-            && ZaloOfflineStore::isAnimatedImageHref(raw.value(QLatin1String("msgType")).toString(), item.href)) {
+        const QJsonObject raw = raws ? ZaloOfflineStore::decodeRaw(q.value(18)) : QJsonObject();
+        const QString msgType = raws ? raw.value(QLatin1String("msgType")).toString() : QString();
+        if (item.messageType == QLatin1String("image") && ZaloOfflineStore::isAnimatedImageHref(msgType, item.href)) {
             item.extra.insert(QStringLiteral("animatedUrl"), item.href);
         }
         if (!item.isMine) UrlPolicy::sanitizeRemoteReferences(&item.mediaUrl, &item.href, &item.extra);
@@ -514,21 +493,18 @@ QVector<Models::MessageItem> StoreInternal::loadMessagesOn(const Db::Database& d
     if (!db.isOpen()) return list;
 
     Db::Query q(db);
-    const QString rawCol = raws ? QStringLiteral("raw")
-                                : QStringLiteral("CASE WHEN message_type = 'image' AND href <> '' THEN raw ELSE NULL END");
+    const QString rawCol = raws ? QStringLiteral("raw") : QStringLiteral("NULL");
     const QString columns = messageColumns(rawCol);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (beforeTs <= 0) {
-        q.prepare(QStringLiteral("SELECT * FROM (SELECT %1 FROM messages WHERE conv_id = ?1 "
-                                 "AND (expire_on = 0 OR expire_on > ?2) ORDER BY ts DESC, r DESC LIMIT ?3) "
-                                 "ORDER BY ts ASC, r ASC;").arg(columns));
+        q.prepare(QStringLiteral("SELECT %1 FROM messages WHERE conv_id = ?1 "
+                                 "AND (expire_on = 0 OR expire_on > ?2) ORDER BY ts DESC, r DESC LIMIT ?3;").arg(columns));
         bindNullableText(q, 1, convId);
         q.bindInt64(2, now);
         q.bindInt64(3, limit);
     } else {
-        q.prepare(QStringLiteral("SELECT * FROM (SELECT %1 FROM messages WHERE conv_id = ?1 "
-                                 "AND ts <= ?2 AND (expire_on = 0 OR expire_on > ?3) ORDER BY ts DESC, r DESC LIMIT ?4) "
-                                 "ORDER BY ts ASC, r ASC;").arg(columns));
+        q.prepare(QStringLiteral("SELECT %1 FROM messages WHERE conv_id = ?1 "
+                                 "AND ts <= ?2 AND (expire_on = 0 OR expire_on > ?3) ORDER BY ts DESC, r DESC LIMIT ?4;").arg(columns));
         bindNullableText(q, 1, convId);
         q.bindInt64(2, beforeTs);
         q.bindInt64(3, now);
@@ -538,6 +514,7 @@ QVector<Models::MessageItem> StoreInternal::loadMessagesOn(const Db::Database& d
         MessageRowReader reader;
         if (ok) *ok = true;
         while (q.next()) list.append(reader.read(q, raws));
+        std::reverse(list.begin(), list.end());
     }
     return list;
 }
@@ -550,7 +527,8 @@ QVector<Models::MessageItem> ZaloOfflineStore::loadMessages(const QString& convI
 ZaloOfflineStore::MessagePage ZaloOfflineStore::readPageAt(const QString& dbPath, const QString& convId, qint64 beforeTs,
                                                            int limit) {
     MessagePage page;
-    const Db::Database db = Db::Database::open(dbPath, Db::OpenMode::ReadOnly);
+    Db::Database db = Db::Database::open(dbPath, Db::OpenMode::ReadOnly);
+    if (db.isOpen()) db.applyOptions({});
     page.rows = loadMessagesOn(db, convId, &page.raws, limit, beforeTs, &page.ok);
     return page;
 }
@@ -559,7 +537,7 @@ QHash<QString, Models::MessageItem> ZaloOfflineStore::loadLatestMessages(const Q
     QHash<QString, Models::MessageItem> out;
     if (!m_db.isOpen() || convIds.isEmpty()) return out;
     Db::Query q(m_db);
-    const QString columns = messageColumns(QStringLiteral("CASE WHEN message_type = 'image' AND href <> '' THEN raw ELSE NULL END"));
+    const QString columns = messageColumns(QStringLiteral("NULL"));
     if (!q.prepare(QStringLiteral("SELECT %1 FROM messages WHERE conv_id = :conv_id "
                                   "AND (expire_on = 0 OR expire_on > :now) ORDER BY ts DESC, r DESC LIMIT 1;").arg(columns))) {
         return out;

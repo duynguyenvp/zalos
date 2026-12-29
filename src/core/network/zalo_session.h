@@ -54,8 +54,6 @@ public:
     int apiVersion() const { return m_apiVersion; }
     static QList<QPair<QString, QString>> serverInfoQuery(const QString& imei, bool signAll, int supportMaintenance, int bucketId,
                                                           int apiType = kDefaultApiType, int apiVersion = kDefaultApiVersion);
-    void setNextUrgency(int urgency) { m_nextUrgency = urgency; }
-    void setPhotoSendExtras(const QString& clientId, const QJsonObject& extras) { m_photoSendExtras.insert(clientId, extras); }
     static QString defaultUserAgent();
 
     using Callback = std::function<void(bool ok, const QJsonValue& data, const QString& error, int errorCode)>;
@@ -106,10 +104,11 @@ public:
     void fetchCloudHistory(const QString& threadId, bool isMyCloud, const QString& beforeMsgId, int count,
                            Callback cb, bool useOldStorage = true);
     void sendText(const QString& threadId, bool isGroup, const QString& text, Callback cb,
-                  const QString& cliMsgId = QString(), const QJsonArray& styles = QJsonArray(), qint64 ttl = 0);
+                  const QString& cliMsgId = QString(), const QJsonArray& styles = QJsonArray(), qint64 ttl = 0,
+                  int urgency = 0);
     void sendQuote(const QString& threadId, bool isGroup, const QString& text, const QJsonObject& quoted, Callback cb,
                    const QString& cliMsgId = QString(), const QJsonArray& styles = QJsonArray(),
-                   const QJsonArray& mentions = QJsonArray(), qint64 ttl = 0);
+                   const QJsonArray& mentions = QJsonArray(), qint64 ttl = 0, int urgency = 0);
     void setUnreadMark(const QString& threadId, bool isGroup, bool unread, Callback cb);
     void deleteConversation(const QString& threadId, bool isGroup, const QJsonObject& lastMsg, Callback cb);
     void setMute(const QString& threadId, bool isGroup, qint64 seconds, Callback cb);
@@ -127,7 +126,8 @@ public:
     void sendTyping(const QString& threadId, bool isGroup, Callback cb);
 
     void sendAttachment(const QString& threadId, bool isGroup, const QString& filePath, const QString& caption,
-                        Callback cb, const QString& sendClientId = QString(), qint64 ttl = 0);
+                        Callback cb, const QString& sendClientId = QString(), qint64 ttl = 0,
+                        const QJsonObject& photoExtras = {});
     void sendGif(const QString& threadId, bool isGroup, const QString& filePath, const QString& fileName,
                  int width, int height, const QString& caption, Callback cb,
                  const QString& sendClientId = QString(), qint64 ttl = 0);
@@ -249,9 +249,11 @@ public:
     void sendLink(const QString& threadId, bool isGroup, const QString& text, const QJsonObject& preview,
                   Callback cb, const QString& cliMsgId = QString(), qint64 ttl = 0);
     void sendMention(const QString& groupId, const QString& text, const QJsonArray& mentions, Callback cb,
-                     const QString& cliMsgId = QString(), const QJsonArray& styles = QJsonArray(), qint64 ttl = 0);
+                     const QString& cliMsgId = QString(), const QJsonArray& styles = QJsonArray(), qint64 ttl = 0,
+                     int urgency = 0);
     static QString textPropertiesJson(const QJsonArray& styles);
     void sendDelivered(const QString& threadId, bool isGroup, const QJsonArray& msgs, Callback cb);
+    void convertVoiceToText(const QString& url, Callback cb);
     void fetchQuickMessages(Callback cb);
     void createQuickMessage(const QString& keyword, const QString& title, Callback cb);
     void updateQuickMessage(qint64 itemId, const QString& keyword, const QString& title, Callback cb);
@@ -274,6 +276,9 @@ public:
     void updateAutoReply(const QString& lang, qint64 id, const QString& content, bool enable,
                          qint64 startTime, qint64 endTime, int scope, const QStringList& uids, Callback cb);
     void deleteAutoReply(const QString& lang, qint64 id, Callback cb);
+    void reportActive(int status, Callback cb);
+    void reportInactive(Callback cb);
+    int activeReportIntervalMs() const;
     void getSettings(Callback cb);
     void updateSetting(const QString& type, int value, Callback cb);
     void fetchHiddenConversations(Callback cb);
@@ -365,7 +370,7 @@ signals:
     void realtimeStateChanged(bool connected);
     void realtimeReplaced();
     void realtimeAuthRefused(int code);
-    void messagesReceived(const QJsonArray& messages, bool isGroup, bool isOld);
+    void messagesReceived(const QJsonArray& messages, bool isGroup, bool isOld, bool replayed = false);
     void reactionsReceived(const QJsonArray& reactions, bool isGroup, bool live);
     void typingReceived(const QString& threadId, const QString& userId, bool isGroup);
     void seenReceived(const QString& threadId, const QString& msgId, const QString& userId, bool isGroup);
@@ -410,7 +415,10 @@ public:
     void setLoginInfoForTesting(const QJsonObject& info) {
         m_loginInfo = info;
         m_send2meId = info.value(QStringLiteral("send2me_id")).toString();
-        if (info.contains(QStringLiteral("zpw_enk"))) m_secretKey = info.value(QStringLiteral("zpw_enk")).toString();
+        if (info.contains(QStringLiteral("zpw_enk"))) {
+            m_secretKey = info.value(QStringLiteral("zpw_enk")).toString();
+            m_secretKeyBytes = QByteArray::fromBase64(m_secretKey.toLatin1());
+        }
         if (info.contains(QStringLiteral("uid"))) m_uid = info.value(QStringLiteral("uid")).toVariant().toString();
     }
     QJsonArray splitReactionMessages(const QJsonArray& msgs, bool isGroup, bool live);
@@ -426,7 +434,7 @@ private:
     void handleControls(const QJsonArray& controls, bool replayed = false);
     void handleGroupEvents(const QJsonArray& events, bool replayed);
     void emitReactionArrays(const QJsonObject& data, bool users, bool groups, bool live);
-    void emitMessageBuckets(const QJsonObject& data, bool isOld);
+    void emitMessageBuckets(const QJsonObject& data, bool isOld, bool replayed);
     QUrl makeUrl(const QString& base, const QList<QPair<QString, QString>>& query, bool withVersion = true) const;
     void applyHeaders(QNetworkRequest& req, bool isPost = false) const;
     void handleApiReply(QNetworkReply* reply, Callback cb);
@@ -457,13 +465,13 @@ private:
     void handleDataFrame(int cmd, int subCmd, const QJsonObject& data);
     bool trackQueue(int cmd, int subCmd, const QJsonObject& data);
     void rememberQueueCursor(int queueKey, const QJsonValue& cursor);
-    void emitMessages(const QJsonObject& data, bool isGroup, bool isOld);
+    void emitMessages(const QJsonObject& data, bool isGroup, bool isOld, bool replayed);
     void emitActions(const QJsonArray& actions);
     void emitDelivered(const QJsonArray& delivereds, bool isGroup);
     void emitSeen(const QJsonArray& seens);
     void emitGroupSeen(const QJsonArray& seens);
     QString addInAppLinkWaiter(InAppLinkCallback cb, int timeoutMs);
-    void handleInAppLinkFrame(const QJsonObject& parsed);
+    void handleInAppLinkFrame(const QJsonObject& parsed, const std::optional<QJsonObject>& decodedData = std::nullopt);
     QHash<QString, InAppLinkCallback> m_inAppLinkWaiters;
     void drainWsInbox();
     void resetWsInbox();
@@ -499,7 +507,8 @@ private:
     enum class UploadKind { Photo, File, Voice, Video, ProductPhoto };
     void uploadChunks(const QString& threadId, bool isGroup, const QString& filePath, const QString& fileName,
                       UploadKind kind, int width, int height, const QString& caption, Callback cb,
-                      const QString& sendClientId = QString(), qint64 ttl = 0);
+                      const QString& sendClientId = QString(), qint64 ttl = 0,
+                      const QJsonObject& photoExtras = {});
     int sharefileSetting(const char* key, int fallback) const;
 
     QNetworkAccessManager* m_nam{nullptr};
@@ -510,14 +519,13 @@ private:
     int m_apiType{kDefaultApiType};
     int m_apiVersion{kDefaultApiVersion};
     QString m_secretKey;
+    QByteArray m_secretKeyBytes;
     QString m_uid;
     QJsonObject m_loginInfo;
     QString m_send2meId;
     QJsonObject m_serverSettings;
     int m_drSupportMaintenance{-1};
-    int m_nextUrgency{0};
-    QHash<QString, QJsonObject> m_photoSendExtras;
-    void applyUrgency(QJsonObject& params);
+    static void applyUrgency(QJsonObject& params, int urgency);
     int m_drBucketId{-1};
     QJsonObject m_extraVer;
 
@@ -526,6 +534,7 @@ private:
     QTimer m_pongWatchdog;
     QTimer m_wsReconnectTimer;
     QString m_cipherKey;
+    QByteArray m_cipherKeyBytes;
     bool m_realtimeReady{false};
     bool m_replacedByOtherClient{false};
     quint64 m_sessionGen{0};

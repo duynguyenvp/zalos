@@ -1,21 +1,22 @@
 #include "sound_engine.h"
+
+#include "base/app_settings.h"
+#include "core/media/miniaudio_engine.h"
+#include "core/media/z_media_player.h"
 #include "fs/file_utils.h"
 #include "multimedia_support.h"
 
 #include <QDir>
-#include <QFile>
-#include <QAudioOutput>
 #include <QDirIterator>
-#include <QMediaPlayer>
+#include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QSaveFile>
 #include <QSet>
-#include "base/app_settings.h"
 #include <QSettings>
-#include <QSoundEffect>
-#include <QVariantMap>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QVariantMap>
 #include <QtEndian>
 
 #include <cmath>
@@ -109,12 +110,14 @@ QByteArray renderWav(const Recipe& recipe) {
 
 }
 
-SoundEngine::SoundEngine(QObject* parent)
-    : QObject(parent) {
-}
+SoundEngine::SoundEngine(QObject* parent) : QObject(parent) {}
 
 SoundEngine::~SoundEngine() {
-    if (m_effect) m_effect->stop();
+    if (m_filePlayer) {
+        m_filePlayer->stop();
+        delete m_filePlayer;
+        m_filePlayer = nullptr;
+    }
     if (m_player) m_player->stop();
     if (m_process && m_process->state() != QProcess::NotRunning) {
         m_externalLoop = false;
@@ -129,13 +132,9 @@ SoundEngine::~SoundEngine() {
     }
 }
 
-QSoundEffect* SoundEngine::ensureEffect() {
-    if (!m_effect) {
-        m_effect = new QSoundEffect(this);
-        m_effect->setVolume(0.8);
-        connect(m_effect, &QSoundEffect::playingChanged, this, [this]() { emit playingChanged(m_effect->isPlaying()); });
-    }
-    return m_effect;
+Media::Audio::SoundFilePlayer* SoundEngine::ensureFilePlayer() {
+    if (!m_filePlayer) m_filePlayer = new Media::Audio::SoundFilePlayer;
+    return m_filePlayer;
 }
 
 QStringList SoundEngine::notificationKeys() {
@@ -185,9 +184,12 @@ QVariantList SoundEngine::systemSounds() {
         out.append(QVariantMap{{"key", "system:" + path},
                                {"label", QStringLiteral("%1 · %2").arg(theme, pretty(path))}});
     };
+    const QString yoursLabel = Zalos::Core::AppSettings::readString("settings/language", "en") == QLatin1String("en")
+                                   ? QStringLiteral("Yours")
+                                   : QStringLiteral("Của bạn");
     for (const QString& root : roots) {
         const QDir rootDir(root);
-        for (const QString& f : rootDir.entryList(extensions, QDir::Files, QDir::Name)) add(rootDir.filePath(f), Zalos::Core::AppSettings::readString("settings/language", "en") == QLatin1String("en") ? QStringLiteral("Yours") : QStringLiteral("Của bạn"));
+        for (const QString& f : rootDir.entryList(extensions, QDir::Files, QDir::Name)) add(rootDir.filePath(f), yoursLabel);
         for (const QString& themeName : rootDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
             const QDir themeDir(rootDir.filePath(themeName));
             if (!themeDir.exists("index.theme")) continue;
@@ -211,14 +213,12 @@ bool SoundEngine::isValidKey(const QString& kind, const QString& key) {
                : notificationKeys().contains(key);
 }
 
-QMediaPlayer* SoundEngine::ensurePlayer() {
+Media::ZMediaPlayer* SoundEngine::ensurePlayer() {
     if (!m_player) {
-        m_player = new QMediaPlayer(this);
-        auto* output = new QAudioOutput(m_player);
-        output->setVolume(0.8f);
-        m_player->setAudioOutput(output);
-        connect(m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
-            emit playingChanged(state == QMediaPlayer::PlayingState);
+        m_player = new Media::ZMediaPlayer(this);
+        m_player->setVolume(0.8);
+        connect(m_player, &Media::ZMediaPlayer::playbackStateChanged, this, [this](Media::ZMediaPlayer::PlaybackState state) {
+            emit playingChanged(state == Media::ZMediaPlayer::PlayingState);
         });
     }
     return m_player;
@@ -281,6 +281,11 @@ void SoundEngine::startExternal() {
 }
 
 void SoundEngine::playWithMediaPlayer(const QString& file, bool loop) {
+    if (ensureFilePlayer()->playFile(file, loop, 0.8f, [this](bool playing) {
+            QMetaObject::invokeMethod(this, [this, playing]() { emit playingChanged(playing); }, Qt::QueuedConnection);
+        })) {
+        return;
+    }
     if (!MultimediaSupport::available()) {
         emit playingChanged(false);
         return;
@@ -288,7 +293,7 @@ void SoundEngine::playWithMediaPlayer(const QString& file, bool loop) {
     ensurePlayer();
     m_player->stop();
     m_player->setSource(QUrl::fromLocalFile(file));
-    m_player->setLoops(loop ? QMediaPlayer::Infinite : 1);
+    m_player->setLoops(loop ? Media::ZMediaPlayer::Infinite : 1);
     m_player->play();
 }
 
@@ -319,7 +324,7 @@ void SoundEngine::play(const QString& kind, const QString& key, bool loop) {
         return;
     }
     if (isSystemKey(key) && QFile::exists(key.mid(7))) {
-        if (m_effect) m_effect->stop();
+        if (m_filePlayer) m_filePlayer->stop();
         if (m_player) m_player->stop();
         if (!externalPlayer().isEmpty()) {
             playExternal(key.mid(7), loop);
@@ -341,22 +346,19 @@ void SoundEngine::play(const QString& kind, const QString& key, bool loop) {
         return;
     }
     if (!externalPlayer().isEmpty()) {
-        if (m_effect) m_effect->stop();
+        if (m_filePlayer) m_filePlayer->stop();
         playExternal(path, loop);
         return;
     }
-    if (!MultimediaSupport::available()) return;
     haltExternal();
-    ensureEffect();
-    m_effect->stop();
-    m_effect->setSource(QUrl::fromLocalFile(path));
-    m_effect->setLoopCount(loop ? QSoundEffect::Infinite : 1);
-    m_effect->play();
+    ensureFilePlayer()->playFile(path, loop, 0.8f, [this](bool playing) {
+        QMetaObject::invokeMethod(this, [this, playing]() { emit playingChanged(playing); }, Qt::QueuedConnection);
+    });
 }
 
 void SoundEngine::stop() {
     m_externalRestart = false;
-    if (m_effect) m_effect->stop();
+    if (m_filePlayer) m_filePlayer->stop();
     if (m_player) m_player->stop();
     if (m_process && m_process->state() != QProcess::NotRunning) {
         m_externalLoop = false;
@@ -367,7 +369,8 @@ void SoundEngine::stop() {
 }
 
 bool SoundEngine::isPlaying() const {
-    return (m_effect && m_effect->isPlaying()) || (m_player && m_player->playbackState() == QMediaPlayer::PlayingState)
+    return (m_filePlayer && m_filePlayer->isPlaying())
+           || (m_player && m_player->playbackState() == Media::ZMediaPlayer::PlayingState)
            || (m_process && m_process->state() != QProcess::NotRunning);
 }
 

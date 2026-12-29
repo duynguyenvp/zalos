@@ -1,5 +1,5 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -26,15 +26,16 @@ ZPopup {
         root.rejected();
     }
 
-    parent: T.Overlay.overlay
-    anchors.centerIn: T.Overlay.overlay
+    parent: ZOverlay.overlay
+    x: ZOverlay.overlay ? Math.round((ZOverlay.overlay.width - root.width) / 2) : 0
+    y: ZOverlay.overlay ? Math.round((ZOverlay.overlay.height - root.height) / 2) : 0
     modal: true
     focus: true
-    width: (T.Overlay.overlay && T.Overlay.overlay.width > Theme.dp(24))
-           ? Math.min(T.Overlay.overlay.width - Theme.dp(24), Math.max(Theme.dp(240), Theme.dp(root.maxWidth)))
+    width: (ZOverlay.overlay && ZOverlay.overlay.width > Theme.dp(24))
+           ? Math.min(ZOverlay.overlay.width - Theme.dp(24), Math.max(Theme.dp(240), Theme.dp(root.maxWidth)))
            : Theme.dp(root.maxWidth)
     padding: Theme.spacingLarge
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
 
     background: ZSurface {
         border.color: ThemeManager.popupBorderColor

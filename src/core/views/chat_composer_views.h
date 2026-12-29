@@ -25,6 +25,7 @@ public:
     Q_INVOKABLE void putRow(const QVariantMap& row, const QString& replacedUrl);
     Q_INVOKABLE void removeAt(int index);
     Q_INVOKABLE void clear();
+    Q_INVOKABLE QVariantList takeRows();
     QString urlAt(int index) const;
     Q_INVOKABLE QStringList urls() const;
     bool isImageAt(int index) const;

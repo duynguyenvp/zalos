@@ -25,7 +25,7 @@ struct BoxStyle {
 
 class TextLine {
 public:
-    TextLine(const QString& text, const QFont& font, qreal maxWidth = -1.0);
+    TextLine(const QString& text, const QFont& font, qreal maxWidth = -1.0, Qt::TextElideMode elide = Qt::ElideRight);
 
     qreal width() const { return m_width; }
     qreal height() const { return m_height; }
@@ -56,8 +56,10 @@ QImage iconImage(const QString& name, const QColor& color, bool filled, int size
 QImage dotImage(const QColor& ring, const QColor& fill, int innerPermille, int sizePx);
 QImage boxImage(const QSizeF& size, const BoxStyle& style, qreal dpr);
 void clearCaches();
+qsizetype liveTextureCountForTesting(QQuickWindow* window);
 
 QSGImageNode* addImage(QSGNode* parent, QQuickWindow* window, const QImage& image, const QRectF& rect);
+QSGNode* addFill(QSGNode* parent, QQuickWindow* window, const QRectF& rect, const QColor& color);
 void addBox(QSGNode* parent, QQuickWindow* window, const QRectF& rect, const BoxStyle& style, qreal dpr);
 void addIcon(QSGNode* parent, QQuickWindow* window, const QString& name, const QColor& color, const QRectF& rect, qreal dpr, bool filled = true);
 QSGTextNode* createTextNode(QQuickWindow* window, const QColor& color);

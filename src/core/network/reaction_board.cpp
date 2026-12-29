@@ -4,7 +4,8 @@
 #include "base/epoch_time.h"
 #include "models/message_model.h"
 #include "views/chat_reaction_views.h"
-#include "zalo_client_internal.h"
+#include "base/json_view.h"
+#include "reaction_catalog.h"
 #include "zalo_session.h"
 
 #include <QCoreApplication>
@@ -22,6 +23,7 @@ using namespace Detail;
 
 namespace {
 constexpr qint64 kNotifyWindowMs = 120000;
+constexpr int kMaxClearedTs = 4096;
 
 int reactionTypeOf(const QJsonValue& value) {
     if (value.isDouble()) return value.toInt(-1);
@@ -259,8 +261,12 @@ void ReactionBoard::syncUnread() {
     Offline::ZaloOfflineStore* store = m_hooks.store();
     const QString convId = m_hooks.currentThread();
     if (store && !convId.isEmpty()) {
+        QSet<QString> seen;
         for (const auto& r : store->unreadReactionsOf(convId)) {
-            if (!ids.contains(r.msgId)) ids.append(r.msgId);
+            if (!seen.contains(r.msgId)) {
+                seen.insert(r.msgId);
+                ids.append(r.msgId);
+            }
             if (ids.size() == 1 && r.msgId == ids.first()) icon = r.icon;
         }
     }
@@ -342,7 +348,11 @@ void ReactionBoard::dropPending(const QString& msgId, const QString& icon) {
 
 void ReactionBoard::clearOf(const QString& msgId, const QString& uid, qint64 clearTs) {
     const qint64 clearedAt = clearTs > 0 ? clearTs : QDateTime::currentMSecsSinceEpoch();
-    qint64& mark = m_clearedTs[msgId + QLatin1Char('|') + uid];
+    const QString key = msgId + QLatin1Char('|') + uid;
+    if (!m_clearedTs.contains(key) && m_clearedTs.size() >= kMaxClearedTs) {
+        m_clearedTs.removeOldest();
+    }
+    qint64& mark = m_clearedTs[key];
     mark = qMax(mark, clearedAt);
     auto& events = eventsOf(msgId);
     events.erase(std::remove_if(events.begin(), events.end(), [&uid, clearTs](const auto& e) {

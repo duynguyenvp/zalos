@@ -1,9 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
-project(zalos VERSION 1.7.4 LANGUAGES C CXX)
+project(zalos VERSION 1.8.1 LANGUAGES C CXX)
 option(BUILD_TESTING "Build unit tests" ON)
 option(ZALOS_USE_MIMALLOC "Embed static mimalloc allocator in zalos" ON)
 set(ZALOS_SANITIZE "" CACHE STRING "Sanitizers for every target (for example address;undefined or thread)")
 option(ZALOS_COVERAGE "Instrument every target for gcov coverage" OFF)
+option(ZALOS_UNITY_BUILD "Batch core and app sources into unity translation units" ON)
+set(ZALOS_UNITY_BATCH_SIZE 8 CACHE STRING "Sources per unity translation unit")
+option(ZALOS_SPLIT_DWARF "Split debug info into .dwo files in Debug test builds" ON)
 set(ZALOS_PGO_MODE "OFF" CACHE STRING "Profile-Guided Optimization mode: OFF, GENERATE, or USE")
 set(ZALOS_PGO_DIR "${CMAKE_BINARY_DIR}/pgo-data" CACHE PATH "Directory for PGO profile data")
 if(ZALOS_SANITIZE)
@@ -15,7 +18,7 @@ elseif(ZALOS_PGO_MODE STREQUAL "GENERATE")
     add_link_options(-fprofile-generate=${ZALOS_PGO_DIR})
 elseif(ZALOS_PGO_MODE STREQUAL "USE")
     add_compile_options(-fprofile-use=${ZALOS_PGO_DIR} -fprofile-correction)
-    add_link_options(-fprofile-use=${ZALOS_PGO_DIR} -fprofile-correction)
+    add_link_options(-fprofile-use=${ZALOS_PGO_DIR} -fprofile-correction -Wl,-z,keep-text-section-prefix)
 endif()
 if(ZALOS_COVERAGE)
     add_compile_options(--coverage -O0 -g)
@@ -42,9 +45,19 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         check_linker_flag(CXX "-fuse-ld=mold" zalos_mold_ok)
         if(zalos_mold_ok)
             add_link_options(-fuse-ld=mold)
+            if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+                add_link_options(-Wl,--icf=all)
+            endif()
         endif()
     endif()
     if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+        if(ZALOS_SPLIT_DWARF AND NOT ZALOS_SANITIZE AND NOT ZALOS_COVERAGE)
+            include(CheckCXXCompilerFlag)
+            check_cxx_compiler_flag("-gsplit-dwarf" zalos_split_dwarf_ok)
+            if(zalos_split_dwarf_ok)
+                add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-gsplit-dwarf>)
+            endif()
+        endif()
         foreach(lang C CXX)
             set(CMAKE_${lang}_ARCHIVE_CREATE "<CMAKE_AR> qc --thin <TARGET> <LINK_FLAGS> <OBJECTS>")
             set(CMAKE_${lang}_ARCHIVE_APPEND "<CMAKE_AR> q --thin <TARGET> <LINK_FLAGS> <OBJECTS>")
@@ -62,24 +75,68 @@ if(NOT "$ENV{ZALOS_EMULATED}" STREQUAL "1"
     endif()
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS
-    Core
-    Gui
-    Qml
-    Quick
-    QuickTemplates2
-    Network
-    DBus
-    Svg
-    Multimedia
-)
+set(ZALOS_PLATFORM_BACKEND "auto" CACHE STRING "Platform backend: auto, linux, stub")
+if(ZALOS_PLATFORM_BACKEND STREQUAL "auto")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(ZALOS_PLATFORM_BACKEND "linux")
+    else()
+        set(ZALOS_PLATFORM_BACKEND "stub")
+    endif()
+endif()
+if(NOT ZALOS_PLATFORM_BACKEND STREQUAL "linux" AND NOT ZALOS_PLATFORM_BACKEND STREQUAL "stub")
+    message(FATAL_ERROR "Invalid ZALOS_PLATFORM_BACKEND='${ZALOS_PLATFORM_BACKEND}' (expected auto, linux, or stub)")
+endif()
+message(STATUS "Platform backend: ${ZALOS_PLATFORM_BACKEND}")
+
+set(ZALOS_QT_COMPONENTS Core Gui Qml Quick Network Svg)
+if(ZALOS_PLATFORM_BACKEND STREQUAL "linux")
+    list(APPEND ZALOS_QT_COMPONENTS DBus)
+endif()
+find_package(Qt6 6.8 REQUIRED COMPONENTS ${ZALOS_QT_COMPONENTS})
 qt_standard_project_setup()
 
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(LZMA REQUIRED liblzma)
-pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(LZMA QUIET liblzma)
+    pkg_check_modules(ZSTD QUIET IMPORTED_TARGET libzstd)
+endif()
+if(NOT LZMA_FOUND)
+    find_package(LibLZMA REQUIRED)
+    set(LZMA_INCLUDE_DIRS ${LIBLZMA_INCLUDE_DIRS})
+    set(LZMA_LIBRARIES ${LIBLZMA_LIBRARIES})
+endif()
+if(NOT ZSTD_FOUND)
+    find_package(zstd CONFIG REQUIRED)
+    if(TARGET zstd::libzstd_shared)
+        add_library(PkgConfig::ZSTD ALIAS zstd::libzstd_shared)
+    elseif(TARGET zstd::libzstd_static)
+        add_library(PkgConfig::ZSTD ALIAS zstd::libzstd_static)
+    else()
+        message(FATAL_ERROR "zstd target not found")
+    endif()
+endif()
+
+if(DEFINED ENV{ZALOS_FFMPEG_INCLUDE_DIR} AND EXISTS "$ENV{ZALOS_FFMPEG_INCLUDE_DIR}/libavcodec/avcodec.h")
+    set(ZALOS_FFMPEG_INCLUDE_DIRS "$ENV{ZALOS_FFMPEG_INCLUDE_DIR}")
+elseif(EXISTS "/opt/ffmpeg/include/libavcodec/avcodec.h")
+    set(ZALOS_FFMPEG_INCLUDE_DIRS "/opt/ffmpeg/include")
+else()
+    if(PkgConfig_FOUND)
+        pkg_check_modules(ZALOS_FFMPEG
+            libavcodec>=60.31
+            libavformat>=60.16
+            libavutil>=58.29
+            libswresample>=4.12
+            libswscale>=7.5)
+    endif()
+    if(NOT ZALOS_FFMPEG_FOUND)
+        message(FATAL_ERROR "FFmpeg 6.1 or newer development files not found "
+            "(libavcodec, libavformat, libavutil, libswresample, libswscale). "
+            "Install them or set the ZALOS_FFMPEG_INCLUDE_DIR environment variable to their include directory.")
+    endif()
+endif()
 
 include(CheckIncludeFileCXX)
 check_include_file_cxx(wels/codec_api.h ZALOS_HAVE_OPENH264)
@@ -106,23 +163,40 @@ set(ZALOS_COMMON_SOURCES
     src/core/fs/file_utils.cpp
     src/core/media/media_utils.h
     src/core/media/media_utils.cpp
+    src/core/call/platform_camera.h
     src/core/call/camera_sender.h
     src/core/call/camera_sender.cpp
+    src/core/call/screen_grabber.h
+    src/core/call/screen_grabber.cpp
     src/core/call/h264_codec.h
     src/core/call/h264_codec.cpp
     src/core/call/peer_video.h
     src/core/call/peer_video.cpp
     src/core/call/portal_screen_cast.h
-    src/core/call/portal_screen_cast.cpp
+    src/core/call/pipewire_video_stream.h
     src/core/platform/single_instance.h
     src/core/platform/single_instance.cpp
+    src/core/base/dynlib.h
+    src/core/base/dynlib.cpp
     src/core/base/memory_tuning.h
     src/core/base/memory_tuning.cpp
+    src/core/base/zstd_util.h
+    src/core/base/zstd_util.cpp
     src/core/base/image_failures.h
     src/core/base/image_failures.cpp
     src/core/base/notice_localizer.h
     src/core/network/message_scheduler.h
     src/core/network/message_scheduler.cpp
+    src/core/media/z_video_frame.h
+    src/core/media/z_video_frame.cpp
+    src/core/media/video_frame_image.h
+    src/core/media/video_frame_image.cpp
+    src/core/media/ffmpeg_lazy.h
+    src/core/media/ffmpeg_lazy.cpp
+    src/core/media/miniaudio_engine.h
+    src/core/media/miniaudio_engine.cpp
+    src/core/media/z_media_player.h
+    src/core/media/z_media_player.cpp
     src/core/media/voice_recorder.h
     src/core/media/voice_recorder.cpp
     src/core/media/voice_playback.h
@@ -139,7 +213,12 @@ set(ZALOS_COMMON_SOURCES
     src/core/platform/middle_autoscroll.h
     src/core/platform/middle_autoscroll.cpp
     src/core/platform/leftover_mounts.h
-    src/core/platform/leftover_mounts.cpp
+    src/core/platform/platform_capabilities.h
+    src/core/platform/platform_capabilities.cpp
+    src/core/platform/secret_store.h
+    src/core/platform/file_reveal.h
+    src/core/platform/system_power_monitor.h
+    src/core/platform/os_runtime.h
     src/core/platform/idle_trim.h
     src/core/platform/input_activity.h
     src/core/platform/idle_trim.cpp
@@ -149,7 +228,6 @@ set(ZALOS_COMMON_SOURCES
     src/core/platform/app_lock.h
     src/core/platform/app_lock.cpp
     src/core/platform/portal_request.h
-    src/core/platform/portal_request.cpp
     src/core/platform/background_portal.h
     src/core/platform/background_portal.cpp
     src/core/platform/print_portal.h
@@ -192,6 +270,7 @@ set(ZALOS_COMMON_SOURCES
     src/core/network/deep_link.cpp
     src/core/models/message_search_model.h
     src/core/models/message_search_model.cpp
+    src/core/models/shared_item.h
     src/core/models/cloud_items_model.h
     src/core/models/cloud_items_model.cpp
     src/core/models/variant_row_model.h
@@ -203,6 +282,7 @@ set(ZALOS_COMMON_SOURCES
     src/core/models/conversation_shared_model.h
     src/core/models/conversation_shared_model.cpp
     src/core/models/emoji_catalog.h
+    src/core/models/emoji_catalog_data.h
     src/core/models/emoji_catalog.cpp
     src/core/models/mention_tracker.h
     src/core/models/mention_tracker.cpp
@@ -227,6 +307,8 @@ set(ZALOS_COMMON_SOURCES
     src/core/models/message_model.cpp
     src/core/models/message_model_format.cpp
     src/core/models/message_model_runs.cpp
+    src/core/models/message_model_merge.cpp
+    src/core/models/message_model_store.cpp
     src/core/models/message_model_internal.h
     src/core/models/contact_model.h
     src/core/models/contact_model.cpp
@@ -259,6 +341,8 @@ set(ZALOS_COMMON_SOURCES
     src/core/platform/browser_session_reader.cpp
     src/core/platform/system_tray.h
     src/core/platform/system_tray.cpp
+    src/core/platform/system_tray_icon.h
+    src/core/platform/system_tray_icon.cpp
     src/core/platform/sound_engine.h
     src/core/platform/sound_engine.cpp
     src/core/platform/render_profile.cpp
@@ -270,11 +354,57 @@ set(ZALOS_COMMON_SOURCES
     src/core/platform/desktop_entry.h
     src/core/platform/avatar_image_provider.h
     src/core/platform/avatar_image_provider.cpp
+    src/core/platform/avatar_image_ops.h
+    src/core/platform/avatar_image_ops.cpp
     src/core/platform/notification_icon.h
     src/core/platform/notification_icon.cpp
     src/core/offline/pc_backup.h
     src/core/offline/pc_backup.cpp
 )
+
+if(ZALOS_PLATFORM_BACKEND STREQUAL "linux")
+    list(APPEND ZALOS_COMMON_SOURCES
+        src/core/call/linux/v4l2_camera_linux.cpp
+        src/core/call/linux/portal_screen_cast_linux.cpp
+        src/core/call/linux/pipewire_video_stream_linux.cpp
+        src/core/platform/linux/secret_store_linux.cpp
+        src/core/platform/linux/file_reveal_linux.cpp
+        src/core/platform/linux/system_power_monitor_linux.cpp
+        src/core/platform/linux/system_tray_dbus.h
+        src/core/platform/linux/system_tray_dbus.cpp
+        src/core/platform/linux/system_tray_linux.cpp
+        src/core/platform/linux/media_controls_dbus.h
+        src/core/platform/linux/media_controls_linux.cpp
+        src/core/platform/linux/print_portal_linux.cpp
+        src/core/platform/linux/portal_request_linux.cpp
+        src/core/platform/linux/theme_system_linux.cpp
+        src/core/platform/linux/background_portal_linux.cpp
+        src/core/platform/linux/browser_session_reader_linux.cpp
+        src/core/platform/linux/vulkan_probe_linux.cpp
+        src/core/platform/linux/dependency_report_linux.cpp
+        src/core/platform/linux/leftover_mounts_linux.cpp
+        src/core/platform/linux/os_runtime_linux.cpp
+    )
+else()
+    list(APPEND ZALOS_COMMON_SOURCES
+        src/core/call/stub/camera_stub.cpp
+        src/core/call/stub/portal_screen_cast_stub.cpp
+        src/core/platform/stub/secret_store_stub.cpp
+        src/core/platform/stub/file_reveal_stub.cpp
+        src/core/platform/stub/system_power_monitor_stub.cpp
+        src/core/platform/stub/system_tray_stub.cpp
+        src/core/platform/stub/media_controls_stub.cpp
+        src/core/platform/stub/print_portal_stub.cpp
+        src/core/platform/stub/portal_request_stub.cpp
+        src/core/platform/stub/theme_system_stub.cpp
+        src/core/platform/stub/background_portal_stub.cpp
+        src/core/platform/stub/browser_session_reader_stub.cpp
+        src/core/platform/stub/vulkan_probe_stub.cpp
+        src/core/platform/stub/dependency_report_stub.cpp
+        src/core/platform/stub/leftover_mounts_stub.cpp
+        src/core/platform/stub/os_runtime_stub.cpp
+    )
+endif()
 
 option(ZALOS_SYSTEM_YYJSON "Link against the system yyjson (0.8.0 or newer) instead of the bundled 0.13.0" OFF)
 if(ZALOS_SYSTEM_YYJSON)
@@ -342,23 +472,26 @@ target_include_directories(zalos_core_common PUBLIC
     src
     src/core
     ${ZALOS_YYJSON_INCLUDE_DIR}
+    third_party
     third_party/unordered_dense
     ${LZMA_INCLUDE_DIRS}
+    ${ZALOS_FFMPEG_INCLUDE_DIRS}
 )
 target_include_directories(zalos_core_common PRIVATE third_party/mimalloc/include)
 target_compile_definitions(zalos_core_common PRIVATE ZALOS_APP_VERSION="${PROJECT_VERSION}")
 target_precompile_headers(zalos_core_common PRIVATE src/core/pch.h)
+if(ZALOS_UNITY_BUILD AND NOT ZALOS_COVERAGE)
+    set_target_properties(zalos_core_common PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE ${ZALOS_UNITY_BATCH_SIZE})
+    set_source_files_properties(src/core/media/miniaudio_engine.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+endif()
 qt_extract_metatypes(zalos_core_common)
 target_link_libraries(zalos_core_common PUBLIC
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick
-    Qt6::QuickTemplates2
     Qt6::Network
-    Qt6::DBus
     Qt6::Svg
-    Qt6::Multimedia
     OpenSSL::Crypto
     ZLIB::ZLIB
     ${LZMA_LIBRARIES}
@@ -366,10 +499,16 @@ target_link_libraries(zalos_core_common PUBLIC
     ${ZALOS_YYJSON_TARGET}
     ${CMAKE_DL_LIBS}
 )
+if(ZALOS_PLATFORM_BACKEND STREQUAL "linux")
+    target_compile_definitions(zalos_core_common PUBLIC ZALOS_PLATFORM_LINUX)
+    target_link_libraries(zalos_core_common PUBLIC Qt6::DBus)
+endif()
 
 set(ZALOS_APP_SOURCES
     src/core/call/call_bridge.h
     src/core/call/call_bridge.cpp
+    src/core/call/call_engine_process.h
+    src/core/call/call_engine_process.cpp
     src/core/call/call_capture.h
     src/core/call/call_capture.cpp
     src/core/call/call_devices.h
@@ -378,6 +517,8 @@ set(ZALOS_APP_SOURCES
     src/core/call/call_stage_item.cpp
     src/core/call/call_texts.h
     src/core/call/call_texts.cpp
+    src/core/call/call_video_feed.h
+    src/core/call/call_video_feed.cpp
     src/core/call/call_wire.h
     src/core/call/call_wire.cpp
     src/core/call/group_call_tiles.h
@@ -386,15 +527,16 @@ set(ZALOS_APP_SOURCES
     src/core/call/call_views.cpp
     src/core/platform/desktop_notifications.h
     src/core/platform/desktop_notifications.cpp
+    src/core/media/media_qml_types.h
     src/core/media/software_video_item.h
     src/core/media/software_video_item.cpp
-    src/core/media/video_frame_image.h
-    src/core/media/video_frame_image.cpp
     src/core/network/service_hooks.h
     src/core/network/group_admin.h
     src/core/network/group_admin.cpp
     src/core/network/quick_messages.h
     src/core/network/quick_messages.cpp
+    src/core/network/voice_transcriber.h
+    src/core/network/voice_transcriber.cpp
     src/core/network/label_manager.h
     src/core/network/label_manager.cpp
     src/core/network/business_tools.h
@@ -418,6 +560,15 @@ set(ZALOS_APP_SOURCES
     src/core/platform/autostart.cpp
     src/core/network/bank_accounts.h
     src/core/network/bank_accounts.cpp
+    src/core/network/bank_cards.h
+    src/core/network/bank_cards.cpp
+    src/core/network/conversation_actions.h
+    src/core/network/conversation_actions.cpp
+    src/core/network/mute_snapshot.h
+    src/core/network/presence.h
+    src/core/network/presence.cpp
+    src/core/network/server_settings.h
+    src/core/network/server_settings.cpp
     src/core/network/friend_requests.h
     src/core/network/friend_requests.cpp
     src/core/network/poll_board.h
@@ -428,6 +579,8 @@ set(ZALOS_APP_SOURCES
     src/core/network/blocked_users.cpp
     src/core/network/read_state.h
     src/core/network/read_state.cpp
+    src/core/network/held_notices.h
+    src/core/network/held_notices.cpp
     src/core/network/reaction_board.h
     src/core/network/reaction_board.cpp
     src/core/network/message_removal.h
@@ -438,6 +591,10 @@ set(ZALOS_APP_SOURCES
     src/core/network/user_profile.cpp
     src/core/network/qr_login.h
     src/core/network/qr_login.cpp
+    src/core/network/link_opener.h
+    src/core/network/link_opener.cpp
+    src/core/network/composer_suggestions.h
+    src/core/network/composer_suggestions.cpp
     src/core/network/file_transfers.h
     src/core/network/file_transfers.cpp
     src/core/network/media_saver.h
@@ -486,6 +643,10 @@ set(ZALOS_APP_SOURCES
     src/core/network/protocol_health_check.h
     src/core/network/protocol_health_check.cpp
     src/core/network/zalo_account_state.h
+    src/core/network/bank_card_json.h
+    src/core/network/message_parse_helpers.h
+    src/core/network/profile_json.h
+    src/core/network/reaction_catalog.h
     src/core/network/zalo_client.h
     src/core/network/zalo_client.cpp
     src/core/network/zalo_client_messages.cpp
@@ -529,10 +690,15 @@ set(ZALOS_APP_SOURCES
     src/core/platform/theme_manager.cpp
     src/core/platform/theme_manager_p.h
     src/core/platform/theme_palette.cpp
+    src/core/platform/theme_color_math.h
+    src/core/platform/theme_color_math.cpp
     src/core/platform/theme_fonts.cpp
-    src/core/platform/theme_system.cpp
     src/core/platform/text_utils.cpp
     src/core/platform/popup_placement.cpp
+    src/core/platform/lazy_popup.h
+    src/core/platform/lazy_popup.cpp
+    src/core/platform/window_state_keeper.h
+    src/core/platform/window_state_keeper.cpp
     src/core/platform/variant_roles.cpp
     src/core/platform/icon_image_provider.h
     src/core/platform/qr_image_provider.h
@@ -566,8 +732,20 @@ set(ZALOS_APP_SOURCES
     src/core/paint/seek_bar_item.cpp
     src/core/paint/welcome_art_item.h
     src/core/paint/welcome_art_item.cpp
+    src/core/paint/page_dots_item.h
+    src/core/paint/page_dots_item.cpp
+    src/core/paint/label_folder_item.h
+    src/core/paint/label_folder_item.cpp
+    src/core/paint/centered_flow_item.h
+    src/core/paint/centered_flow_item.cpp
     src/core/paint/person_row_item.h
     src/core/paint/person_row_item.cpp
+    src/core/paint/poll_option_item.h
+    src/core/paint/poll_option_item.cpp
+    src/core/paint/tile_row_item.h
+    src/core/paint/tile_row_item.cpp
+    src/core/paint/emoji_row_item.h
+    src/core/paint/emoji_row_item.cpp
     src/core/paint/settings_row_item.h
     src/core/paint/settings_row_item.cpp
     src/core/paint/menu_row_item.h
@@ -582,11 +760,29 @@ set(ZALOS_APP_SOURCES
     src/core/paint/conversation_row_item.cpp
     src/core/views/annotation_canvas_item.h
     src/core/views/annotation_canvas_item.cpp
+    src/core/platform/z_overlay.h
+    src/core/platform/z_overlay.cpp
+    src/core/platform/z_scroll.h
+    src/core/platform/z_scroll.cpp
     src/app/qml_singletons.h
     src/app/qml_reg_models.h
     src/app/qml_reg_services.h
     src/app/qml_reg_views.h
 )
+
+if(ZALOS_PLATFORM_BACKEND STREQUAL "linux")
+    list(APPEND ZALOS_APP_SOURCES
+        src/core/platform/linux/desktop_notifications_linux.cpp
+        src/core/platform/linux/file_picker_linux.cpp
+        src/core/platform/linux/screenshot_service_linux.cpp
+    )
+else()
+    list(APPEND ZALOS_APP_SOURCES
+        src/core/platform/stub/desktop_notifications_stub.cpp
+        src/core/platform/stub/file_picker_stub.cpp
+        src/core/platform/stub/screenshot_service_stub.cpp
+    )
+endif()
 
 qt_add_library(zalos_app STATIC ${ZALOS_APP_SOURCES})
 set_target_properties(zalos_app PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
@@ -622,6 +818,8 @@ qt_add_qml_module(zalos_app
         src/qml/sidebar/SidebarFilterMenus.qml
         src/qml/sidebar/SidebarSearchHitDelegate.qml
         src/qml/sidebar/SidebarSearchResults.qml
+        src/qml/sidebar/SidebarSearchTabs.qml
+        src/qml/sidebar/SidebarLookupCard.qml
         src/qml/sidebar/ConversationRow.qml
         src/qml/auth/WelcomeArea.qml
         src/qml/chat/ChatArea.qml
@@ -648,6 +846,7 @@ qt_add_qml_module(zalos_app
         src/qml/chat/ChatReminderPopup.qml
         src/qml/chat/ChatMessageMenu.qml
         src/qml/chat/ChatTranslationBlock.qml
+        src/qml/chat/ChatTranscriptBlock.qml
         src/qml/chat/ChatContactCard.qml
         src/qml/chat/ChatLinkCard.qml
         src/qml/chat/ChatBankCard.qml
@@ -698,6 +897,8 @@ qt_add_qml_module(zalos_app
         src/qml/settings/SettingsTransferStatus.qml
         src/qml/settings/ConversationStorageDialog.qml
         src/qml/settings/SettingsAboutTab.qml
+        src/qml/settings/SettingsColorPickerPopup.qml
+        src/qml/settings/SettingsScaleCard.qml
         src/qml/settings/SettingsGeneralTab.qml
         src/qml/settings/SettingsAppearanceTab.qml
         src/qml/settings/SettingsNavigationTab.qml
@@ -712,12 +913,12 @@ qt_add_qml_module(zalos_app
         src/qml/settings/SettingsSectionTitle.qml
         src/qml/settings/SettingsSectionHint.qml
         src/qml/settings/SettingsMediaTile.qml
-        src/qml/settings/SettingsPlainRow.qml
         src/qml/settings/SettingsTileFlow.qml
         src/qml/settings/SettingsRow.qml
         src/qml/settings/SettingsToggleRow.qml
         src/qml/settings/SettingsGroupCard.qml
         src/qml/settings/SettingsRestartCard.qml
+        src/qml/settings/SettingsSegmentedBar.qml
         src/qml/settings/SettingsSegmentedOption.qml
         src/qml/settings/SettingsChatPreview.qml
         src/qml/settings/SettingsPreviewOption.qml
@@ -735,9 +936,11 @@ qt_add_qml_module(zalos_app
         src/qml/modals/AddFriendModal.qml
         src/qml/modals/CreateGroupModal.qml
         src/qml/modals/GroupCallPickerModal.qml
-        src/qml/modals/ScreenshotPreviewModal.qml
         src/qml/chat/ConversationInfoPanel.qml
         src/qml/chat/ConversationInfoPopups.qml
+        src/qml/chat/ConversationLeaveConfirmDialog.qml
+        src/qml/chat/ConversationReminderDetailDialog.qml
+        src/qml/chat/ConversationReminderEditorDialog.qml
         src/qml/chat/ConversationInfoDetailView.qml
         src/qml/chat/EmojiPickerPopup.qml
         src/qml/sidebar/ContactsView.qml
@@ -747,10 +950,12 @@ qt_add_qml_module(zalos_app
         src/qml/common/ZQrCode.qml
         src/qml/call/CallOverlay.qml
         src/qml/call/CallControlBar.qml
+        src/qml/call/CallMiniStage.qml
         src/qml/call/CallDeviceMenu.qml
         src/qml/call/CallGroupGrid.qml
         src/qml/call/CallParticipantStrip.qml
         src/qml/call/CallScreenPicker.qml
+        src/qml/call/CallVideoSlot.qml
         src/qml/chat/ChatJumpDownButton.qml
         src/qml/chat/ChatReactionJumpButton.qml
         src/qml/chat/ChatUnreadBar.qml
@@ -762,6 +967,7 @@ qt_add_qml_module(zalos_app
         src/qml/common/ZIconButton.qml
         src/qml/common/ZBadge.qml
         src/qml/common/ZLinkText.qml
+        src/qml/common/ZLoadingRow.qml
         src/qml/common/ZRichText.qml
         src/qml/common/ZLazyTip.qml
         src/qml/sidebar/SearchHitRow.qml
@@ -769,6 +975,7 @@ qt_add_qml_module(zalos_app
         src/qml/common/ZModalCard.qml
         src/qml/common/ZSearchField.qml
         src/qml/common/ZPickRow.qml
+        src/qml/common/ZPollOptionRow.qml
         src/qml/common/ZEmptyState.qml
         src/qml/settings/ShortcutsDialog.qml
         src/qml/common/ZTextField.qml
@@ -785,6 +992,8 @@ qt_add_qml_module(zalos_app
         src/qml/modals/GroupJoinModal.qml
         src/qml/modals/LabelManageModal.qml
         src/qml/common/UpdateBanner.qml
+        src/qml/common/UndoBar.qml
+        src/qml/common/FriendRequestToast.qml
         src/qml/common/WindowTitleBar.qml
         src/qml/common/WindowResizeFrame.qml
         src/qml/common/I18n.qml
@@ -828,6 +1037,7 @@ qt_add_qml_module(zalos_app
         src/qml/sidebar/LayerTab.qml
         src/qml/modals/KikiView.qml
         src/qml/modals/BankAccountsModal.qml
+        src/qml/modals/BankAccountForm.qml
         src/qml/modals/BusinessToolsModal.qml
         src/qml/modals/BusinessToolsProfileTab.qml
         src/qml/modals/BusinessToolsCatalogTab.qml
@@ -877,6 +1087,9 @@ if(BUILD_TESTING)
     target_compile_definitions(zalos_app PUBLIC ZALOS_CALL_BUILD_PATH="$<TARGET_FILE:zalos-call>")
 endif()
 target_precompile_headers(zalos_app PRIVATE src/core/pch.h)
+if(ZALOS_UNITY_BUILD AND NOT ZALOS_COVERAGE)
+    set_target_properties(zalos_app PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE ${ZALOS_UNITY_BATCH_SIZE})
+endif()
 
 option(ZALOS_QML_AOT "Compile QML bindings to C++ (ties the binary to the build's Qt minor version)" ON)
 if(ZALOS_QML_AOT)
@@ -889,7 +1102,7 @@ target_link_libraries(zalos_app PUBLIC
     zalos_core_common
 )
 
-qt_add_executable(zalos src/main.cpp)
+qt_add_executable(zalos src/main.cpp src/app/app_bootstrap.h src/app/app_bootstrap.cpp)
 set_target_properties(zalos PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(zalos PRIVATE $<$<CONFIG:Release>:-Os>)
@@ -1003,7 +1216,7 @@ if(BUILD_TESTING)
     zalos_add_unit_test(test_message_translator NO_PCH INCLUDE_DIRS tests LIBS Qt6::Network Qt6::Qml)
     zalos_add_unit_test(test_sync_v2 APP_DEFINES LIBS OpenSSL::Crypto PkgConfig::ZSTD)
 
-    foreach(zalos_test IN ITEMS test_pc_transfer test_e2e test_qr_login test_mpris_bus test_fuzz test_spec)
+    foreach(zalos_test IN ITEMS test_pc_transfer test_e2e test_qr_login test_fuzz test_spec)
         add_executable(${zalos_test} tests/${zalos_test}.cpp)
         target_link_libraries(${zalos_test} PRIVATE zalos_test_pch)
         target_precompile_headers(${zalos_test} REUSE_FROM zalos_test_pch)
@@ -1011,7 +1224,12 @@ if(BUILD_TESTING)
     add_test(NAME test_pc_transfer COMMAND test_pc_transfer)
     add_test(NAME test_e2e COMMAND test_e2e)
     add_test(NAME test_qr_login COMMAND test_qr_login)
-    add_test(NAME test_mpris_bus COMMAND dbus-run-session -- $<TARGET_FILE:test_mpris_bus>)
+    if(ZALOS_PLATFORM_BACKEND STREQUAL "linux")
+        add_executable(test_mpris_bus tests/test_mpris_bus.cpp)
+        target_link_libraries(test_mpris_bus PRIVATE zalos_test_pch)
+        target_precompile_headers(test_mpris_bus REUSE_FROM zalos_test_pch)
+        add_test(NAME test_mpris_bus COMMAND dbus-run-session -- $<TARGET_FILE:test_mpris_bus>)
+    endif()
     add_test(NAME test_fuzz COMMAND test_fuzz)
     add_test(NAME test_spec COMMAND test_spec)
     zalos_add_unit_test(test_ws_codec NO_PCH INCLUDE_DIRS tests LIBS Qt6::Network OpenSSL::Crypto)
@@ -1099,6 +1317,7 @@ if(BUILD_TESTING)
             --suppressions-list=${CMAKE_CURRENT_SOURCE_DIR}/tests/cppcheck.suppressions
             --error-exitcode=1 --max-configs=1 -I ${CMAKE_CURRENT_SOURCE_DIR}/src -I ${CMAKE_CURRENT_SOURCE_DIR}/src/core
             "-DZALOS_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"" "-DZALOS_APP_VERSION=\"${PROJECT_VERSION}\"" "-DZALOS_CALL_BUILD_PATH=\"zalos-call\""
+            "-DQML_NAMED_ELEMENT(x)=" "-DQML_ATTACHED(x)=" "-DQML_UNCREATABLE(x)=" "-DQML_ANONYMOUS="
             ${CMAKE_CURRENT_SOURCE_DIR}/src/core)
         set_tests_properties(cppcheck_core PROPERTIES PROCESSORS 4)
     endif()

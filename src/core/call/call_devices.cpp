@@ -1,16 +1,13 @@
 #include "call_devices.h"
 
-#include <QAudioDevice>
-#include <QCameraDevice>
-#include <QMediaDevices>
+#include "base/app_settings.h"
+#include "core/media/miniaudio_engine.h"
+#include "platform_camera.h"
+
 #include <QPointer>
 #include <QTimer>
 
 #include <algorithm>
-
-#include "core/media/media_utils.h"
-#include "base/app_settings.h"
-#include "platform/multimedia_support.h"
 
 namespace Zalos::Core::Call {
 
@@ -18,18 +15,31 @@ namespace AppSettings = Zalos::Core::AppSettings;
 
 namespace {
 
-QVariantList audioRows(const QList<QAudioDevice>& devices) {
+QVariantList audioRows(const QList<Media::Audio::DeviceEntry>& devices) {
     QVariantList rows;
-    for (const QAudioDevice& device : devices) {
-        const QString id = QString::fromUtf8(device.id());
+    for (const auto& device : devices) {
+        const QString& id = device.id;
         if (id.isEmpty() || id.endsWith(QLatin1String(".monitor")) || id.startsWith(QLatin1String("zcall_ec_"))
             || id.startsWith(QLatin1String("raop_sink."))) {
             continue;
         }
-        const QString name = device.description().isEmpty() ? id : device.description();
+        const QString name = device.name.isEmpty() ? id : device.name;
         rows.append(QVariantMap{{"id", id}, {"name", name}});
     }
     return rows;
+}
+
+QVariantList videoDevices() {
+    QVariantList nonIr;
+    QVariantList allCams;
+    const QList<CameraDeviceInfo> devices = enumeratePlatformCameras();
+    for (const auto& device : devices) {
+        const QString name = device.label.isEmpty() ? device.id : device.label;
+        const QVariantMap item{{"id", device.id}, {"name", name}};
+        allCams.append(item);
+        if (!device.isIr) nonIr.append(item);
+    }
+    return nonIr.isEmpty() ? allCams : nonIr;
 }
 
 }
@@ -97,29 +107,14 @@ void CallDevices::cancelPendingVolume() {
 }
 
 void CallDevices::refresh() {
-    if (!Platform::MultimediaSupport::available()) return;
-    if (!m_mediaDevices) {
-        m_mediaDevices = new QMediaDevices(this);
-        connect(m_mediaDevices, &QMediaDevices::audioInputsChanged, this, &CallDevices::refresh);
-        connect(m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, &CallDevices::refresh);
-    }
     if (m_scanning) return;
     m_scanning = true;
     const QPointer<CallDevices> self(this);
     QMetaObject::invokeMethod(this, [self]() {
         if (!self) return;
-        const QVariantList ins = audioRows(QMediaDevices::audioInputs());
-        const QVariantList outs = audioRows(QMediaDevices::audioOutputs());
-        QVariantList nonIr;
-        QVariantList allCams;
-        for (const QCameraDevice& dev : QMediaDevices::videoInputs()) {
-            const QString id = QString::fromUtf8(dev.id());
-            const QString name = dev.description().isEmpty() ? id : dev.description();
-            const QVariantMap item{{"id", id}, {"name", name}};
-            allCams.append(item);
-            if (!Media::MediaUtils::isIrCamera(name)) nonIr.append(item);
-        }
-        const QVariantList cams = nonIr.isEmpty() ? allCams : nonIr;
+        const QVariantList ins = audioRows(Media::Audio::listCaptureDevices());
+        const QVariantList outs = audioRows(Media::Audio::listPlaybackDevices());
+        const QVariantList cams = videoDevices();
 
         const bool different = !self->m_cached
                                || self->m_audioInputs != ins
@@ -135,7 +130,7 @@ void CallDevices::refresh() {
 }
 
 void CallDevices::requestIfNeeded() {
-    if (!Platform::MultimediaSupport::available() || m_cached) return;
+    if (m_cached) return;
     refresh();
 }
 

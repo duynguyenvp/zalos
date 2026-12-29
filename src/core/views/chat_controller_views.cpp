@@ -2,6 +2,7 @@
 
 #include "models/message_model.h"
 #include "models/rich_composer.h"
+#include "network/bank_directory.h"
 #include "network/zalo_client.h"
 
 namespace Zalos::Core::Views {
@@ -24,7 +25,7 @@ bool ChatController::submitComposer(const QString& text, const QStringList& atta
                                  && m_client->fileInfoForUrl(attachmentUrls.first()).value(QStringLiteral("isImage")).toBool();
         const bool mentionedGif = singleImage && !mentions.isEmpty() && m_client->currentConversationIsGroup()
                                   && attachmentUrls.first().endsWith(QLatin1String(".gif"), Qt::CaseInsensitive);
-        if (singleImage && !mentionedGif && m_client->textFitsOneMessage(trimmed, styles)) {
+        if (singleImage && !mentionedGif && m_client->fitsPhotoCaption(text, styles)) {
             m_client->sendCaptionedPhoto(attachmentUrls.first(), text, mentions);
         } else {
             if (!trimmed.isEmpty() && !m_client->sendComposedMessage(text, mentions, styles)) return false;
@@ -41,7 +42,6 @@ QVariantMap ChatController::menuInfoFor(const QString& msgId) const {
     const QVariantMap item = m_client->messageModel()->getMessageById(msgId);
     return {
         {QStringLiteral("hasMenu"), item.value(QStringLiteral("hasMenu")).toBool()},
-        {QStringLiteral("canReact"), item.value(QStringLiteral("canReact")).toBool()},
         {QStringLiteral("canReply"), item.value(QStringLiteral("canReply")).toBool()},
         {QStringLiteral("canForward"), item.value(QStringLiteral("canForward")).toBool()},
         {QStringLiteral("canCopy"), item.value(QStringLiteral("canCopy")).toBool()},
@@ -54,6 +54,14 @@ QVariantMap ChatController::menuInfoFor(const QString& msgId) const {
         {QStringLiteral("bankAccount"), item.value(QStringLiteral("bankAccount")).toString()},
         {QStringLiteral("bankHolder"), item.value(QStringLiteral("bankHolder")).toString()},
     };
+}
+
+QString ChatController::bankPrefill(const QString& text, int bin, const QString& bankName, const QString& account,
+                                    const QString& holder) const {
+    const QString shortName = bin > 0 ? m_client->bankDirectory()->shortName(bin) : QString();
+    QStringList parts{shortName.isEmpty() ? bankName : shortName, account, holder};
+    parts.removeAll(QString());
+    return parts.isEmpty() ? text : parts.join(QLatin1Char(' '));
 }
 
 QVariantMap ChatController::switchConversation(const QString& previousConvId, const QString& previousDraft) {

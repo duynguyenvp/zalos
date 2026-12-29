@@ -7,6 +7,21 @@
 namespace Zalos::Core::Views {
 
 template <typename T>
+qsizetype qmlListCount(QQmlListProperty<T>* property) {
+    return static_cast<QList<T*>*>(property->data)->size();
+}
+
+template <typename T>
+T* qmlListAt(QQmlListProperty<T>* property, qsizetype index) {
+    return static_cast<QList<T*>*>(property->data)->at(index);
+}
+
+template <typename T>
+QQmlListProperty<T> qmlListProperty(QObject* owner, QList<T*>* items) {
+    return QQmlListProperty<T>(owner, items, &qmlListCount<T>, &qmlListAt<T>);
+}
+
+template <typename T>
 struct PooledList {
     QList<T*> active;
     QList<T*> pool;

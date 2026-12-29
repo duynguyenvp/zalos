@@ -1,6 +1,8 @@
 #pragma once
 
+#include "core/media/z_video_frame.h"
 #include "h264_codec.h"
+#include "screen_grabber.h"
 
 #include <QByteArray>
 #include <QElapsedTimer>
@@ -10,22 +12,18 @@
 #include <QObject>
 #include <QPair>
 #include <QPointer>
-#include <QProcessEnvironment>
 #include <QRect>
 #include <QSize>
 #include <QString>
-#include <QVideoFrame>
-#include <QVideoSink>
 #include <atomic>
+#include <memory>
 
-class QCamera;
-class QMediaCaptureSession;
-class QProcess;
 class QThread;
 class QTimer;
 
 namespace Zalos::Core::Call {
 
+class IPlatformCamera;
 class PortalScreenCast;
 
 struct CameraFormatChoice {
@@ -54,10 +52,10 @@ public:
     bool startScreen(QString* error = nullptr);
     bool startPortalScreen(QString* error = nullptr);
     void stop();
-    bool running() const { return m_camera != nullptr; }
-    void setScreenTarget(const QString& target) { m_screenTarget = target; }
+    bool running() const;
+    void setScreenTarget(const QString& target) { m_grabber.setTarget(target); }
 
-    using ScreenParts = QList<QPair<QRect, QImage>>;
+    using ScreenParts = ScreenGrabber::ScreenParts;
     static QImage stitchScreenCaptures(const ScreenParts& parts, int maxSide = 0, int maxShort = 0);
     static QString previewOf(const ScreenParts& parts);
     static int pickCameraFormat(const QList<CameraFormatChoice>& formats, bool wantBig);
@@ -71,12 +69,12 @@ public:
     int fps() const;
     int bitrate() const;
     void requestKeyFrame() { m_forceKey = true; }
-    void setPreviewSink(QVideoSink* sink) { m_preview = sink; }
+    void setPreviewSink(Media::ZVideoSink* sink) { m_preview = sink; }
     void setPreferredCameraId(const QString& id);
     void setEncodingEnabled(bool enabled);
     bool encodingEnabled() const { return m_encodingEnabled.load(); }
 
-    void processFrame(const QVideoFrame& frame);
+    void processFrame(const Media::ZVideoFrame& frame);
     void processScreenImage(const QImage& image);
 
 signals:
@@ -93,6 +91,7 @@ private:
     void stopEncodeThread();
     void stopLocalCapture();
     void stopPortalCast();
+    void onCameraFrame(const Media::ZVideoFrame& frame);
     ScreenParts grabScreens() const;
     void composeOffThread(const ScreenParts& parts);
     void shareToolCapture();
@@ -102,37 +101,26 @@ private:
     void captureScreenFrame();
     void showPreview(const QImage& image);
     void dispatchScreenImage(const QImage& image, bool paced = false);
-    void encodeFrame(const QVideoFrame& frame, qint64 now);
+    void encodeFrame(const Media::ZVideoFrame& frame, qint64 now);
     void encodeImage(const QImage& image, qint64 now);
     void encodeI420Buffer(const QByteArray& i420, QSize targetSize, int fps, int bitrate,
                           bool needReopen, bool screenContent, qint64 now, bool needRetune = false);
 
-    QCamera* m_camera{nullptr};
-    QMediaCaptureSession* m_capture{nullptr};
-    QVideoSink* m_sink{nullptr};
+    std::unique_ptr<IPlatformCamera> m_camera;
     QTimer* m_repeatTimer{nullptr};
-    QVideoFrame m_lastCameraFrame;
+    Media::ZVideoFrame m_lastCameraFrame;
     QString m_preferredCameraId;
     QTimer* m_screenTimer{nullptr};
-    QProcess* m_grabProcess{nullptr};
-    QString m_grabTempFile;
-    QProcessEnvironment m_grabEnv;
-    bool m_grabEnvReady{false};
-    QStringList m_grabTools;
-    int m_grabToolIndex{0};
-    int m_grabFailures{0};
-    bool m_grabToolsInitialized{false};
-    bool m_grabDecoding{false};
+    ScreenGrabber m_grabber;
     bool m_composing{false};
     quint64 m_captureRun{0};
     std::atomic<bool> m_previewBusy{false};
-    QImage m_lastCapturedDesktop;
     QImage m_lastScreenImage;
     QThread* m_encodeThread{nullptr};
     QObject* m_encodeWorker{nullptr};
     std::atomic<bool> m_encodeBusy{false};
     mutable QMutex m_stateMutex;
-    QPointer<QVideoSink> m_preview;
+    QPointer<Media::ZVideoSink> m_preview;
     H264Encoder m_encoder;
     QByteArray m_i420Buf;
     QSize m_size{640, 360};
@@ -159,7 +147,6 @@ private:
     qint64 m_lastDispatchedKey{0};
     size_t m_lastScreenSignature{0};
     qint64 m_lastKeyMs{-1};
-    QString m_screenTarget;
     PortalScreenCast* m_portalCast{nullptr};
     bool m_portalPending{false};
     bool m_portalStreaming{false};

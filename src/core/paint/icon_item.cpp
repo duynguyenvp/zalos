@@ -4,6 +4,8 @@
 
 #include <QSGNode>
 
+#include <memory>
+
 namespace Zalos::Core::Paint {
 
 IconItem::IconItem(QQuickItem* parent) : DrawnItem(parent) {
@@ -19,7 +21,7 @@ void IconItem::measure() {
 }
 
 QSGNode* IconItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
-    delete oldNode;
+    const std::unique_ptr<QSGNode> replaced(oldNode);
     const qreal side = qMin(width(), height());
     if (m_name.isEmpty() || side <= 0.0 || m_scaledSize <= 0 || !window()) return nullptr;
     auto* root = new QSGNode;

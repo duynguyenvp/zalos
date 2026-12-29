@@ -79,6 +79,7 @@ private:
     void finish(const QList<QUrl>& urls);
     void setBusy(bool busy);
     void disconnectPortal();
+    void notifyUnavailable();
 
     QString m_title;
     QStringList m_nameFilters;

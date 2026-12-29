@@ -74,7 +74,7 @@ ColumnLayout {
             objectName: "translationOpenWeb"
             visible: block.canOpenWeb
             text: I18n.t("Mở Google Dịch", "Open Google Translate")
-            onClicked: ZaloClient.openExternalUrl(ZaloClient.translator.webUrl(block.sourceText))
+            onClicked: ZaloClient.links.openExternalUrl(ZaloClient.translator.webUrl(block.sourceText))
         }
         ZLinkText {
             objectName: "translationHide"

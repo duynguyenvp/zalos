@@ -1,12 +1,11 @@
 #include "curl_runtime.h"
+#include "core/base/dynlib.h"
 
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
-
-#include <dlfcn.h>
 
 namespace Zalos::Core::Network::Curl {
 
@@ -60,7 +59,7 @@ struct CurlMsg {
 };
 
 struct Api {
-    void* handle{nullptr};
+    Base::DynLib lib;
     int (*globalInit)(long){nullptr};
     void* (*easyInit)(){nullptr};
     int (*easySetopt)(void*, int, ...){nullptr};
@@ -89,34 +88,31 @@ std::atomic<bool> g_disabled{false};
 std::atomic<bool> g_stopping{false};
 std::atomic<int> g_activeSubmitters{0};
 
-template <typename Fn>
-bool resolve(void* handle, const char* name, Fn* out) {
-    *out = reinterpret_cast<Fn>(dlsym(handle, name));
-    return *out != nullptr;
-}
-
 Api& loaded() {
     static Api api;
     static std::once_flag once;
     std::call_once(once, []() {
-        for (const char* name : {"libcurl.so.4", "libcurl-gnutls.so.4"}) {
-            api.handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-            if (api.handle) break;
-        }
-        if (!api.handle) {
+#if defined(Q_OS_MACOS)
+        api.lib.openAny({"libcurl.4.dylib", "libcurl.dylib"});
+#elif defined(Q_OS_WIN)
+        api.lib.openAny({"libcurl.dll", "libcurl-x64.dll"});
+#else
+        api.lib.openAny({"libcurl.so.4", "libcurl-gnutls.so.4"});
+#endif
+        if (!api.lib.isOpen()) {
             api.reason = QStringLiteral("libcurl.so.4 not found");
             return;
         }
-        const bool symbols = resolve(api.handle, "curl_global_init", &api.globalInit)
-                             && resolve(api.handle, "curl_easy_init", &api.easyInit)
-                             && resolve(api.handle, "curl_easy_setopt", &api.easySetopt)
-                             && resolve(api.handle, "curl_easy_perform", &api.easyPerform)
-                             && resolve(api.handle, "curl_easy_getinfo", &api.easyGetinfo)
-                             && resolve(api.handle, "curl_easy_cleanup", &api.easyCleanup)
-                             && resolve(api.handle, "curl_easy_strerror", &api.easyStrerror)
-                             && resolve(api.handle, "curl_slist_append", &api.slistAppend)
-                             && resolve(api.handle, "curl_slist_free_all", &api.slistFreeAll)
-                             && resolve(api.handle, "curl_version", &api.versionText);
+        const bool symbols = api.lib.bind("curl_global_init", api.globalInit)
+                             && api.lib.bind("curl_easy_init", api.easyInit)
+                             && api.lib.bind("curl_easy_setopt", api.easySetopt)
+                             && api.lib.bind("curl_easy_perform", api.easyPerform)
+                             && api.lib.bind("curl_easy_getinfo", api.easyGetinfo)
+                             && api.lib.bind("curl_easy_cleanup", api.easyCleanup)
+                             && api.lib.bind("curl_easy_strerror", api.easyStrerror)
+                             && api.lib.bind("curl_slist_append", api.slistAppend)
+                             && api.lib.bind("curl_slist_free_all", api.slistFreeAll)
+                             && api.lib.bind("curl_version", api.versionText);
         if (!symbols) {
             api.reason = QStringLiteral("libcurl symbols missing");
             return;
@@ -125,15 +121,15 @@ Api& loaded() {
             api.reason = QStringLiteral("curl_global_init failed");
             return;
         }
-        api.multiOk = resolve(api.handle, "curl_multi_init", &api.multiInit)
-                      && resolve(api.handle, "curl_multi_cleanup", &api.multiCleanup)
-                      && resolve(api.handle, "curl_multi_add_handle", &api.multiAddHandle)
-                      && resolve(api.handle, "curl_multi_remove_handle", &api.multiRemoveHandle)
-                      && resolve(api.handle, "curl_multi_perform", &api.multiPerform)
-                      && resolve(api.handle, "curl_multi_poll", &api.multiPoll)
-                      && resolve(api.handle, "curl_multi_info_read", &api.multiInfoRead)
-                      && resolve(api.handle, "curl_multi_setopt", &api.multiSetopt)
-                      && resolve(api.handle, "curl_multi_wakeup", &api.multiWakeup);
+        api.multiOk = api.lib.bind("curl_multi_init", api.multiInit)
+                      && api.lib.bind("curl_multi_cleanup", api.multiCleanup)
+                      && api.lib.bind("curl_multi_add_handle", api.multiAddHandle)
+                      && api.lib.bind("curl_multi_remove_handle", api.multiRemoveHandle)
+                      && api.lib.bind("curl_multi_perform", api.multiPerform)
+                      && api.lib.bind("curl_multi_poll", api.multiPoll)
+                      && api.lib.bind("curl_multi_info_read", api.multiInfoRead)
+                      && api.lib.bind("curl_multi_setopt", api.multiSetopt)
+                      && api.lib.bind("curl_multi_wakeup", api.multiWakeup);
         api.ok = true;
     });
     return api;

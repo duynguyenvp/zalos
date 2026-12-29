@@ -10,6 +10,8 @@ Rectangle {
     property string hitSubtitle: ""
     property string hitDate: ""
     property bool hitIsGroup: false
+    property alias hitMemberAvatars: hitRow.memberAvatars
+    property alias hitMemberCount: hitRow.memberCount
     signal activated()
     signal contextRequested(real x, real y)
 
@@ -24,6 +26,7 @@ Rectangle {
         onTapped: function(point: QEventPoint): void { hit.contextRequested(point.position.x, point.position.y); }
     }
     SearchHitRow {
+        id: hitRow
         anchors.fill: hit
         avatarSize: hit.hitAvatarSize
         avatarUrl: hit.hitAvatar

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pipewire_video_stream.h"
+
 #include <QByteArray>
 #include <QImage>
 #include <QObject>
@@ -43,6 +45,8 @@ public:
 
     void handleStreamParamChanged(quint32 id, const void* param);
     void handleStreamStateChanged(int state, const char* error);
+    void handleStreamAddBuffer(void* buf);
+    void handleStreamRemoveBuffer(void* buf);
     void handleStreamProcess();
 
 signals:
@@ -80,19 +84,9 @@ private:
     QString m_requestPath;
     QString m_sessionHandle;
     bool m_active{false};
-    std::atomic<bool> m_streamingStarted{false};
-    void* m_pwLoop{nullptr};
-    void* m_pwContext{nullptr};
-    void* m_pwCore{nullptr};
-    void* m_pwStream{nullptr};
-    void* m_pwHook{nullptr};
-    quint32 m_videoFormat{0};
-    int m_videoWidth{0};
-    int m_videoHeight{0};
+    PipeWireVideoStream m_stream;
     qint64 m_nextDueMs{-1};
     std::atomic<int> m_maxFps{10};
-    std::atomic<int> m_maxSide{0};
-    std::atomic<int> m_maxShort{0};
 };
 
 }

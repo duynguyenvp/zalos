@@ -1,5 +1,21 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include "core/network/app_preferences.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/views/chat_composer_views.h"
+#include "core/views/chat_suggest_controller.h"
+#include "core/platform/icon_image_provider.h"
+#include "core/network/link_opener.h"
+#include "test_support_loopback.h"
+#include "core/models/mention_tracker.h"
+#include <QTextDocument>
+#include "core/models/emoji_catalog.h"
+#include "core/models/rich_composer.h"
+#include "core/platform/theme_manager.h"
+#include "core/network/zalo_api_client.h"
 #include "core/network/gif_library.h"
+#include "core/network/sticker_store.h"
+#include "core/paint/emoji_row_item.h"
 #include "core/network/message_scheduler.h"
 #include "core/network/message_translator.h"
 #include "core/views/conversation_info_view.h"
@@ -107,6 +123,90 @@ private slots:
         QCOMPARE(suggest.mode(), QString());
     }
 
+    void testPickerStaysOpenUnderThePointer() {
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-me"));
+        client.selectConversation(QStringLiteral("u-picker"), QStringLiteral("Fixture Picker"), QString());
+        client.stickers()->applyCatalogForTesting(QJsonArray{QJsonObject{{"id", 42}, {"name", "Fixture Pack"}}});
+        QJsonArray stickers;
+        for (int i = 1; i <= 24; ++i) stickers.append(QJsonObject{{"id", 1000 + i}, {"cateId", 42}, {"stickerUrl", "qrc:/none.png"}});
+        client.stickers()->applyCategoryForTesting(42, stickers);
+        client.stickers()->selectCategory(42);
+        QVariantList gifs;
+        for (int i = 0; i < 12; ++i) gifs.append(QVariantMap{{"preview", ""}, {"url", QStringLiteral("fixture-%1").arg(i)}});
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("media"), new AvatarImageProvider(false));
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        loadMainWindow(engine);
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(window != nullptr);
+        window->resize(1100, 760);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QQuickItem* chatArea = nullptr;
+        QTRY_VERIFY((chatArea = window->findChild<QQuickItem*>(QStringLiteral("chatArea"))) != nullptr);
+        TestSupport::waitForUiSettled(window, 300);
+
+        const auto open = [chatArea] { return chatArea->property("emojiPickerOpen").toBool(); };
+        for (const int tab : {0, 1, 2}) {
+            QTest::mouseMove(window, QPoint(3, 3));
+            QVERIFY(QMetaObject::invokeMethod(chatArea, "openEmojiPicker", Q_ARG(int, tab)));
+            if (tab == 2) client.gifs()->setResultsForTesting(gifs);
+            TestSupport::waitForUiSettled(window, 200);
+            auto* picker = chatArea->property("activeEmojiPicker").value<QQuickItem*>();
+            QVERIFY(picker != nullptr);
+            for (const QPointF& spot : {QPointF(0.5, 0.05), QPointF(0.3, 0.4), QPointF(0.31, 0.41), QPointF(0.6, 0.55), QPointF(0.4, 0.75)}) {
+                QTest::mouseMove(window, picker->mapToScene(QPointF(picker->width() * spot.x(), picker->height() * spot.y())).toPoint());
+                QTest::qWait(320);
+                QVERIFY2(chatArea->property("emojiPopupHovered").toBool(),
+                         qPrintable(QStringLiteral("tab %1 lost the pointer at %2,%3").arg(tab).arg(spot.x()).arg(spot.y())));
+                QVERIFY2(open(), qPrintable(QStringLiteral("tab %1 closed with the pointer at %2,%3").arg(tab).arg(spot.x()).arg(spot.y())));
+            }
+            QTest::mouseMove(window, QPoint(3, 3));
+            QTRY_VERIFY(!chatArea->property("emojiPopupHovered").toBool());
+            if (tab == 0) QTRY_VERIFY2(!open(), "the picker must close once the pointer leaves");
+            chatArea->setProperty("emojiPickerOpen", false);
+            QTest::qWait(50);
+        }
+    }
+
+    void testEmojiCellsTakeQuickClicks() {
+        using Zalos::Core::Paint::EmojiRowItem;
+        QQmlEngine engine;
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport Zalos\nWindow { width: 300; height: 100; visible: true\n"
+                          "Item { objectName: \"host\"; anchors.fill: parent; property bool lit: over.hovered\n"
+                          "HoverHandler { id: over }\n"
+                          "EmojiRowItem { objectName: \"row\"; width: 200; height: 40; cellSize: 40; emojiPixelSize: 22\n"
+                          "glyphs: [\"a\", \"b\", \"c\"]; codes: [\":a\", \":b\", \":c\"]; inserts: [\"a\", \"b\", \"c\"] } } }", QUrl());
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto* window = qobject_cast<QQuickWindow*>(root.data());
+        QVERIFY(window != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto* row = window->findChild<EmojiRowItem*>(QStringLiteral("row"));
+        auto* host = window->findChild<QQuickItem*>(QStringLiteral("host"));
+        QVERIFY(row != nullptr && host != nullptr);
+        QTest::mouseMove(window, QPoint(60, 20));
+        QTRY_COMPARE(row->hoveredCol(), 1);
+        QVERIFY2(host->property("lit").toBool(), "the items above must still see the pointer");
+        QSignalSpy picked(row, &EmojiRowItem::picked);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(60, 20));
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(60, 20));
+        QCOMPARE(picked.count(), 3);
+        QCOMPARE(picked.last().at(0).toString(), QStringLiteral("b"));
+    }
+
     void testComposerToolsSetting() {
         const QString key = QStringLiteral("settings/composerToolsOnTop");
         const QString oldKey = QStringLiteral("settings/composerCompact");
@@ -206,12 +306,12 @@ private slots:
         }
         client.settings()->setMapProvider(QStringLiteral("invalid"));
         QCOMPARE(client.settings()->mapProvider(), QStringLiteral("google"));
-        QVERIFY(client.mapUrlFor(QStringLiteral("google"), 10.776889, 106.700806).contains(QStringLiteral("google.com/maps")));
-        QVERIFY(client.mapUrlFor(QStringLiteral("apple"), 10.776889, 106.700806, QStringLiteral("Saigon")).contains(QStringLiteral("maps.apple.com")));
-        QVERIFY(client.mapUrlFor(QStringLiteral("osm"), 10.776889, 106.700806).contains(QStringLiteral("openstreetmap.org")));
-        QVERIFY(client.mapUrlFor(QStringLiteral("here"), 10.776889, 106.700806).contains(QStringLiteral("share.here.com")));
-        QVERIFY(client.mapUrlFor(QStringLiteral("waze"), 10.776889, 106.700806).contains(QStringLiteral("waze.com")));
-        QVERIFY(client.mapUrlFor(QStringLiteral("vietmap"), 10.776889, 106.700806).contains(QStringLiteral("tools.vietmap.vn/live/?cp=10.776889,106.700806")));
+        QVERIFY(client.links()->mapUrlFor(QStringLiteral("google"), 10.776889, 106.700806).contains(QStringLiteral("google.com/maps")));
+        QVERIFY(client.links()->mapUrlFor(QStringLiteral("apple"), 10.776889, 106.700806, QStringLiteral("Saigon")).contains(QStringLiteral("maps.apple.com")));
+        QVERIFY(client.links()->mapUrlFor(QStringLiteral("osm"), 10.776889, 106.700806).contains(QStringLiteral("openstreetmap.org")));
+        QVERIFY(client.links()->mapUrlFor(QStringLiteral("here"), 10.776889, 106.700806).contains(QStringLiteral("share.here.com")));
+        QVERIFY(client.links()->mapUrlFor(QStringLiteral("waze"), 10.776889, 106.700806).contains(QStringLiteral("waze.com")));
+        QVERIFY(client.links()->mapUrlFor(QStringLiteral("vietmap"), 10.776889, 106.700806).contains(QStringLiteral("tools.vietmap.vn/live/?cp=10.776889,106.700806")));
         auto* mapCombo = tabItem->findChild<QQuickItem*>(QStringLiteral("mapProviderCombo"));
         QVERIFY(mapCombo != nullptr);
         QCOMPARE(mapCombo->property("currentIndex").toInt(), 0);
@@ -291,6 +391,111 @@ private slots:
         QVERIFY(msgList != nullptr);
         QMetaObject::invokeMethod(msgList, "scrollMessagesBy", Q_ARG(double, -160.0));
         QVERIFY(msgList->property("contentY").isValid());
+    }
+
+    void testComposerActionKeys() {
+        const RichComposer composer;
+        const auto action = [&composer](int key, Qt::KeyboardModifiers modifiers) { return composer.actionForKey(key, modifiers.toInt()); };
+        const Qt::KeyboardModifiers ctrl = Qt::ControlModifier;
+        const Qt::KeyboardModifiers ctrlShift = Qt::ControlModifier | Qt::ShiftModifier;
+        QCOMPARE(action(Qt::Key_V, ctrl), QStringLiteral("paste"));
+        QCOMPARE(action(Qt::Key_V, ctrlShift), QStringLiteral("paste"));
+        QCOMPARE(action(Qt::Key_B, ctrl), QStringLiteral("b"));
+        QCOMPARE(action(Qt::Key_I, ctrl), QStringLiteral("i"));
+        QCOMPARE(action(Qt::Key_U, ctrlShift), QStringLiteral("u"));
+        QCOMPARE(action(Qt::Key_X, ctrlShift), QStringLiteral("s"));
+        QCOMPARE(action(Qt::Key_N, ctrlShift), QStringLiteral("clear"));
+        QCOMPARE(action(Qt::Key_Z, ctrl), QStringLiteral("undo"));
+        QCOMPARE(action(Qt::Key_Z, ctrlShift), QStringLiteral("redo"));
+        QCOMPARE(action(Qt::Key_Y, ctrl), QStringLiteral("redo"));
+        QCOMPARE(action(Qt::Key_PageUp, Qt::NoModifier), QStringLiteral("page_up"));
+        QCOMPARE(action(Qt::Key_PageDown, Qt::NoModifier), QStringLiteral("page_down"));
+        for (const auto& [key, modifiers] : QList<std::pair<int, Qt::KeyboardModifiers>>{
+                 {Qt::Key_X, ctrl}, {Qt::Key_N, ctrl}, {Qt::Key_A, ctrl}, {Qt::Key_B, Qt::NoModifier}, {Qt::Key_Z, Qt::ShiftModifier},
+                 {Qt::Key_V, Qt::AltModifier}, {Qt::Key_PageUp, Qt::ShiftModifier}, {Qt::Key_PageDown, ctrl},
+                 {Qt::Key_PageUp, Qt::KeypadModifier}, {Qt::Key_Return, ctrl}, {Qt::Key_Escape, Qt::NoModifier}}) {
+            QVERIFY2(action(key, modifiers).isEmpty(), qPrintable(QStringLiteral("key %1").arg(key)));
+        }
+    }
+
+    void testComposerPerformsActions() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nTextEdit { text: \"fixture words\" }", QUrl());
+        const QScopedPointer<QObject> edit(component.create());
+        QVERIFY2(edit, qPrintable(component.errorString()));
+        RichComposer composer;
+        composer.attach(edit->property("textDocument").value<QQuickTextDocument*>(), edit.data());
+        const auto styles = [&composer] {
+            QStringList out;
+            for (const QVariant& style : composer.styles()) out << style.toMap().value(QStringLiteral("st")).toString();
+            return out;
+        };
+        QVERIFY(composer.perform(QStringLiteral("b"), 0, 7));
+        QCOMPARE(styles(), QStringList{QStringLiteral("b")});
+        QVERIFY(composer.perform(QStringLiteral("undo"), 0, 7));
+        QVERIFY(styles().isEmpty());
+        QVERIFY(composer.perform(QStringLiteral("redo"), 0, 7));
+        QCOMPARE(styles(), QStringList{QStringLiteral("b")});
+        QVERIFY(composer.perform(QStringLiteral("clear"), 0, 0));
+        QVERIFY(styles().isEmpty());
+        QVERIFY(composer.perform(QStringLiteral("lst_2"), 0, 0));
+        QCOMPARE(styles(), QStringList{QStringLiteral("lst_2")});
+        QVERIFY(composer.perform(QStringLiteral("lst_2"), 0, 0));
+        QVERIFY(styles().isEmpty());
+        QVERIFY(composer.perform(QStringLiteral("ind_inc"), 0, 0));
+        QCOMPARE(styles(), QStringList{QStringLiteral("ind_10")});
+        QVERIFY(composer.perform(QStringLiteral("ind_dec"), 0, 0));
+        QVERIFY(styles().isEmpty());
+        QVERIFY(edit->setProperty("text", QString()));
+        QVERIFY(!composer.perform(QStringLiteral("b"), 0, 0));
+        QVERIFY(composer.perform(QStringLiteral("clear"), 0, 0));
+    }
+
+    void testEmojiKeyMovesAcrossRowsAndSections() {
+        using Zalos::Core::Models::EmojiCatalog;
+        using Zalos::Core::Models::EmojiRowModel;
+        EmojiCatalog catalog(EmojiCatalog::RecentStore{[] { return QStringList{QStringLiteral("🔥"), QStringLiteral("🌟"), QStringLiteral("🎉")}; },
+                                                       [](const QStringList&) {}});
+        EmojiRowModel rows;
+        QVERIFY(!rows.moveKey(1, 0));
+        rows.setColumns(8);
+        rows.setCatalog(&catalog);
+        QCOMPARE(rows.keyRow(), -1);
+        QCOMPARE(rows.cellCountAt(1), 3);
+        QCOMPARE(rows.cellCountAt(2), 0);
+        QCOMPARE(rows.cellCountAt(3), 8);
+        const auto at = [&rows] { return QPoint(rows.keyCol(), rows.keyRow()); };
+
+        QVERIFY(rows.moveKey(1, 0));
+        QCOMPARE(at(), QPoint(0, 1));
+        QVERIFY(!rows.moveKey(0, -1));
+        QVERIFY(!rows.moveKey(-1, 0));
+        QCOMPARE(at(), QPoint(0, 1));
+        QVERIFY(rows.moveKey(0, 1) && rows.moveKey(0, 1));
+        QCOMPARE(at(), QPoint(2, 1));
+        QVERIFY(rows.moveKey(0, 1));
+        QCOMPARE(at(), QPoint(0, 3));
+        QVERIFY(rows.moveKey(0, -1));
+        QCOMPARE(at(), QPoint(2, 1));
+        QVERIFY(rows.moveKey(1, 0));
+        QCOMPARE(at(), QPoint(2, 3));
+        for (int col = 3; col < 8; ++col) QVERIFY(rows.moveKey(0, 1));
+        QCOMPARE(at(), QPoint(7, 3));
+        QVERIFY(rows.moveKey(-1, 0));
+        QCOMPARE(at(), QPoint(2, 1));
+
+        while (rows.moveKey(1, 0)) {}
+        QCOMPARE(rows.keyRow(), rows.rowCount() - 1);
+        while (rows.moveKey(0, 1)) {}
+        QCOMPARE(at(), QPoint(rows.cellCountAt(rows.rowCount() - 1) - 1, rows.rowCount() - 1));
+
+        const QPoint kept = at();
+        catalog.recordRecent(QStringLiteral("🍀"));
+        QCOMPARE(at(), kept);
+        catalog.search(QStringLiteral("zzzz-no-such-emoji"));
+        QCOMPARE(at(), QPoint(0, -1));
+        QVERIFY(!rows.moveKey(0, 1));
     }
 
     void testRichComposerMediaRunsAndCompositeAvatars() {
@@ -1107,7 +1312,7 @@ private slots:
         auto* chatArea = window->findChild<QQuickItem*>(QStringLiteral("chatArea"));
         QVERIFY(chatArea != nullptr);
         QVERIFY(QMetaObject::invokeMethod(chatArea, "openReminder"));
-        auto* popup = chatArea->property("reminderPopupItem").value<QObject*>();
+        auto* popup = chatArea->findChild<QObject*>(QStringLiteral("reminderPopup"));
         QVERIFY(popup != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(popup->property("opened").toBool(), 2000);
         QVERIFY(QMetaObject::invokeMethod(popup, "schedule", Q_ARG(double, double(QDateTime::currentMSecsSinceEpoch() + 3600000))));
@@ -1167,9 +1372,15 @@ private slots:
         drafts.removeAt(0);
         QCOMPARE(drafts.count(), 1);
         QCOMPARE(drafts.urlAt(0), QStringLiteral("file:///synthetic/b.pdf"));
-        drafts.clear();
+        const QVariantList taken = drafts.takeRows();
         QCOMPARE(drafts.count(), 0);
         QCOMPARE(countSpy.count(), 4);
+        QCOMPARE(taken.size(), 1);
+        drafts.addRows(taken);
+        QCOMPARE(drafts.data(drafts.index(0), DraftAttachmentModel::FileSizeRole).toLongLong(), 99);
+        QCOMPARE(drafts.data(drafts.index(0), DraftAttachmentModel::NameRole).toString(), QStringLiteral("b.pdf"));
+        drafts.clear();
+        QCOMPARE(drafts.count(), 0);
     }
 
     void testComposerCapsAtNineLinesAndScrolls() {
@@ -1324,7 +1535,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(menu->property("opened").toBool(), 2000);
         QVERIFY(window->findChild<QObject*>(QStringLiteral("editMenuFormatSubmenu")) == nullptr);
 
-        QVERIFY(QMetaObject::invokeMethod(menu, "openFormatSubMenu"));
+        auto* formatRow = window->findChild<QQuickItem*>(QStringLiteral("editMenuFormatting"));
+        QVERIFY(formatRow != nullptr && formatRow->isVisible());
+        const QPointF rowCenter = formatRow->mapToScene(QPointF(formatRow->width() / 2, formatRow->height() / 2));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, rowCenter.toPoint());
         QObject* submenu = window->findChild<QObject*>(QStringLiteral("editMenuFormatSubmenu"));
         QVERIFY(submenu != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(submenu->property("opened").toBool(), 2000);
@@ -1381,6 +1595,15 @@ private slots:
         };
 
         emit client.clipboardAttachmentsReady(QVariantList{client.fileInfoForUrl(original)});
+        QTRY_COMPARE_WITH_TIMEOUT(chips().size(), 1, 2000);
+        client.setUserForTesting(QStringLiteral("u-other"), QStringLiteral("Fixture Other"), QString());
+        client.selectConversation(QStringLiteral("u-other"), QStringLiteral("Fixture Other"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(chips().size(), 0, 2000);
+        client.selectConversation(QStringLiteral("u-draft"), QStringLiteral("Fixture Draft"), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(chips().size(), 1, 2000);
+        client.openWelcomeScreen();
+        QTRY_COMPARE_WITH_TIMEOUT(chips().size(), 0, 2000);
+        client.selectConversation(QStringLiteral("u-draft"), QStringLiteral("Fixture Draft"), QString());
         QTRY_COMPARE_WITH_TIMEOUT(chips().size(), 1, 2000);
         TestSupport::waitForUiSettled(window, 300);
         click(chips().first());

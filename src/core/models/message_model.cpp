@@ -2,55 +2,14 @@
 
 #include "base/image_failures.h"
 #include "base/notice_localizer.h"
-#include "models/message_merge.h"
 
+#include <QMetaType>
 #include <QRegularExpression>
-#include <QScopeGuard>
-#include <QSet>
-#include <algorithm>
-#include <iterator>
 
 namespace Zalos::Core::Models {
 
-MessageModel::MessageModel(QObject* parent)
-    : QAbstractListModel(parent) {
-}
-
-int MessageModel::rowCount(const QModelIndex& parent) const {
-    if (parent.isValid()) return 0;
-    return m_items.size();
-}
-
-QVector<MessageItem>& MessageModel::threadFor(const QString& convId) {
-    if (!convId.isEmpty() && convId == m_currentConvId) return m_items;
-    return m_store[convId];
-}
-
-const QVector<MessageItem>& MessageModel::threadOf(const QString& convId) const {
-    static const QVector<MessageItem> kEmpty;
-    if (!convId.isEmpty() && convId == m_currentConvId) return m_items;
-    const auto it = m_store.constFind(convId);
-    return it != m_store.constEnd() ? it.value() : kEmpty;
-}
-
 namespace {
 constexpr qint64 kGroupBreakMs = 30 * 60 * 1000;
-
-bool earlier(const MessageItem& a, const MessageItem& b) {
-    return a.ts < b.ts;
-}
-
-QString displayMessageType(const MessageItem& item) {
-    if (item.messageType != QLatin1String("text") && item.messageType != QLatin1String("call")) return item.messageType;
-    const QString text = item.text.trimmed();
-    const bool groupEnded = text == QStringLiteral("Cuộc gọi nhóm đã kết thúc")
-        || text.compare(QStringLiteral("Group call ended"), Qt::CaseInsensitive) == 0
-        || text.compare(QStringLiteral("Group call end"), Qt::CaseInsensitive) == 0;
-    if (groupEnded && (item.messageType == QLatin1String("text")
-                       || (item.messageType == QLatin1String("call") && item.extra.value(QStringLiteral("group")).toBool())))
-        return QStringLiteral("system");
-    return item.messageType;
-}
 
 int rowKindOf(const QString& type) {
     if (type == QLatin1String("system")) return MessageKinds::RowSystem;
@@ -94,6 +53,50 @@ int layoutFlagsOf(const MessageItem& item, const QString& type, const QString& t
 QString escapedHtml(const QString& text) {
     return text.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>"));
 }
+
+qsizetype estimateVariantCost(const QVariant& v, int depth = 0) {
+    if (depth > 3 || !v.isValid() || v.isNull()) return 16;
+    const int id = v.metaType().id();
+    if (id == QMetaType::QString) return v.toString().size() * qsizetype(sizeof(QChar)) + 32;
+    if (id == QMetaType::QStringList) {
+        qsizetype total = 32;
+        const QStringList list = v.toStringList();
+        for (const QString& s : list) total += s.size() * qsizetype(sizeof(QChar)) + 24;
+        return total;
+    }
+    if (id == QMetaType::QVariantMap) {
+        qsizetype total = 48;
+        const QVariantMap map = v.toMap();
+        for (auto it = map.cbegin(); it != map.cend(); ++it) {
+            total += it.key().size() * qsizetype(sizeof(QChar)) + 48 + estimateVariantCost(it.value(), depth + 1);
+        }
+        return total;
+    }
+    if (id == QMetaType::QVariantList) {
+        qsizetype total = 32;
+        const QVariantList list = v.toList();
+        for (const QVariant& elem : list) total += estimateVariantCost(elem, depth + 1);
+        return total;
+    }
+    return 24;
+}
+
+qsizetype estimateMapCost(const QVariantMap& map) {
+    qsizetype total = 48;
+    for (auto it = map.cbegin(); it != map.cend(); ++it) {
+        total += it.key().size() * qsizetype(sizeof(QChar)) + 48 + estimateVariantCost(it.value(), 1);
+    }
+    return total;
+}
+}
+
+MessageModel::MessageModel(QObject* parent)
+    : QAbstractListModel(parent) {
+}
+
+int MessageModel::rowCount(const QModelIndex& parent) const {
+    if (parent.isValid()) return 0;
+    return m_items.size();
 }
 
 void MessageModel::refreshSenders() {
@@ -137,7 +140,7 @@ QVariant MessageModel::data(const QModelIndex& index, int role) const {
         case TimeRole: return item.timeStr;
         case IsMineRole: return item.isMine;
         case ReactionRole: return item.reaction;
-        case MessageTypeRole: return displayMessageType(item);
+        case MessageTypeRole: return Detail::displayMessageType(item);
         case MediaUrlRole: return item.mediaUrl;
         case TimestampRole: return item.ts;
         case SenderIdRole: return item.senderId;
@@ -198,12 +201,12 @@ QVariant MessageModel::data(const QModelIndex& index, int role) const {
                 avatars.append(m_avatarResolver ? m_avatarResolver(uid) : QString());
             return avatars;
         }
-        case ExtraRole: return derivedOf(item).extra;
-        case RowKindRole: return derivedOf(item).rowKind;
-        case CardKindRole: return derivedOf(item).cardKind;
-        case LayoutFlagsRole: return derivedOf(item).layoutFlags;
-        case LinkifiedTextRole: return derivedOf(item).linkifiedText;
-        case LinkifiedDescRole: return derivedOf(item).linkifiedDesc;
+        case ExtraRole: return derivedOf(item)->extra;
+        case RowKindRole: return derivedOf(item)->rowKind;
+        case CardKindRole: return derivedOf(item)->cardKind;
+        case LayoutFlagsRole: return derivedOf(item)->layoutFlags;
+        case LinkifiedTextRole: return derivedOf(item)->linkifiedText;
+        case LinkifiedDescRole: return derivedOf(item)->linkifiedDesc;
         case HasUnreadReactionRole: return m_unreadReactionResolver ? m_unreadReactionResolver(item.id) : false;
         case SeenUidsRole: return item.seenUids;
         case InMediaRunRole: return joinsPrevious(index.row());
@@ -303,851 +306,6 @@ void MessageModel::refreshTimeAround(int row) {
     for (int r = from; r <= to; ++r) refreshRunsAround(r);
 }
 
-void MessageModel::recomputeLastMineRow() {
-    m_lastMineRow = -1;
-    for (int r = int(m_items.size()) - 1; r >= 0; --r) {
-        if (m_items.at(r).isMine) {
-            m_lastMineRow = r;
-            break;
-        }
-    }
-}
-
-void MessageModel::reindexActiveRows(int from, int to) {
-    from = qMax(0, from);
-    to = qMin(int(m_items.size()) - 1, to);
-    for (int i = from; i <= to; ++i) {
-        const MessageItem& m = m_items.at(i);
-        if (!m.id.isEmpty()) m_activeRowById.insert_or_assign(m.id, i);
-        if (!m.cliMsgId.isEmpty() && m.cliMsgId != QLatin1String("0")) m_activeRowByCliId.insert_or_assign(m.cliMsgId, i);
-    }
-}
-
-bool MessageModel::moveRowsIntoOrder(const QVector<int>& changedRows) {
-    const int n = int(m_items.size());
-    QVector<int> moved = changedRows;
-    std::sort(moved.begin(), moved.end());
-    moved.erase(std::unique(moved.begin(), moved.end()), moved.end());
-    if (moved.isEmpty() || moved.size() > kMaxRowMoves || moved.first() < 0 || moved.last() >= n) return false;
-    QVector<bool> isMoved(n, false);
-    for (int r : std::as_const(moved)) isMoved[r] = true;
-    QVector<int> fixed;
-    fixed.reserve(n - moved.size());
-    for (int r = 0; r < n; ++r) {
-        if (isMoved.at(r)) continue;
-        if (!fixed.isEmpty() && m_items.at(r).ts < m_items.at(fixed.last()).ts) return false;
-        fixed.append(r);
-    }
-    const auto before = [this](int a, int b) {
-        const qint64 ta = m_items.at(a).ts;
-        const qint64 tb = m_items.at(b).ts;
-        return ta < tb || (ta == tb && a < b);
-    };
-    std::sort(moved.begin(), moved.end(), before);
-    QVector<int> target;
-    target.reserve(n);
-    std::merge(fixed.cbegin(), fixed.cend(), moved.cbegin(), moved.cend(), std::back_inserter(target), before);
-    QVector<int> rowOf(n);
-    QVector<int> origAt(n);
-    for (int r = 0; r < n; ++r) {
-        rowOf[r] = r;
-        origAt[r] = r;
-    }
-    StringSet touchedIds;
-    const auto touch = [&](int row) {
-        if (row >= 0 && row < n) touchedIds.insert(m_items.at(row).id);
-    };
-    touch(m_lastMineRow);
-    int minRow = n;
-    for (int p = 0; p < n; ++p) {
-        const int orig = target.at(p);
-        if (!isMoved.at(orig)) continue;
-        const int src = rowOf.at(orig);
-        const int anchor = p == 0 ? -1 : rowOf.at(target.at(p - 1));
-        if (src == anchor + 1) continue;
-        const int dest = anchor + 1;
-        const int finalRow = src < dest ? dest - 1 : dest;
-        touch(src - 1);
-        touch(src + 1);
-        beginMoveRows(QModelIndex(), src, src, QModelIndex(), dest);
-        m_items.move(src, finalRow);
-        const int lo = qMin(src, finalRow);
-        const int hi = qMax(src, finalRow);
-        origAt.move(src, finalRow);
-        for (int r = lo; r <= hi; ++r) rowOf[origAt.at(r)] = r;
-        reindexActiveRows(lo, hi);
-        minRow = qMin(minRow, lo);
-        resetRunStarts(lo);
-        recomputeLastMineRow();
-        endMoveRows();
-        touch(finalRow - 1);
-        touch(finalRow);
-        touch(finalRow + 1);
-    }
-    if (minRow >= n) return true;
-    touch(m_lastMineRow);
-    QVector<int> rows;
-    rows.reserve(touchedIds.size() + 2);
-    for (const QString& id : std::as_const(touchedIds)) {
-        const int row = denseValue(m_activeRowById, id, -1);
-        if (row >= 0 && row < n) rows.append(row);
-    }
-    std::sort(rows.begin(), rows.end());
-    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
-    for (int row : std::as_const(rows)) {
-        emit dataChanged(index(row), index(row),
-                         {FirstInGroupRole, LastInGroupRole, DateSeparatorRole, ShowStatusRole, UnreadMarkerRole});
-    }
-    for (int row : std::as_const(rows)) refreshRunsAround(row);
-    return true;
-}
-
-void MessageModel::rebuildActiveIndex() {
-    m_activeRowById.clear();
-    m_activeRowByCliId.clear();
-    m_activeRowById.reserve(m_items.size());
-    for (int i = 0; i < m_items.size(); ++i) {
-        const MessageItem& m = m_items.at(i);
-        if (!m.id.isEmpty()) m_activeRowById.insert_or_assign(m.id, i);
-        if (!m.cliMsgId.isEmpty() && m.cliMsgId != QLatin1String("0")) {
-            m_activeRowByCliId.insert_or_assign(m.cliMsgId, i);
-        }
-    }
-}
-
-int MessageModel::activeRowOf(const QString& msgId) const {
-    if (msgId.isEmpty()) return -1;
-    const auto it = m_activeRowById.find(msgId);
-    if (it != m_activeRowById.end()) return it->second;
-    return denseValue(m_activeRowByCliId, msgId, -1);
-}
-
-struct MessageModel::MergeBatch {
-    QVector<MessageItem>& base;
-    const int baseSize;
-    const bool active;
-    StringMap<int>& byId;
-    StringMap<int>& byCliId;
-    QVector<MessageItem> added;
-    QVector<int> movedRows;
-    bool needSort{false};
-    bool baseMoved{false};
-
-    int count() const { return baseSize + int(added.size()); }
-    bool shown(int row) const { return active && row < baseSize; }
-    MessageItem& at(int row) { return row < baseSize ? base[row] : added[row - baseSize]; }
-    MergeRows rows() const { return {base, added}; }
-};
-
-void MessageModel::noteTimeChange(MergeBatch& batch, int row) {
-    const qint64 ts = batch.at(row).ts;
-    if (row < batch.baseSize) {
-        batch.movedRows.append(row);
-        if (batch.active) refreshTimeAround(row);
-    }
-    if ((row > 0 && ts < batch.at(row - 1).ts) || (row + 1 < batch.count() && ts > batch.at(row + 1).ts)) {
-        batch.needSort = true;
-        if (row < batch.baseSize) batch.baseMoved = true;
-    }
-}
-
-void MessageModel::settleTime(MergeBatch& batch, int row, qint64 oldTs, bool wasProvisional) {
-    const qint64 ts = batch.at(row).ts;
-    const QString timeStr = batch.at(row).timeStr;
-    for (int r = row + 1; wasProvisional && ts > oldTs && r < batch.count(); ++r) {
-        MessageItem& later = batch.at(r);
-        if (later.tsOrigin != TsOrigin::Provisional) break;
-        if (later.ts >= ts) continue;
-        later.adoptTime(ts, timeStr);
-        noteTimeChange(batch, r);
-    }
-    noteTimeChange(batch, row);
-}
-
-void MessageModel::enrichKnownRow(MergeBatch& batch, int row, const MessageItem& incoming) {
-    const QString key = QStringLiteral("animatedUrl");
-    MessageItem& known = batch.at(row);
-    const QString animated = incoming.extra.value(key).toString();
-    if (!animated.isEmpty() && known.extra.value(key).toString().isEmpty()) {
-        known.extra.insert(key, animated);
-        known.invalidateDerived();
-        if (batch.shown(row)) {
-            emit dataChanged(index(row), index(row), {ExtraRole, MediaRunRole, LayoutFlagsRole});
-            refreshRunsAround(row);
-        }
-    }
-    if (!known.isMine || !incoming.isMine || incoming.ts <= 0 || incoming.tsOrigin <= known.tsOrigin) return;
-    if (incoming.tsOrigin != TsOrigin::Server && incoming.ts == known.ts) return;
-    const qint64 oldTs = known.ts;
-    const bool wasProvisional = known.tsOrigin == TsOrigin::Provisional;
-    known.tsOrigin = incoming.tsOrigin;
-    if (incoming.ts == oldTs) return;
-    known.adoptTime(incoming.ts, incoming.timeStr);
-    settleTime(batch, row, oldTs, wasProvisional);
-}
-
-void MessageModel::replaceRow(MergeBatch& batch, int row, const MessageItem& incoming) {
-    MessageItem& existing = batch.at(row);
-    MessageItem merged = mergedMessage(existing, incoming);
-    const QString oldId = existing.id;
-    const QString oldCliId = hasClientId(existing) ? existing.cliMsgId : QString();
-    const qint64 oldTs = existing.ts;
-    const bool wasProvisional = existing.tsOrigin == TsOrigin::Provisional;
-    batch.byId.erase(oldId);
-    batch.byId.insert_or_assign(merged.id, row);
-    existing = std::move(merged);
-    existing.invalidateDerived();
-    if (batch.active) resetRunStarts(row);
-    if (batch.shown(row)) {
-        if (!oldCliId.isEmpty()) batch.byCliId.erase(oldCliId);
-        if (hasClientId(existing)) batch.byCliId.insert_or_assign(existing.cliMsgId, row);
-    }
-    if (oldId != existing.id) m_richTextLru.remove(oldId);
-    if (batch.shown(row)) {
-        emit dataChanged(index(row), index(row));
-        refreshRunsAround(row);
-    }
-    if (existing.ts != oldTs) settleTime(batch, row, oldTs, wasProvisional);
-}
-
-void MessageModel::addRow(MergeBatch& batch, const MessageItem& incoming) {
-    const int row = batch.count();
-    batch.byId.insert_or_assign(incoming.id, row);
-    if (hasClientId(incoming)) batch.byCliId.insert_or_assign(incoming.cliMsgId, row);
-    if (row > 0 && incoming.ts < batch.rows().at(row - 1).ts) batch.needSort = true;
-    batch.added.append(incoming);
-    batch.added.last().invalidateDerived();
-}
-
-void MessageModel::mergeMessages(const QString& convId, const QVector<MessageItem>& items) {
-    if (items.isEmpty()) return;
-    const bool hasPoll = std::any_of(items.cbegin(), items.cend(),
-                                     [](const MessageItem& m) { return m.messageType == QLatin1String("poll"); });
-    const auto pollCards = qScopeGuard([this, hasPoll, &convId]() {
-        if (hasPoll) refreshPollCards(convId);
-    });
-    const bool active = !convId.isEmpty() && m_currentConvId == convId;
-    QVector<MessageItem>& base = threadFor(convId);
-    StringMap<int> storedById;
-    StringMap<int> storedByCliId;
-    if (!active) {
-        storedById.reserve(base.size());
-        for (int i = 0; i < base.size(); ++i) {
-            const MessageItem& m = base.at(i);
-            storedById.insert_or_assign(m.id, i);
-            if (hasClientId(m)) storedByCliId.insert_or_assign(m.cliMsgId, i);
-        }
-    }
-    MergeBatch batch{base, int(base.size()), active, active ? m_activeRowById : storedById, active ? m_activeRowByCliId : storedByCliId, {}, {}};
-    for (const MessageItem& m : items) {
-        if (m.id.isEmpty()) continue;
-        if (const auto known = batch.byId.find(m.id); known != batch.byId.end()) {
-            enrichKnownRow(batch, known->second, m);
-            continue;
-        }
-        int row = hasClientId(m) ? denseValue(batch.byCliId, m.cliMsgId, -1) : -1;
-        if (row < 0) row = localEchoRow(batch.rows(), m);
-        const bool replaces = row >= 0 && (isLocalEcho(batch.rows().at(row).id) || batch.rows().at(row).senderId == m.senderId);
-        if (replaces) replaceRow(batch, row, m);
-        else addRow(batch, m);
-    }
-    if (batch.added.isEmpty() && !batch.needSort) return;
-    if (active) {
-        showMerged(batch);
-        return;
-    }
-    base.append(std::move(batch.added));
-    if (batch.needSort) std::stable_sort(base.begin(), base.end(), earlier);
-}
-
-void MessageModel::showMerged(MergeBatch& batch) {
-    const auto marker = qScopeGuard([this]() {
-        if (m_pendingUnread > 0) placeUnreadMarker();
-    });
-    if (batch.baseMoved && moveRowsIntoOrder(batch.movedRows)) {
-        batch.baseMoved = false;
-        batch.needSort = !continuesInOrder(m_items, batch.added);
-        if (batch.added.isEmpty()) return;
-    }
-    if (!batch.needSort) {
-        appendRows(std::move(batch.added));
-        return;
-    }
-    std::stable_sort(batch.added.begin(), batch.added.end(), earlier);
-    QVector<MessageItem> sorted;
-    sorted.reserve(batch.count());
-    sorted.append(m_items);
-    sorted.append(batch.added);
-    if (batch.baseMoved) std::stable_sort(sorted.begin(), sorted.end(), earlier);
-    else std::inplace_merge(sorted.begin(), sorted.begin() + batch.baseSize, sorted.end(), earlier);
-
-    const qsizetype extra = sorted.size() - m_items.size();
-    if (!batch.baseMoved && sameIdsFrom(m_items, sorted, 0)) appendRows(sorted.mid(m_items.size()));
-    else if (extra > 0 && sameIdsFrom(m_items, sorted, extra)) prependRows(std::move(sorted), int(extra));
-    else resetRows(std::move(sorted));
-}
-
-void MessageModel::prependRows(QVector<MessageItem> sorted, int count) {
-    beginInsertRows(QModelIndex(), 0, count - 1);
-    resetRunStarts(0);
-    m_items = std::move(sorted);
-    recomputeLastMineRow();
-    rebuildActiveIndex();
-    endInsertRows();
-    if (count >= m_items.size()) return;
-    emit dataChanged(index(count), index(count), {FirstInGroupRole, DateSeparatorRole});
-    refreshRunsAround(count);
-}
-
-void MessageModel::appendRows(QVector<MessageItem> added) {
-    const int before = int(m_items.size());
-    const int prevMine = m_lastMineRow;
-    beginInsertRows(QModelIndex(), before, before + int(added.size()) - 1);
-    m_items.append(std::move(added));
-    for (int row = before; row < m_items.size(); ++row) {
-        const MessageItem& item = m_items.at(row);
-        if (!item.id.isEmpty()) m_activeRowById.insert_or_assign(item.id, row);
-        if (hasClientId(item)) m_activeRowByCliId.insert_or_assign(item.cliMsgId, row);
-    }
-    recomputeLastMineRow();
-    endInsertRows();
-    if (before > 0) {
-        emit dataChanged(index(before - 1), index(before - 1), {LastInGroupRole});
-        if (prevMine >= 0 && prevMine != m_lastMineRow && prevMine < m_items.size()) {
-            emit dataChanged(index(prevMine), index(prevMine), {ShowStatusRole});
-        }
-        refreshRunsAround(before);
-    }
-    int incoming = 0;
-    bool outgoing = false;
-    for (int row = before; row < m_items.size(); ++row) {
-        const MessageItem& item = m_items.at(row);
-        if (!item.isMine && item.messageType != QLatin1String("system")) ++incoming;
-        if (item.isMine && item.status == QLatin1String("sending") && isLocalEcho(item.id)) outgoing = true;
-    }
-    if (incoming > 0) emit incomingAppended(incoming);
-    if (outgoing) emit outgoingAppended();
-}
-
-void MessageModel::resetRows(QVector<MessageItem> sorted) {
-    beginResetModel();
-    resetRunStarts(0);
-    m_items = std::move(sorted);
-    recomputeLastMineRow();
-    rebuildActiveIndex();
-    endResetModel();
-}
-
-void MessageModel::setUnreadMarker(const QString& convId, int unreadCount) {
-    if (convId != m_currentConvId) return;
-    clearUnreadMarker();
-    m_pendingUnread = qMax(0, unreadCount);
-    if (m_pendingUnread > 0) placeUnreadMarker();
-}
-
-void MessageModel::clearUnreadMarker() {
-    m_pendingUnread = 0;
-    if (m_unreadMarkerId.isEmpty()) return;
-    const QString old = m_unreadMarkerId;
-    m_unreadMarkerId.clear();
-    resetRunStarts(0);
-    const int row = denseValue(m_activeRowById, old, -1);
-    if (row >= 0 && row < m_items.size()) {
-        emit dataChanged(index(row), index(row), {UnreadMarkerRole});
-    }
-    emit unreadMarkerChanged(-1);
-}
-
-void MessageModel::placeUnreadMarker() {
-    int seen = 0;
-    for (int row = m_items.size() - 1; row >= 0; --row) {
-        const MessageItem& item = m_items.at(row);
-        if (item.isMine || item.messageType == QLatin1String("system")) continue;
-        if (++seen < m_pendingUnread) continue;
-        m_pendingUnread = 0;
-        m_unreadMarkerId = item.id;
-        resetRunStarts(0);
-        emit dataChanged(index(row), index(row), {UnreadMarkerRole});
-        emit unreadMarkerChanged(row);
-        return;
-    }
-}
-
-int MessageModel::unreadMarkerRow() const {
-    if (m_unreadMarkerId.isEmpty()) return -1;
-    const int row = denseValue(m_activeRowById, m_unreadMarkerId, -1);
-    return (row >= 0 && row < m_items.size()) ? row : -1;
-}
-
-void MessageModel::confirmMessage(const QString& convId, const QString& localId, const QString& serverId) {
-    const bool active = m_currentConvId == convId;
-    const bool alreadyPresent = active
-        ? m_activeRowById.contains(serverId)
-        : std::any_of(threadOf(convId).cbegin(), threadOf(convId).cend(),
-                      [&](const MessageItem& m) { return m.id == serverId; });
-    if (alreadyPresent) {
-        removeMessage(convId, localId);
-        return;
-    }
-    if (!active) {
-        for (auto& m : threadFor(convId)) {
-            if (m.id == localId) { m.id = serverId; break; }
-        }
-        return;
-    }
-    const int row = denseValue(m_activeRowById, localId, -1);
-    if (row >= 0 && row < m_items.size()) {
-        m_items[row].id = serverId;
-        resetRunStarts(row);
-        m_activeRowById.erase(localId);
-        m_activeRowById.insert_or_assign(serverId, row);
-        emit dataChanged(index(row), index(row), {IdRole, IsLocalRole, CanReactRole, CanReplyRole, CanForwardRole});
-        refreshRunsAround(row);
-    }
-}
-
-void MessageModel::removeMessage(const QString& convId, const QString& msgId) {
-    if (m_currentConvId != convId) {
-        auto it = m_store.find(convId);
-        if (it != m_store.end()) {
-            it->erase(std::remove_if(it->begin(), it->end(), [&](const MessageItem& m) { return m.id == msgId; }),
-                      it->end());
-        }
-        return;
-    }
-    const int row = denseValue(m_activeRowById, msgId, -1);
-    if (row >= 0 && row < m_items.size()) {
-        const bool wasUnreadMarker = !m_unreadMarkerId.isEmpty() && msgId == m_unreadMarkerId;
-        const bool wasMine = m_items[row].isMine;
-        const QString removedId = m_items.at(row).id;
-        const QString removedCli = m_items.at(row).cliMsgId;
-        beginRemoveRows(QModelIndex(), row, row);
-        m_items.removeAt(row);
-        resetRunStarts(row);
-        if (wasMine || row < m_lastMineRow) recomputeLastMineRow();
-        if (denseValue(m_activeRowById, removedId, -1) == row) m_activeRowById.erase(removedId);
-        if (!removedCli.isEmpty() && denseValue(m_activeRowByCliId, removedCli, -1) == row) m_activeRowByCliId.erase(removedCli);
-        m_richTextLru.remove(removedId);
-        m_derivedLru.remove(removedId);
-        reindexActiveRows(row, int(m_items.size()) - 1);
-        endRemoveRows();
-        if (wasUnreadMarker) {
-            m_unreadMarkerId.clear();
-            emit unreadMarkerChanged(-1);
-        }
-        if (row < m_items.size()) {
-            emit dataChanged(index(row), index(row), {FirstInGroupRole, DateSeparatorRole, UnreadMarkerRole});
-        }
-        if (row > 0 && row - 1 < m_items.size()) {
-            emit dataChanged(index(row - 1), index(row - 1), {LastInGroupRole, ShowStatusRole});
-        }
-        if (wasMine && m_lastMineRow >= 0 && m_lastMineRow != row - 1) {
-            emit dataChanged(index(m_lastMineRow), index(m_lastMineRow), {ShowStatusRole});
-        }
-        refreshRunsAround(qMin(row, int(m_items.size()) - 1));
-    }
-}
-
-namespace {
-template <typename Fn>
-void updateItem(QHash<QString, QVector<MessageItem>>& store, QVector<MessageItem>& visible,
-                const StringMap<int>& activeRowById, const QString& currentConv,
-                const QString& convId, const QString& msgId, Fn fn, MessageModel* model, const QList<int>& roles) {
-    if (currentConv != convId) {
-        auto it = store.find(convId);
-        if (it == store.end()) return;
-        for (auto& m : *it) {
-            if (m.id == msgId) {
-                fn(m);
-                m.invalidateDerived();
-                break;
-            }
-        }
-        return;
-    }
-    const int row = denseValue(activeRowById, msgId, -1);
-    if (row >= 0 && row < visible.size()) {
-        fn(visible[row]);
-        visible[row].invalidateDerived();
-        model->resetRunStarts(row);
-        emit model->dataChanged(model->index(row), model->index(row), roles);
-        if (roles.contains(MessageModel::TextRole) || roles.contains(MessageModel::MessageTypeRole)
-            || roles.contains(MessageModel::MediaUrlRole) || roles.contains(MessageModel::IsRecalledRole))
-            model->refreshRunsAround(row);
-    }
-}
-}
-
-void MessageModel::setReaction(const QString& convId, const QString& msgId, const QString& summary) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId,
-               [&](MessageItem& m) { m.reaction = summary; }, this, {ReactionRole});
-}
-
-void MessageModel::markRecalled(const QString& convId, const QString& msgId, const QString& placeholder, const QString& kind) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId, [&](MessageItem& m) {
-        m.isRecalled = true;
-        m.text = placeholder;
-        m.extra.remove(QStringLiteral("styles"));
-        m.extra.insert(QStringLiteral("recall"), kind);
-        m.messageType = "text";
-        m.mediaUrl.clear();
-        m.href.clear();
-        m.reaction.clear();
-    }, this, {IsRecalledRole, TextRole, DisplayTextRole, RichTextRole, HasRichMarkupRole, JumboEmojiSizeRole,
-              MessageTypeRole, MediaUrlRole, HrefRole, ExtraRole, ReactionRole,
-              CanReactRole, CanReplyRole, CanForwardRole, HasMenuRole,
-              RowKindRole, CardKindRole, LayoutFlagsRole, LinkifiedTextRole, LinkifiedDescRole});
-}
-
-void MessageModel::setMedia(const QString& convId, const QString& msgId, const QString& mediaUrl) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId,
-               [&](MessageItem& m) { m.mediaUrl = mediaUrl; }, this, {MediaUrlRole});
-}
-
-void MessageModel::setAttachment(const QString& convId, const QString& msgId, const QString& mediaUrl, const QString& href,
-                                 qint64 fileSize) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId, [&](MessageItem& m) {
-        if (!mediaUrl.isEmpty()) m.mediaUrl = mediaUrl;
-        if (!href.isEmpty()) {
-            m.href = href;
-            if (m.extra.contains(QStringLiteral("animatedUrl"))) m.extra.insert(QStringLiteral("animatedUrl"), href);
-        }
-        if (fileSize > 0) m.fileSize = fileSize;
-    }, this, {MediaUrlRole, HrefRole, FileSizeRole, ExtraRole, MediaRunRole,
-              RowKindRole, CardKindRole, LayoutFlagsRole, LinkifiedTextRole, LinkifiedDescRole});
-}
-
-void MessageModel::setSticker(const QString& convId, const QString& msgId, const QVariantMap& info) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId, [&](MessageItem& m) {
-        m.mediaUrl = info.value("url").toString();
-        m.extra.insert("sticker", info);
-    }, this, {MediaUrlRole, ExtraRole});
-}
-
-void MessageModel::setMessageExtra(const QString& convId, const QString& msgId, const QString& text, const QVariantMap& extra) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId, [&](MessageItem& m) {
-        if (!text.isEmpty()) m.text = text;
-        for (auto it = extra.cbegin(); it != extra.cend(); ++it) {
-            m.extra.insert(it.key(), it.value());
-        }
-    }, this, {TextRole, RichTextRole, HasRichMarkupRole, JumboEmojiSizeRole, ExtraRole,
-              RowKindRole, CardKindRole, LayoutFlagsRole, LinkifiedTextRole, LinkifiedDescRole});
-}
-
-void MessageModel::setStatus(const QString& convId, const QString& msgId, const QString& status) {
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId,
-               [&](MessageItem& m) { m.status = status; }, this, {StatusRole});
-}
-
-void MessageModel::setSender(const QString& convId, const QString& msgId, const QString& senderId) {
-    auto apply = [&](MessageItem& m) {
-        m.senderId = senderId;
-        m.senderName.clear();
-        m.senderAvatar.clear();
-    };
-    if (convId != m_currentConvId) {
-        auto it = m_store.find(convId);
-        if (it == m_store.end()) return;
-        for (auto& m : *it) {
-            if (m.id == msgId) {
-                apply(m);
-                break;
-            }
-        }
-        return;
-    }
-    const int row = activeRowOf(msgId);
-    if (row < 0 || row >= m_items.size()) return;
-    const int oldStart = runStartOf(row);
-    apply(m_items[row]);
-    resetRunStarts(qMax(0, oldStart));
-    const int last = int(m_items.size()) - 1;
-    emit dataChanged(index(qMax(0, qMin(oldStart, row - 1))), index(qMin(last, row + 1)),
-                     {SenderIdRole, SenderNameRole, SenderAvatarRole, FirstInGroupRole, LastInGroupRole, MediaRunRole,
-                      InMediaRunRole, RunHeadRole});
-    refreshRunsAround(row);
-}
-
-void MessageModel::markSeenUpTo(const QString& convId, const QString& msgId) {
-    markOwnUpTo(convId, msgId, QStringLiteral("seen"));
-}
-
-void MessageModel::recordGroupSeen(const QString& convId, const QString& msgId, const QString& userId) {
-    if (userId.isEmpty()) return;
-    updateItem(m_store, m_items, m_activeRowById, m_currentConvId, convId, msgId, [&](MessageItem& m) {
-        if (!m.seenUids.contains(userId)) {
-            m.seenUids.append(userId);
-            m.status = QStringLiteral("seen");
-        }
-    }, this, {SeenUidsRole, SeenAvatarsRole, StatusRole});
-}
-
-void MessageModel::markDeliveredUpTo(const QString& convId, const QString& msgId) {
-    markOwnUpTo(convId, msgId, QStringLiteral("delivered"));
-}
-
-void MessageModel::markOwnUpTo(const QString& convId, const QString& msgId, const QString& status) {
-    const bool active = !convId.isEmpty() && convId == m_currentConvId;
-    if (!active && !m_store.contains(convId)) return;
-    QVector<MessageItem>& thread = threadFor(convId);
-    const auto target = std::find_if(thread.cbegin(), thread.cend(), [&](const MessageItem& m) { return m.id == msgId; });
-    const int end = target == thread.cend() ? int(thread.size()) : int(target - thread.cbegin()) + 1;
-    const bool delivered = status == QLatin1String("delivered");
-    int first = -1;
-    int last = -1;
-    for (int i = 0; i < end; ++i) {
-        const MessageItem& m = std::as_const(thread)[i];
-        if (!m.isMine || m.status == QLatin1String("seen") || m.id.startsWith(QLatin1String("local-"))) continue;
-        if (delivered && m.status == QLatin1String("delivered")) continue;
-        thread[i].status = status;
-        if (first < 0) first = i;
-        last = i;
-    }
-    if (active && first >= 0) emit dataChanged(index(first), index(last), {StatusRole});
-}
-
-bool MessageModel::contains(const QString& convId, const QString& msgId) const {
-    if (!convId.isEmpty() && convId == m_currentConvId) return m_activeRowById.contains(msgId);
-    const auto& thread = threadOf(convId);
-    return std::any_of(thread.cbegin(), thread.cend(), [&](const MessageItem& m) { return m.id == msgId; });
-}
-
-qint64 MessageModel::oldestTimestamp(const QString& convId) const {
-    qint64 oldest = 0;
-    for (const auto& m : threadOf(convId)) {
-        if (m.ts > 0 && (oldest == 0 || m.ts < oldest)) oldest = m.ts;
-    }
-    return oldest;
-}
-
-qint64 MessageModel::latestTimestamp(const QString& convId) const {
-    const auto& thread = threadOf(convId);
-    return thread.isEmpty() ? 0 : thread.constLast().ts;
-}
-
-qint64 MessageModel::provisionalTsOf(const QString& convId, const QString& msgId, const QString& cliMsgId) const {
-    const bool hasCli = !cliMsgId.isEmpty() && cliMsgId != QLatin1String("0");
-    const auto& thread = threadOf(convId);
-    for (auto it = thread.crbegin(); it != thread.crend(); ++it) {
-        if (it->tsOrigin != TsOrigin::Provisional) continue;
-        if (it->id == msgId || (hasCli && it->cliMsgId == cliMsgId)) return it->ts;
-    }
-    return 0;
-}
-
-QString MessageModel::oldestMessageId(const QString& convId) const {
-    for (const auto& m : threadOf(convId)) {
-        bool numeric = false;
-        m.id.toULongLong(&numeric);
-        if (numeric) return m.id;
-    }
-    return {};
-}
-
-QString MessageModel::latestMessageId(const QString& convId) const {
-    const auto& thread = threadOf(convId);
-    for (auto it = thread.crbegin(); it != thread.crend(); ++it) {
-        bool numeric = false;
-        it->id.toULongLong(&numeric);
-        if (numeric) return it->id;
-    }
-    return {};
-}
-
-QString MessageModel::latestOwnMessageIdAtOrBefore(const QString& convId, qint64 ts) const {
-    if (convId.isEmpty() || ts <= 0) return {};
-    const auto& thread = threadOf(convId);
-    QString bestId;
-    qint64 bestTs = 0;
-    for (auto it = thread.crbegin(); it != thread.crend(); ++it) {
-        if (!it->isMine || it->tsOrigin == TsOrigin::Provisional || it->id.startsWith(QLatin1String("local-")) || it->ts <= 0
-            || it->ts > ts) continue;
-        bool numeric = false;
-        it->id.toULongLong(&numeric);
-        if (!numeric) continue;
-        if (it->ts > bestTs) {
-            bestTs = it->ts;
-            bestId = it->id;
-        }
-    }
-    return bestId;
-}
-
-MessageItem MessageModel::message(const QString& convId, const QString& msgId) const {
-    if (!convId.isEmpty() && convId == m_currentConvId) {
-        const int row = denseValue(m_activeRowById, msgId, -1);
-        return (row >= 0 && row < m_items.size()) ? m_items.at(row) : MessageItem{};
-    }
-    for (const auto& m : threadOf(convId)) {
-        if (m.id == msgId) return m;
-    }
-    return {};
-}
-
-QVector<MessageItem> MessageModel::bankCardMessages(const QString& convId) const {
-    QVector<MessageItem> out;
-    for (const auto& m : threadOf(convId)) {
-        if (m.messageType == QLatin1String("bankcard")) out.append(m);
-    }
-    return out;
-}
-
-int MessageModel::countIncomingAfter(const QString& convId, const QString& readPoint) const {
-    bool ok = false;
-    const qulonglong point = readPoint.toULongLong(&ok);
-    if (!ok) return 0;
-    int count = 0;
-    for (const auto& m : threadOf(convId)) {
-        if (m.isMine || m.isRecalled) continue;
-        bool numeric = false;
-        const qulonglong id = m.id.toULongLong(&numeric);
-        if (numeric && id > point) ++count;
-    }
-    return count;
-}
-
-bool MessageModel::hasLocalEcho(const QString& convId) const {
-    const auto& thread = threadOf(convId);
-    return std::any_of(thread.cbegin(), thread.cend(),
-                       [](const MessageItem& m) { return m.id.startsWith(QLatin1String("local-")); });
-}
-
-bool MessageModel::hasLocalEchoMediaUrl(const QString& mediaUrl) const {
-    if (mediaUrl.isEmpty()) return false;
-    const auto isEcho = [&mediaUrl](const QVector<MessageItem>& thread) {
-        return std::any_of(thread.cbegin(), thread.cend(), [&mediaUrl](const MessageItem& m) {
-            return m.mediaUrl == mediaUrl && m.id.startsWith(QLatin1String("local-"));
-        });
-    };
-    if (isEcho(m_items)) return true;
-    for (auto it = m_store.cbegin(); it != m_store.cend(); ++it) {
-        if (isEcho(it.value())) return true;
-    }
-    return false;
-}
-
-void MessageModel::removeMessagesUpTo(const QString& convId, const QString& lastMsgId) {
-    bool ok = false;
-    const qulonglong last = lastMsgId.toULongLong(&ok);
-    if (!ok) return;
-    auto older = [last](const MessageItem& m) {
-        bool numeric = false;
-        const qulonglong id = m.id.toULongLong(&numeric);
-        return numeric && id <= last;
-    };
-    if (m_currentConvId != convId) {
-        auto it = m_store.find(convId);
-        if (it != m_store.end()) {
-            it->erase(std::remove_if(it->begin(), it->end(), older), it->end());
-        }
-        return;
-    }
-    int prefix = 0;
-    while (prefix < m_items.size() && older(m_items.at(prefix))) ++prefix;
-    const bool restOlder = std::any_of(m_items.cbegin() + prefix, m_items.cend(), older);
-    if (prefix == 0 && !restOlder) return;
-    const bool markerRemoved = !m_unreadMarkerId.isEmpty()
-        && std::any_of(m_items.cbegin(), m_items.cend(),
-                       [&](const MessageItem& m) { return m.id == m_unreadMarkerId && older(m); });
-    if (!restOlder) {
-        beginRemoveRows(QModelIndex(), 0, prefix - 1);
-        m_items.erase(m_items.begin(), m_items.begin() + prefix);
-        resetRunStarts(0);
-        recomputeLastMineRow();
-        rebuildActiveIndex();
-        endRemoveRows();
-        if (!m_items.isEmpty()) {
-            emit dataChanged(index(0), index(0), {FirstInGroupRole, DateSeparatorRole});
-            refreshRunsAround(0);
-        }
-    } else {
-        beginResetModel();
-        resetRunStarts(0);
-        m_items.erase(std::remove_if(m_items.begin(), m_items.end(), older), m_items.end());
-        recomputeLastMineRow();
-        rebuildActiveIndex();
-        endResetModel();
-    }
-    if (markerRemoved) {
-        m_unreadMarkerId.clear();
-        emit unreadMarkerChanged(-1);
-    }
-}
-
-void MessageModel::clearThread(const QString& convId) {
-    m_store.remove(convId);
-    if (m_currentConvId != convId) return;
-    beginResetModel();
-    resetRunStarts(0);
-    m_items.clear();
-    m_activeRowById.clear();
-    m_activeRowByCliId.clear();
-    m_lastMineRow = -1;
-    m_richTextLru.clear();
-    m_derivedLru.clear();
-    endResetModel();
-}
-
-void MessageModel::trimThreadWindow(const QString& convId, int maxItems) {
-    if (convId.isEmpty() || maxItems <= 0 || convId == m_currentConvId) return;
-    auto it = m_store.find(convId);
-    if (it == m_store.end() || it->size() <= maxItems) return;
-    const int drop = int(it->size()) - maxItems;
-    it->erase(it->begin(), it->begin() + drop);
-}
-
-void MessageModel::clearAll() {
-    beginResetModel();
-    resetRunStarts(0);
-    m_items.clear();
-    m_activeRowById.clear();
-    m_activeRowByCliId.clear();
-    m_store.clear();
-    m_currentConvId.clear();
-    m_unreadMarkerId.clear();
-    m_pendingUnread = 0;
-    m_lastMineRow = -1;
-    m_sharedOrigins.clear();
-    clearRichTextCache();
-    endResetModel();
-}
-
-void MessageModel::loadConversation(const QString& conversationId) {
-    beginResetModel();
-    resetRunStarts(0);
-    m_unreadMarkerId.clear();
-    m_pendingUnread = 0;
-    m_richTextLru.clear();
-    m_derivedLru.clear();
-    if (conversationId != m_currentConvId) {
-        if (!m_currentConvId.isEmpty()) {
-            if (!m_items.isEmpty()) m_store.insert(m_currentConvId, std::move(m_items));
-            else m_store.remove(m_currentConvId);
-        }
-        m_currentConvId = conversationId;
-        m_items = conversationId.isEmpty() ? QVector<MessageItem>{} : m_store.take(conversationId);
-    }
-    recomputeLastMineRow();
-    rebuildActiveIndex();
-    endResetModel();
-}
-
-QString MessageModel::messageIdAt(int row) const {
-    return data(index(row, 0), IdRole).toString();
-}
-
-void MessageModel::setSharedOrigin(const QString& msgId, const QVariantMap& origin) {
-    if (msgId.isEmpty()) return;
-    if (origin.isEmpty()) m_sharedOrigins.remove(msgId);
-    else m_sharedOrigins.insert(msgId, origin);
-    m_derivedLru.remove(msgId);
-    const int row = denseValue(m_activeRowById, msgId, -1);
-    if (row >= 0 && row < m_items.size()) {
-        const QModelIndex idx = index(row, 0);
-        emit dataChanged(idx, idx, {ExtraRole, RowKindRole, CardKindRole, LayoutFlagsRole, LinkifiedTextRole, LinkifiedDescRole});
-    }
-}
-
 QVariantMap MessageModel::displayExtra(const MessageItem& item) const {
     if (m_sharedOrigins.isEmpty()) return item.extra;
     const auto origin = m_sharedOrigins.constFind(item.id);
@@ -1157,22 +315,33 @@ QVariantMap MessageModel::displayExtra(const MessageItem& item) const {
     return extra;
 }
 
-MessageModel::DerivedEntry MessageModel::derivedOf(const MessageItem& item) const {
-    if (item.id.isEmpty()) return buildDerived(item);
+const MessageModel::DerivedEntry* MessageModel::derivedOf(const MessageItem& item) const {
+    if (item.id.isEmpty()) {
+        m_uncachedDerived = buildDerived(item);
+        return &m_uncachedDerived;
+    }
     if (const DerivedEntry* cached = m_derivedLru.object(item.id); cached && cached->revision == item.derivedRevision)
-        return *cached;
+        return cached;
     DerivedEntry entry = buildDerived(item);
     const qsizetype cost = (item.id.size() + entry.linkifiedText.size() + entry.linkifiedDesc.size())
-                               * qsizetype(sizeof(QChar)) + 256;
-    m_derivedLru.insert(item.id, new DerivedEntry(entry), cost);
-    return entry;
+                               * qsizetype(sizeof(QChar)) + estimateMapCost(entry.extra) + 256;
+    if (cost > m_derivedLru.maxCost()) {
+        m_uncachedDerived = std::move(entry);
+        return &m_uncachedDerived;
+    }
+    auto* ptr = new DerivedEntry(std::move(entry));
+    if (!m_derivedLru.insert(item.id, ptr, cost)) {
+        m_uncachedDerived = buildDerived(item);
+        return &m_uncachedDerived;
+    }
+    return m_derivedLru.object(item.id);
 }
 
 MessageModel::DerivedEntry MessageModel::buildDerived(const MessageItem& item) const {
     DerivedEntry entry;
     entry.revision = item.derivedRevision;
     entry.extra = displayExtra(item);
-    const QString type = displayMessageType(item);
+    const QString type = Detail::displayMessageType(item);
     const QString text = Detail::displayText(item);
     entry.rowKind = rowKindOf(type);
     entry.cardKind = cardKindOf(type);
@@ -1303,123 +472,6 @@ QString MessageModel::replyStep(const QString& fromId, int direction) const {
 int MessageModel::rowOfMessage(const QString& msgId) const {
     const int row = activeRowOf(msgId);
     return (row >= 0 && row < m_items.size()) ? row : -1;
-}
-
-void MessageModel::refreshPollCards(const QString& convId) {
-    const bool isActive = !convId.isEmpty() && convId == m_currentConvId;
-    QVector<MessageItem>& thread = threadFor(convId);
-    QSet<qint64> seen;
-    for (int i = int(thread.size()) - 1; i >= 0; --i) {
-        MessageItem& m = thread[i];
-        if (m.messageType != QLatin1String("poll")) continue;
-        const qint64 pollId = m.pollData.value(QStringLiteral("poll_id")).toLongLong();
-        const bool card = pollId <= 0 || !seen.contains(pollId);
-        if (pollId > 0) seen.insert(pollId);
-        if (m.pollCard == card) continue;
-        m.pollCard = card;
-        if (isActive) emit dataChanged(index(i), index(i), {PollCardRole});
-    }
-}
-
-void MessageModel::setPollData(qint64 pollId, const QVariantMap& data, const QString& convId) {
-    if (pollId <= 0) return;
-    auto matches = [pollId](const MessageItem& item) {
-        return item.messageType == QLatin1String("poll") && item.pollData.value("poll_id").toLongLong() == pollId;
-    };
-    auto applyPoll = [&](MessageItem& item) {
-        item.pollData = data;
-        if (!data.value("question").toString().isEmpty()) {
-            item.text = data.value("question").toString();
-            item.invalidateDerived();
-        }
-    };
-    if (convId.isEmpty() || convId == m_currentConvId) {
-        for (int i = 0; i < m_items.size(); ++i) {
-            if (!matches(m_items[i])) continue;
-            applyPoll(m_items[i]);
-            resetRunStarts(i);
-            emit dataChanged(index(i), index(i), {PollDataRole, TextRole, RichTextRole, HasRichMarkupRole});
-        }
-    }
-    if (!convId.isEmpty()) {
-        if (convId != m_currentConvId) {
-            auto it = m_store.find(convId);
-            if (it != m_store.end()) {
-                for (MessageItem& item : *it) {
-                    if (matches(item)) applyPoll(item);
-                }
-            }
-        }
-        return;
-    }
-    for (auto it = m_store.begin(); it != m_store.end(); ++it) {
-        for (MessageItem& item : it.value()) {
-            if (matches(item)) applyPoll(item);
-        }
-    }
-}
-
-QVariantList MessageModel::sharedItems(const QString& kind, int limit) const {
-    static const QRegularExpression url(QStringLiteral(R"(https?://[^\s<>"']+)"));
-    QVariantList out;
-    for (int i = m_items.size() - 1; i >= 0 && out.size() < limit; --i) {
-        const MessageItem& m = m_items.at(i);
-        if (m.isRecalled) continue;
-        QVariantMap e;
-        if (kind == QLatin1String("media")) {
-            if (m.messageType != QLatin1String("image") && m.messageType != QLatin1String("video")) continue;
-            if (m.mediaUrl.isEmpty()) continue;
-            e["thumb"] = m.mediaUrl;
-            e["url"] = m.href.isEmpty() ? m.mediaUrl : m.href;
-            e["isVideo"] = m.messageType == QLatin1String("video");
-            if (m.messageType == QLatin1String("video")) e["fileSize"] = m.fileSize;
-        } else if (kind == QLatin1String("file")) {
-            if (m.messageType != QLatin1String("file")) continue;
-            e["title"] = m.text;
-            e["url"] = m.href.isEmpty() ? m.mediaUrl : m.href;
-            e["fileSize"] = m.fileSize;
-        } else if (kind == QLatin1String("map")) {
-            if (m.messageType != QLatin1String("location")) continue;
-            e["title"] = m.text;
-            e["url"] = m.href;
-            e["thumb"] = m.mediaUrl;
-        } else if (kind == QLatin1String("bank")) {
-            if (m.messageType != QLatin1String("bankcard")) continue;
-            e["title"] = m.text;
-            e["binBank"] = m.extra.value(QStringLiteral("binBank")).toInt();
-        } else if (kind == QLatin1String("voice")) {
-            if (m.messageType != QLatin1String("voice") || m.href.isEmpty()) continue;
-            e["title"] = m.text;
-            e["url"] = m.href;
-            e["fileSize"] = m.fileSize;
-        } else if (kind == QLatin1String("link")) {
-            if (m.messageType == QLatin1String("link")) {
-                e["url"] = m.href;
-                e["title"] = m.text.isEmpty() ? m.href : m.text;
-                e["thumb"] = m.mediaUrl;
-            } else {
-                if (!m.text.contains(QLatin1String("http"))) continue;
-                const auto match = url.match(m.text);
-                if (!match.hasMatch()) continue;
-                QString link = match.captured(0);
-                while (!link.isEmpty() && QStringLiteral(".,;:!?)]}").contains(link.back())) link.chop(1);
-                e["url"] = link;
-                e["title"] = link;
-            }
-        } else {
-            return out;
-        }
-        QString sender = m.senderName;
-        if (sender.isEmpty() && !m.isMine && m_senderResolver && !m.senderId.isEmpty()
-            && m.senderId != QLatin1String("system")) {
-            sender = m_senderResolver(m.senderId).first;
-        }
-        e["msgId"] = m.id;
-        e["senderName"] = sender;
-        e["ts"] = m.ts;
-        out.append(e);
-    }
-    return out;
 }
 
 QString MessageModel::internMessageType(QStringView type) {

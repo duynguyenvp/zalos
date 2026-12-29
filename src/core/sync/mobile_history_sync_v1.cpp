@@ -94,8 +94,9 @@ void MobileHistorySync::onBackupReady(const QJsonObject& data) {
     const QJsonObject info = QJsonDocument::fromJson(data.value("db_info").toString().toUtf8()).object();
     const QJsonObject counts = info.contains("origin_db") ? info.value("origin_db").toObject()
                                                           : info.value("backup_db").toObject();
-    m_expectedMessages = counts.value("msg_total").toInt();
-    m_format = info.value("db_format").toInt(0);
+    bool totalKnown = false;
+    m_expectedMessages = counts.value("msg_total").toVariant().toInt(&totalKnown);
+    m_format = info.value("db_format").toVariant().toInt();
     m_myPlainUid = data.value("uid").toVariant().toString();
     m_url = data.value("url").toString();
     m_fileName = data.value("file_name").toString();
@@ -109,7 +110,7 @@ void MobileHistorySync::onBackupReady(const QJsonObject& data) {
         fail(L("Thông tin bản sao lưu không hợp lệ.", "The backup description is invalid."));
         return;
     }
-    if (m_expectedMessages == 0) {
+    if (totalKnown && m_expectedMessages == 0) {
         setState(Done, L("Điện thoại không có tin nhắn nào để chuyển.", "The phone had no messages to transfer."), 100);
         return;
     }
@@ -348,72 +349,92 @@ void MobileHistorySync::decryptAndRead() {
     worker->start();
 }
 
+struct MobileHistorySync::NoiseRun {
+    QList<QPair<QStringList, QStringList>> batches;
+    quint64 generation{0};
+    int next{0};
+    int unmatched{0};
+    bool matchedAny{false};
+};
+
 void MobileHistorySync::resolveIdsAndImport(const QSet<QString>& users, const QSet<QString>& groups) {
     setState(Importing, L("Đang đối chiếu danh bạ...", "Matching contacts..."), 65);
-
-    struct Pending {
-        int outstanding{0};
-        bool failed{false};
-    };
-    auto pending = std::make_shared<Pending>();
     const QStringList userList(users.cbegin(), users.cend());
     const QStringList groupList(groups.cbegin(), groups.cend());
-    const quint64 gen = m_generation;
     m_ids.clear();
+    auto run = std::make_shared<NoiseRun>();
+    run->generation = m_generation;
+    for (int i = 0; i < qMax(userList.size(), groupList.size()); i += kNoiseBatch) {
+        run->batches.append({userList.mid(i, kNoiseBatch), groupList.mid(i, kNoiseBatch)});
+    }
+    if (run->batches.isEmpty()) {
+        fail(L("Bản sao lưu không có hội thoại hợp lệ.", "The backup has no valid conversations."));
+        return;
+    }
+    resolveNoiseBatch(run, 0);
+}
 
-    auto onReply = [this, pending, gen](const QStringList& askedUsers, const QStringList& askedGroups, bool ok,
-                                        const QJsonValue& data) {
-        if (gen != m_generation) return;
-        const QJsonObject obj = data.toObject();
-        log(QStringLiteral("znoise ok=%1 asked users=%2 groups=%3 reply=%4")
-                .arg(ok).arg(askedUsers.size()).arg(askedGroups.size()).arg(shapeOf(data)));
-        auto apply = [this](const QStringList& asked, const QJsonValue& answer) {
-            if (answer.isArray()) {
-                const QJsonArray arr = answer.toArray();
-                if (arr.size() != asked.size()) return;
-                for (int i = 0; i < arr.size(); ++i) {
-                    const QString noised = arr.at(i).toVariant().toString();
-                    if (!noised.isEmpty() && noised != "0") m_ids.insert(asked.at(i), noised);
-                }
-            } else if (answer.isObject()) {
-                const QJsonObject map = answer.toObject();
-                for (const QString& plain : asked) {
-                    const QString noised = map.value(plain).toVariant().toString();
-                    if (!noised.isEmpty()) m_ids.insert(plain, noised);
-                }
-            }
-        };
-        if (ok) {
-            apply(askedUsers, obj.value("fids"));
-            apply(askedGroups, obj.value("gids"));
-        } else {
-            pending->failed = true;
+bool MobileHistorySync::keepNoisedIds(const QStringList& asked, const QJsonValue& answer) {
+    if (answer.isArray()) {
+        const QJsonArray arr = answer.toArray();
+        if (arr.size() != asked.size()) return asked.isEmpty();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QString noised = arr.at(i).toVariant().toString();
+            if (!noised.isEmpty() && noised != QLatin1String("0")) m_ids.insert(asked.at(i), noised);
         }
-        if (--pending->outstanding > 0) return;
-        if (m_ids.isEmpty()) {
+    } else if (answer.isObject()) {
+        const QJsonObject map = answer.toObject();
+        for (const QString& plain : asked) {
+            const QString noised = map.value(plain).toVariant().toString();
+            if (!noised.isEmpty()) m_ids.insert(plain, noised);
+        }
+    } else {
+        return asked.isEmpty();
+    }
+    return true;
+}
+
+void MobileHistorySync::resolveNoiseBatch(const std::shared_ptr<NoiseRun>& run, int attempt) {
+    if (run->next >= run->batches.size()) {
+        if (!run->matchedAny) {
             fail(L("Không đối chiếu được danh bạ với máy chủ Zalo.", "Couldn't match contacts with Zalo's servers."));
             return;
         }
+        if (run->unmatched > 0) {
+            m_stopNote = L("Chưa đối chiếu được %1 liên hệ nên còn thiếu tin nhắn. Bấm Đồng bộ lại để lấy tiếp.",
+                             "%1 contacts couldn't be matched, so some messages are missing. Sync again to get the rest.")
+                               .arg(run->unmatched);
+        }
         startBackupImport();
-    };
-
-    QList<QPair<QStringList, QStringList>> batches;
-    for (int i = 0; i < qMax(userList.size(), groupList.size()); i += kNoiseBatch) {
-        const QStringList u = userList.mid(i, kNoiseBatch);
-        const QStringList g = groupList.mid(i, kNoiseBatch);
-        if (!u.isEmpty() || !g.isEmpty()) batches.append({u, g});
+        return;
     }
-    pending->outstanding = int(batches.size());
-    runInSequence(int(batches.size()), [this, batches, onReply, gen](int k, std::function<void()> next) {
-        if (gen != m_generation) return;
-        const QStringList u = batches.at(k).first;
-        const QStringList g = batches.at(k).second;
-        m_session->fetchNoisedIds(u, g, [this, onReply, u, g, gen, next](bool ok, const QJsonValue& data, const QString&, int) {
-            onReply(u, g, ok, data);
-            if (gen == m_generation) next();
-        });
+    const QStringList users = run->batches.at(run->next).first;
+    const QStringList groups = run->batches.at(run->next).second;
+    m_session->fetchNoisedIds(users, groups, [this, run, users, groups, attempt](bool ok, const QJsonValue& data, const QString&, int) {
+        if (run->generation != m_generation) return;
+        log(QStringLiteral("znoise ok=%1 attempt=%2 asked users=%3 groups=%4 reply=%5")
+                .arg(ok).arg(attempt).arg(users.size()).arg(groups.size()).arg(shapeOf(data)));
+        const QJsonObject obj = data.toObject();
+        const bool usersKept = ok && keepNoisedIds(users, obj.value("fids"));
+        const bool groupsKept = ok && keepNoisedIds(groups, obj.value("gids"));
+        if ((!usersKept || !groupsKept) && attempt < kNoiseRetries) {
+            QTimer::singleShot(kNoiseRetryMs << attempt, this, [this, run, attempt]() {
+                if (run->generation == m_generation) resolveNoiseBatch(run, attempt + 1);
+            });
+            return;
+        }
+        for (const QString& id : users + groups) {
+            if (!m_ids.value(id).isEmpty()) run->matchedAny = true;
+        }
+        const QStringList lost = (usersKept ? QStringList() : users) + (groupsKept ? QStringList() : groups);
+        for (const QString& id : lost) {
+            if (m_ids.contains(id)) continue;
+            m_ids.insert(id, QString());
+            ++run->unmatched;
+        }
+        ++run->next;
+        resolveNoiseBatch(run, 0);
     });
-    if (pending->outstanding == 0) fail(L("Bản sao lưu không có hội thoại hợp lệ.", "The backup has no valid conversations."));
 }
 
 }

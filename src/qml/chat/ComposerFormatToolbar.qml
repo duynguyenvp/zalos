@@ -45,18 +45,19 @@ Rectangle {
         sourceComponent: RowLayout {
             spacing: Theme.dp(4)
 
+            FormatStateView {
+                id: fmtView
+                source: ZaloClient.composer.active
+            }
+
             Repeater {
                 model: fmtToolbarModel
-                delegate: Rectangle {
+                delegate: ZIconButton {
                     id: fmtButton
                     required property string st
                     required property string icon
                     required property string vi
                     required property string en
-                    FormatStateView {
-                        id: fmtView
-                        source: ZaloClient.composer.active
-                    }
                     readonly property string fmtColor: fmtView.color
                     readonly property bool on: fmtButton.st === "lst_1" || fmtButton.st === "lst_2"
                                                ? fmtView.list === fmtButton.st
@@ -67,32 +68,20 @@ Rectangle {
                     Layout.preferredWidth: Theme.dp(26)
                     Layout.preferredHeight: Theme.dp(26)
                     radius: Theme.dp(4)
-                    color: fmtButton.on ? ThemeManager.selectedColor
-                           : fmtMouse.pressed ? ThemeManager.selectedColor
-                           : fmtMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
-                    ZIcon {
-                        anchors.centerIn: fmtButton
-                        name: fmtButton.icon
-                        size: 16
-                        color: fmtButton.st === "color" && fmtButton.fmtColor.length > 2
+                    color: fmtButton.on || fmtButton.pressed ? ThemeManager.selectedColor
+                           : fmtButton.hovered ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
+                    iconName: fmtButton.icon
+                    iconSize: 16
+                    iconColor: fmtButton.st === "color" && fmtButton.fmtColor.length > 2
                                ? "#" + TextUtils.substring(fmtButton.fmtColor, 2, fmtButton.fmtColor.length)
                                : (fmtButton.on ? ThemeManager.textColor : ThemeManager.secondaryTextColor)
-                    }
-                    MouseArea {
-                        id: fmtMouse
-                        anchors.fill: fmtButton
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: rtfToolbar.actionTriggered(fmtButton.st, fmtButton)
-                        ZLazyTip {
-                            host: fmtMouse
-                            shown: fmtMouse.containsMouse
-                            openDelay: 300
-                            text: I18n.t(fmtButton.vi, fmtButton.en)
-                                  + (fmtButton.st === "undo" ? " (" + rtfToolbar.undoShortcut + ")"
-                                     : fmtButton.st === "redo" ? " (" + rtfToolbar.redoShortcut + ")" : "")
-                        }
-                    }
+                    pressedScale: 1.0
+                    activeFocusOnTab: false
+                    tooltipDelay: 300
+                    tooltip: I18n.t(fmtButton.vi, fmtButton.en)
+                             + (fmtButton.st === "undo" ? " (" + rtfToolbar.undoShortcut + ")"
+                                : fmtButton.st === "redo" ? " (" + rtfToolbar.redoShortcut + ")" : "")
+                    onClicked: rtfToolbar.actionTriggered(fmtButton.st, fmtButton)
                 }
             }
 

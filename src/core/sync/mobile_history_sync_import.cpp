@@ -110,7 +110,7 @@ QJsonArray MobileHistorySync::toMessages(const BackupConversation& conv, const Q
                 uidFrom = QStringLiteral("0");
             } else {
                 uidFrom = noised(row.senderId);
-                if (uidFrom.isEmpty() && !v2Rows) uidFrom = row.senderId;
+                if (uidFrom.isEmpty() && !v2Rows && !ids.contains(row.senderId)) uidFrom = row.senderId;
             }
             idTo = thread;
         } else {
@@ -310,10 +310,15 @@ void MobileHistorySync::startBackupImport() {
     m_importRowOffset = 0;
     m_importedRowsOfConv = 0;
     m_currentConvImported = false;
+    resetImportCounters(false);
+    importNextChunk();
+}
+
+void MobileHistorySync::resetImportCounters(bool v2Rows) {
+    m_importV2Rows = v2Rows;
     m_importedMessages = 0;
     m_importedConversations = 0;
     m_importedConvKeys.clear();
-    m_importV2Rows = false;
     m_rowsPerTick = 50;
     m_importTicks = 0;
     m_importConvertMs = m_importSaveMs = 0;
@@ -321,7 +326,6 @@ void MobileHistorySync::startBackupImport() {
     m_skipReasons.clear();
     m_storeInserted = m_storeUpdated = m_storeDeduped = m_storeFailed = 0;
     m_ingestReasons.clear();
-    importNextChunk();
 }
 
 void MobileHistorySync::importNextChunk() {
@@ -369,15 +373,22 @@ void MobileHistorySync::readNextPage() {
 }
 
 void MobileHistorySync::finishImport() {
-    const QString stopNote = std::exchange(m_v2StopNote, QString());
+    const QString stopNote = std::exchange(m_stopNote, QString());
+    const bool complete = stopNote.isEmpty() && m_storeFailed == 0;
+    resetV2State();
+    m_importedConvKeys.clear();
     cleanup();
     QString status = L("Đã chuyển %1 tin nhắn của %2 hội thoại từ điện thoại.",
                        "Transferred %1 messages from %2 conversations.")
                          .arg(m_importedMessages).arg(m_importedConversations);
     if (!stopNote.isEmpty()) status += QLatin1Char(' ') + stopNote;
+    if (m_storeFailed > 0) {
+        status += L(" Không lưu được %1 tin nhắn. Hãy kiểm tra dung lượng trống rồi đồng bộ lại.",
+                    " Couldn't save %1 messages. Check free disk space, then sync again.").arg(m_storeFailed);
+    }
     if (m_metaSet) {
-        m_metaSet(kMetaPhoneSynced, QStringLiteral("1"));
-        m_metaSet(kMetaIncrementalFailed, QString());
+        if (complete) m_metaSet(kMetaPhoneSynced, QStringLiteral("1"));
+        if (complete || m_importV2Rows) m_metaSet(kMetaIncrementalFailed, QString());
     }
     m_v2Incremental = false;
     if (m_skipped > 0) status += L(" Bỏ qua %1 tin không hiển thị được.", " Skipped %1 messages that can't be shown.").arg(m_skipped);

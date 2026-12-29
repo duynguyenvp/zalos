@@ -30,7 +30,7 @@ void ZaloSession::fetchCloudHistory(const QString& threadId, bool isMyCloud, con
 
 void ZaloSession::sendQuote(const QString& threadId, bool isGroup, const QString& text, const QJsonObject& quoted,
                             Callback cb, const QString& cliMsgId, const QJsonArray& styles,
-                            const QJsonArray& mentions, qint64 ttl) {
+                            const QJsonArray& mentions, qint64 ttl, int urgency) {
     const QJsonValue content = quoted.value("content");
     QString qmsgOwner = quoted.value("uidFrom").toVariant().toString();
     if (qmsgOwner.isEmpty() || qmsgOwner == QLatin1String("0")) {
@@ -69,13 +69,13 @@ void ZaloSession::sendQuote(const QString& threadId, bool isGroup, const QString
         params["qmsgAttach"] = compactJson(attach);
         if (const QString info = Detail::mentionInfoJson(mentions, text.size()); !info.isEmpty()) params["mentionInfo"] = info;
         if (const QString props = textPropertiesJson(styles); !props.isEmpty()) params["textProperties"] = props;
-        applyUrgency(params);
+        applyUrgency(params, urgency);
         apiPost("group", "/api/group/quote", params, cb);
     } else {
         params["toid"] = threadId;
         params["imei"] = m_imei;
         if (const QString props = textPropertiesJson(styles); !props.isEmpty()) params["textProperties"] = props;
-        applyUrgency(params);
+        applyUrgency(params, urgency);
         apiPost("chat", "/api/message/quote", params, cb);
     }
 }
@@ -95,12 +95,12 @@ QString ZaloSession::textPropertiesJson(const QJsonArray& styles) {
 }
 
 void ZaloSession::sendText(const QString& threadId, bool isGroup, const QString& text, Callback cb,
-                           const QString& cliMsgId, const QJsonArray& styles, qint64 ttl) {
+                           const QString& cliMsgId, const QJsonArray& styles, qint64 ttl, int urgency) {
     const qint64 clientId = cliMsgId.isEmpty() ? QDateTime::currentMSecsSinceEpoch() : cliMsgId.toLongLong();
     QJsonObject params{{"message", text}, {"clientId", clientId}, {"ttl", ttl}};
     const QString props = textPropertiesJson(styles);
     if (!props.isEmpty()) params.insert("textProperties", props);
-    applyUrgency(params);
+    applyUrgency(params, urgency);
     if (isGroup) {
         params.insert("visibility", 0);
         params.insert("grid", threadId);
@@ -278,10 +278,10 @@ void ZaloSession::sendLink(const QString& threadId, bool isGroup, const QString&
 }
 
 void ZaloSession::sendMention(const QString& groupId, const QString& text, const QJsonArray& mentions, Callback cb,
-                              const QString& cliMsgId, const QJsonArray& styles, qint64 ttl) {
+                              const QString& cliMsgId, const QJsonArray& styles, qint64 ttl, int urgency) {
     const QString mentionInfo = Detail::mentionInfoJson(mentions, text.size());
     if (mentionInfo.isEmpty()) {
-        sendText(groupId, true, text, cb, cliMsgId, styles, ttl);
+        sendText(groupId, true, text, cb, cliMsgId, styles, ttl, urgency);
         return;
     }
     const qint64 clientId = cliMsgId.isEmpty() ? QDateTime::currentMSecsSinceEpoch() : cliMsgId.toLongLong();
@@ -289,7 +289,7 @@ void ZaloSession::sendMention(const QString& groupId, const QString& text, const
                        {"mentionInfo", mentionInfo},
                        {"visibility", 0}, {"ttl", ttl}, {"grid", groupId}};
     if (const QString props = textPropertiesJson(styles); !props.isEmpty()) params.insert("textProperties", props);
-    applyUrgency(params);
+    applyUrgency(params, urgency);
     apiPost("group", "/api/group/mention", params, cb, {{"nretry", "0"}});
 }
 

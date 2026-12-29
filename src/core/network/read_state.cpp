@@ -3,7 +3,6 @@
 #include "base/json_view.h"
 #include "zalo_session.h"
 
-#include <QJsonDocument>
 #include <QTimer>
 
 #include <utility>
@@ -25,7 +24,7 @@ ReadState::ReadState(Hooks hooks, QObject* parent)
 void ReadState::reset() {
     dropPendingReplies();
     resetPoints();
-    m_seenSent.clear();
+    m_seenUpTo.clear();
     m_seenInFlight.clear();
     m_seenQueue.clear();
     m_seenPaceTimer->stop();
@@ -109,27 +108,46 @@ void ReadState::syncPoints() {
                     return;
                 }
                 m_syncRetries = 0;
-                QJsonObject obj = data.toObject();
-                if (data.isString()) obj = QJsonDocument::fromJson(data.toString().toUtf8()).object();
-                emit pointsReceived(ZaloSession::readPointsOf(obj));
+                announcePoints(data);
             }));
     }
+}
+
+void ReadState::fetchPoints(const QStringList& groups, const QStringList& users, std::function<void(bool)> done) {
+    if (!session()) {
+        done(false);
+        return;
+    }
+    session()->fetchLastSeen(groups, users,
+        whileCurrent([this, done = std::move(done)](bool ok, const QJsonValue& data, const QString&, int) {
+            if (!session()) return;
+            if (ok) announcePoints(data);
+            done(ok);
+        }));
+}
+
+void ReadState::announcePoints(const QJsonValue& data) {
+    emit pointsReceived(ZaloSession::readPointsOf(jsonObjectOf(data)));
 }
 
 void ReadState::sendSeen(const QString& convId, bool isGroup, const QVector<Models::MessageItem>& rows,
                          const QHash<QString, QJsonObject>& raws) {
     if (convId.isEmpty() || !canSendSeen()) return;
-    if (m_seenSent.size() > kMaxSeenSent) m_seenSent.clear();
     const QString myUid = m_hooks.myUid();
     QJsonArray unseen;
     QStringList batchIds;
+    const qulonglong seenUpTo = m_seenUpTo.value(convId);
+    qulonglong newest = 0;
+    int incoming = 0;
     for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
-        if (unseen.size() >= kSeenBatchRows) break;
-        if (it->isMine || it->isRecalled || m_seenSent.contains(it->id) || m_seenInFlight.contains(it->id)) continue;
+        if (it->isMine || it->isRecalled) continue;
         if (it->senderId == QLatin1String("0") || it->senderId == myUid) continue;
         bool ok = false;
         const qulonglong idNum = it->id.toULongLong(&ok);
         if (!ok || idNum == 0) continue;
+        if (++incoming > kSeenBatchRows) break;
+        if (idNum <= seenUpTo || m_seenInFlight.contains(it->id)) continue;
+        newest = qMax(newest, idNum);
         if (!raws.isEmpty()) {
             const QJsonObject raw = raws.value(it->id);
             if (!raw.isEmpty()) {
@@ -155,7 +173,7 @@ void ReadState::sendSeen(const QString& convId, bool isGroup, const QVector<Mode
         m_seenInFlight.insert(it->id);
     }
     if (unseen.isEmpty()) return;
-    const PendingSeen pending{convId, isGroup, unseen, batchIds};
+    const PendingSeen pending{convId, isGroup, unseen, batchIds, newest};
     if (convId == m_hooks.currentConversation()) m_seenQueue.prepend(pending);
     else m_seenQueue.append(pending);
     pumpSeenQueue();
@@ -176,18 +194,12 @@ void ReadState::postSeen(const PendingSeen& pending) {
         return;
     }
     session()->sendSeen(pending.convId, pending.isGroup, pending.msgs,
-        whileCurrent([this, batchIds = pending.ids](bool ok, const QJsonValue&, const QString&, int) {
-            for (const QString& id : batchIds) {
-                m_seenInFlight.remove(id);
-                if (ok) m_seenSent.insert(id);
-            }
+        whileCurrent([this, convId = pending.convId, batchIds = pending.ids, newest = pending.newest](bool ok, const QJsonValue&, const QString&, int) {
+            for (const QString& id : batchIds) m_seenInFlight.remove(id);
+            if (!ok) return;
+            qulonglong& seenUpTo = m_seenUpTo[convId];
+            seenUpTo = qMax(seenUpTo, newest);
         }));
-}
-
-void ReadState::trimSeen() {
-    if (m_seenSent.size() <= kMaxSeenSent) return;
-    m_seenSent.clear();
-    m_seenSent.squeeze();
 }
 
 void ReadState::toggleMark(const QString& id) {

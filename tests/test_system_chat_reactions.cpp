@@ -1,4 +1,19 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include <QPainter>
+#include "core/views/chat_reaction_views.h"
+#include "core/network/app_preferences.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/platform/icon_image_provider.h"
+#include "test_support_loopback.h"
+#include "core/network/pin_board.h"
+#include <QGlyphRun>
+#include <QTextLayout>
+#include "core/network/reaction_board.h"
+#include "core/network/user_profile.h"
+#include "core/platform/ui_state.h"
+#include "core/platform/theme_manager.h"
+#include "core/network/zalo_api_client.h"
 
 class TestSystemChatReactions : public QObject {
     Q_OBJECT
@@ -220,6 +235,110 @@ private slots:
         d = client.reactionBoard()->details("m-r1");
         QCOMPARE(d.value("total").toInt(), 3);
         QCOMPARE(d.value("groups").toList().size(), 2);
+    }
+
+    void testPeopleListsPickTheRowUnderThePointer() {
+        const QString peer = QStringLiteral("u-people-peer");
+        ZaloClient client;
+        ThemeManager themeMgr;
+        SystemTrayController trayCtrl;
+        themeMgr.setInterfaceScalePercent(100);
+        client.setLoggedInForTesting(true);
+        client.setMyUidForTesting(QStringLiteral("u-people-me"));
+        client.setUserForTesting(peer, QStringLiteral("Fixture Peer With A Rather Long Name"), QString());
+        client.selectConversation(peer, QStringLiteral("Fixture Peer"), QString());
+        MessageItem item;
+        item.id = QStringLiteral("64001");
+        item.cliMsgId = item.id;
+        item.isMine = true;
+        item.text = QStringLiteral("Fixture people");
+        item.ts = QDateTime::currentMSecsSinceEpoch() - 60000;
+        client.messageModel()->mergeMessages(peer, {item});
+        const auto reactAs = [&](const QString& uid, const char* icon, int type) {
+            client.reactionBoard()->receive(QJsonArray{
+                QJsonObject{{"uidFrom", uid}, {"idTo", peer}, {"content", QJsonObject{{"rIcon", icon}, {"rType", type},
+                    {"rMsg", QJsonArray{QJsonObject{{"gMsgID", "64001"}}}}}}}}, false);
+        };
+        reactAs(peer, "/-heart", 5);
+        reactAs(QStringLiteral("0"), "/-strong", 3);
+        QVariantList groups;
+        for (int i = 0; i < 3; ++i)
+            groups.append(QVariantMap{{"id", QStringLiteral("g-people%1").arg(i)}, {"name", QStringLiteral("Fixture Group %1").arg(i)},
+                                      {"avatar", QString()}, {"memberCount", 10}});
+        client.viewProfile(peer);
+        client.profile()->setRelatedGroupsForTesting(groups);
+        client.ui()->setShowUserProfileModal(false);
+
+        QQmlEngine engine;
+        engine.addImageProvider(QStringLiteral("avatar"), new AvatarImageProvider);
+        engine.addImageProvider(QStringLiteral("icon"), new Zalos::Core::Platform::IconImageProvider);
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        QQmlComponent component(&engine);
+        component.setData(R"(import QtQuick
+import Zalos
+Window {
+    id: host
+    width: 420; height: 460; visible: true
+    color: ThemeManager.chatBackgroundColor
+    property string shown: ""
+    property int chosen: -1
+    property string owner: leave.selectedNewOwnerId
+    property var people: [{ uid: "-1", name: "All", hint: "Notify everyone" }, { uid: "a", name: "Fixture One" },
+                          { uid: "b", name: "Fixture Two With A Name That Is Much Too Long For One Single Row", hint: "Nickname" }]
+    property var quick: [{ keyword: "hello", preview: "Fixture quick message" }, { keyword: "bye", preview: "" }]
+    MemberRoster { id: roster; Component.onCompleted: { setAll([{ id: "m1", name: "Fixture Member" }, { id: "m2", name: "Fixture Other" }, { id: "m3", name: "Fixture Third" }]); showAll(); } }
+    component Suggest: ChatSuggestPopup {
+        composerFocused: host.shown === mode; composerY: 0; hostWidth: 400; areaHeight: 440; y: 10; index: 1
+        onChosen: function(row: int): void { host.chosen = row; }
+    }
+    Suggest { mode: "mention"; items: host.people; count: 3 }
+    Suggest { mode: "quick"; items: host.quick; count: 2 }
+    ReactionDetailsPopup {
+        id: reactions
+        messageId: "64001"; view: ZaloClient.reactionBoard.detailView("64001"); tab: ""; areaWidth: 420; areaHeight: 440
+    }
+    ConversationLeaveConfirmDialog {
+        id: leave
+        confirmAction: "leave"; confirmTarget: ""; confirmName: ""; myRole: "owner"; leaveOwnerRoster: roster
+    }
+    UserProfileMutualGroups { visible: host.shown === "mutual"; x: 20; y: 20; width: 340 }
+    function show(what: string): void {
+        leave.close(); reactions.close();
+        host.shown = what;
+        if (what === "reactions") reactions.openAt(null, 210, 300, 330);
+        else if (what === "leave") leave.open();
+    }
+})", QUrl());
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto* window = qobject_cast<QQuickWindow*>(root.data());
+        QVERIFY(window != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        const auto show = [&](const char* what, const QPoint& pointer) {
+            QTest::mouseMove(window, QPoint(2, 2));
+            QMetaObject::invokeMethod(window, "show", Q_ARG(QString, QString::fromLatin1(what)));
+            QTest::qWait(350);
+            QTest::mouseMove(window, pointer);
+            TestSupport::waitForUiSettled(window, 200);
+            window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/people_%1.png").arg(QLatin1String(what)));
+        };
+        show("mention", QPoint(200, 124));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(200, 124));
+        QCOMPARE(window->property("chosen").toInt(), 2);
+        show("quick", QPoint(200, 36));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(200, 36));
+        QCOMPARE(window->property("chosen").toInt(), 0);
+        show("reactions", QPoint(200, 280));
+        show("mutual", QPoint(200, 65));
+        show("leave", QPoint(2, 2));
+        QQuickItem* section = nullptr;
+        QTRY_VERIFY((section = window->findChild<QQuickItem*>(QStringLiteral("leaveOwnerPickerSection"))) != nullptr);
+        const QPoint second = section->mapToScene(QPointF(section->width() / 2, 4 + 42 + 20)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, second);
+        QCOMPARE(window->property("owner").toString(), QStringLiteral("m2"));
+        TestSupport::waitForUiSettled(window, 200);
+        window->grabWindow().save(QStringLiteral(ZALOS_BUILD_DIR "/people_leave_picked.png"));
     }
 
     void testReactionMenuOpensAbovePillOnHoverAndClick() {

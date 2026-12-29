@@ -89,6 +89,9 @@ protected:
         if (current.size() != before) emit countChanged();
         return incremental;
     }
+
+private:
+    mutable QHash<int, QByteArray> m_roleNames;
 };
 
 }

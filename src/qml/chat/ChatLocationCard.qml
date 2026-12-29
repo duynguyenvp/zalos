@@ -202,7 +202,7 @@ ColumnLayout {
                     if (locCard.hasCoords)
                         locCard.mapPickerRequested(chooseMapLink, locCard.lat, locCard.lng, locCard.text, locCard.href);
                     else if (locCard.href !== "")
-                        ZaloClient.openLink(locCard.href);
+                        ZaloClient.links.openLink(locCard.href);
                 }
             }
         }
@@ -212,9 +212,9 @@ ColumnLayout {
         onTapped: {
             if (chooseMapLink.hovered) return;
             if (locCard.hasCoords)
-                ZaloClient.openLocationInMap(ZaloClient.settings.mapProvider, locCard.lat, locCard.lng, locCard.text, locCard.href);
+                ZaloClient.links.openLocationInMap(ZaloClient.settings.mapProvider, locCard.lat, locCard.lng, locCard.text, locCard.href);
             else if (locCard.href !== "")
-                ZaloClient.openLink(locCard.href);
+                ZaloClient.links.openLink(locCard.href);
         }
     }
     HoverHandler { cursorShape: (locCard.hasCoords || locCard.href !== "") ? Qt.PointingHandCursor : Qt.ArrowCursor }

@@ -1,15 +1,14 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZDialog {
     id: root
     objectName: "conversationStorageDialog"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     anchors.centerIn: parent
-    width: Math.min(Theme.dp(440), T.Overlay.overlay.width - Theme.dp(32))
+    width: Math.min(Theme.dp(440), ZOverlay.overlay.width - Theme.dp(32))
     title: I18n.t("Dữ liệu theo hội thoại", "Data by chat")
     contentSpacing: Theme.dp(10)
 
@@ -74,7 +73,7 @@ ZDialog {
     ListView {
         id: usageList
         objectName: "conversationStorageList"
-        T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+        ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
         Layout.fillWidth: true
         Layout.preferredHeight: Theme.dp(340)
         clip: true

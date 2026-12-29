@@ -6,113 +6,12 @@ import Zalos
 ColumnLayout {
     id: navTab
     property bool compact: false
-    spacing: 18
+    spacing: Theme.dp(8)
 
-    component PreviewLabelDot: Item {
-        id: pItem
-        property string styleMode: "classic"
-        property color dotColor: "#E5484D"
-        property color darkDotColor: "#FF6F74"
-        property string initials: "CV"
-        property int badgeCount: 0
-        property bool active: false
-        readonly property color outlineColor: ThemeManager.railIsLight ? pItem.dotColor : pItem.darkDotColor
-
-        width: Theme.dp(24)
-        height: Theme.dp(24)
-
-        Rectangle {
-            visible: pItem.styleMode === "squircle" && pItem.active
-            anchors.left: pItem.left
-            anchors.leftMargin: -Theme.dp(5)
-            anchors.verticalCenter: pItem.verticalCenter
-            width: Theme.dp(3)
-            height: Theme.dp(12)
-            radius: width / 2
-            color: ThemeManager.railForegroundColor
-        }
-
-        Rectangle {
-            id: pDisc
-            anchors.centerIn: parent
-            width: Theme.dp(22)
-            height: Theme.dp(22)
-            radius: pItem.styleMode === "squircle" ? Theme.dp(6) : width / 2
-            color: {
-                if (pItem.styleMode === "outline")
-                    return pItem.active ? ThemeManager.railSurfaceActiveTint : ThemeManager.railHoverClearColor;
-                if (pItem.styleMode === "glass")
-                    return pItem.active ? ThemeManager.railSurfaceActiveTint : ThemeManager.railSurfaceTint;
-                if (pItem.styleMode === "squircle")
-                    return pItem.active ? pItem.dotColor : ThemeManager.railSurfaceTint;
-                return pItem.dotColor;
-            }
-            border.width: pItem.styleMode === "outline" ? Theme.dp(2) : (pItem.active ? 1.5 : 1)
-            border.color: {
-                if (pItem.styleMode === "outline")
-                    return pItem.outlineColor;
-                if (pItem.styleMode === "glass")
-                    return pItem.active ? ThemeManager.railForegroundColor : ThemeManager.railSurfaceActiveTint;
-                return pItem.active ? ThemeManager.railForegroundColor : "#40FFFFFF";
-            }
-
-            ZText {
-                visible: ZaloClient.settings.labelFolderBadge === "initials"
-                anchors.centerIn: parent
-                text: pItem.initials
-                font.pixelSize: Theme.fontMicro
-                font.weight: Font.DemiBold
-                color: (pItem.styleMode === "classic" || (pItem.styleMode === "squircle" && pItem.active))
-                       ? "#FFFFFF" : ThemeManager.railForegroundColor
-            }
-
-            ZIcon {
-                visible: ZaloClient.settings.labelFolderBadge !== "initials"
-                anchors.centerIn: parent
-                name: ZaloClient.settings.labelFolderBadge === "folder" ? "folder" : "label"
-                size: 11
-                color: (pItem.styleMode === "classic" || (pItem.styleMode === "squircle" && pItem.active))
-                       ? "#FFFFFF"
-                       : (pItem.styleMode === "outline"
-                          ? pItem.outlineColor
-                          : ThemeManager.railForegroundColor)
-            }
-        }
-
-        Rectangle {
-            visible: pItem.styleMode === "glass"
-            anchors.right: pDisc.right
-            anchors.bottom: pDisc.bottom
-            anchors.rightMargin: -1
-            anchors.bottomMargin: -1
-            width: Theme.dp(7)
-            height: Theme.dp(7)
-            radius: width / 2
-            color: pItem.dotColor
-            border.width: 1
-            border.color: ThemeManager.railBackgroundColor
-        }
-
-        Rectangle {
-            visible: ZaloClient.settings.labelFolderShowCount && pItem.badgeCount > 0
-            anchors.top: pDisc.top
-            anchors.right: pDisc.right
-            anchors.topMargin: -Theme.dp(2)
-            anchors.rightMargin: -Theme.dp(3)
-            width: Theme.dp(10)
-            height: Theme.dp(10)
-            radius: width / 2
-            color: ThemeManager.surfaceColor
-            border.width: 1
-            border.color: ThemeManager.railBackgroundColor
-
-            ZText {
-                anchors.centerIn: parent
-                text: "" + pItem.badgeCount
-                font.pixelSize: Theme.dp(7)
-                font.weight: Font.Bold
-            }
-        }
+    component PreviewLabel: LabelFolderItem {
+        enabled: false
+        size: 22
+        badge: ZaloClient.settings.labelFolderBadge
     }
 
     component LabelStyleTile: ColumnLayout {
@@ -134,10 +33,10 @@ ColumnLayout {
 
             Row {
                 anchors.centerIn: parent
-                spacing: Theme.dp(10)
+                spacing: Theme.dp(12)
 
-                PreviewLabelDot { styleMode: tile.styleMode; dotColor: "#E5484D"; darkDotColor: "#FF6F74"; initials: "CV"; badgeCount: 3; active: true }
-                PreviewLabelDot { styleMode: tile.styleMode; dotColor: "#2B974F"; darkDotColor: "#36BC63"; initials: "KH"; badgeCount: 2; active: false }
+                PreviewLabel { style: tile.styleMode; dotColor: "#E5484D"; initials: "CV"; count: ZaloClient.settings.labelFolderShowCount ? 3 : 0; active: true }
+                PreviewLabel { style: tile.styleMode; dotColor: "#2B974F"; initials: "KH"; count: ZaloClient.settings.labelFolderShowCount ? 2 : 0 }
             }
 
             Rectangle {
@@ -177,13 +76,12 @@ ColumnLayout {
 
     SettingsSectionTitle { text: I18n.t("Tiện ích trên thanh điều hướng", "Navigation shortcuts") }
 
-    ColumnLayout {
-        Layout.fillWidth: true
-        spacing: Theme.dp(8)
+    SettingsGroupCard {
+        objectName: "navigationShortcutsGroup"
 
         SettingsToggleRow {
             objectName: "showBusinessButtonRow"
-            Layout.fillWidth: true
+            grouped: true
             title: I18n.t("Công cụ zBusiness", "zBusiness tools")
             subtitle: I18n.t("Lối tắt danh mục sản phẩm và trả lời tự động",
                              "Shortcut to product catalog and auto-reply")
@@ -193,7 +91,7 @@ ColumnLayout {
 
         SettingsToggleRow {
             objectName: "showKikiButtonRow"
-            Layout.fillWidth: true
+            grouped: true
             title: I18n.t("Trợ lý Kiki", "Kiki assistant")
             subtitle: I18n.t("Nút mở trợ lý Kiki ở cuối thanh điều hướng",
                              "Button to open the Kiki assistant at the bottom of the navigation bar")
@@ -203,7 +101,7 @@ ColumnLayout {
 
         SettingsToggleRow {
             objectName: "showLabelFoldersRow"
-            Layout.fillWidth: true
+            grouped: true
             title: I18n.t("Thẻ phân loại", "Labels")
             subtitle: I18n.t("Ghim thẻ phân loại lên thanh điều hướng để lọc nhanh hội thoại",
                              "Pin labels to the navigation bar to filter chats quickly")
@@ -213,6 +111,7 @@ ColumnLayout {
     }
 
     SettingsSectionTitle {
+        Layout.topMargin: Theme.dp(12)
         visible: ZaloClient.settings.showLabelFolders
         text: I18n.t("Giao diện thẻ phân loại", "Label style")
     }
@@ -221,6 +120,7 @@ ColumnLayout {
         visible: ZaloClient.settings.showLabelFolders
         Layout.fillWidth: true
         columns: navTab.compact ? 2 : 4
+        uniformCellWidths: true
         columnSpacing: Theme.dp(8)
         rowSpacing: Theme.dp(8)
 
@@ -249,48 +149,57 @@ ColumnLayout {
         }
     }
 
-    SettingsToggleRow {
-        objectName: "labelFolderCountRow"
+    SettingsGroupCard {
+        objectName: "labelFolderGroup"
+        Layout.topMargin: Theme.dp(4)
         visible: ZaloClient.settings.showLabelFolders
-        Layout.fillWidth: true
-        title: I18n.t("Hiện số hội thoại trên mỗi thẻ", "Show chat count on each label")
-        checked: ZaloClient.settings.labelFolderShowCount
-        onToggled: function(value: bool): void { ZaloClient.settings.labelFolderShowCount = value; }
-    }
 
-    SettingsRow {
-        id: insideRow
-        objectName: "labelFolderBadgeRow"
-        visible: ZaloClient.settings.showLabelFolders
-        title: I18n.t("Hiển thị bên trong thẻ", "Inside each label")
-        readonly property real optionWidth: Math.min(Theme.dp(112), (insideRow.width - Theme.dp(28) - 16) / 3)
-
-        SettingsSegmentedOption {
-            objectName: "folderBadgeInitialsOption"
-            Layout.preferredWidth: insideRow.optionWidth
-            label: I18n.t("Chữ viết tắt", "Initials")
-            selected: ZaloClient.settings.labelFolderBadge === "initials"
-            onChosen: ZaloClient.settings.labelFolderBadge = "initials"
+        SettingsToggleRow {
+            objectName: "labelFolderCountRow"
+            grouped: true
+            title: I18n.t("Hiện số hội thoại trên mỗi thẻ", "Show chat count on each label")
+            checked: ZaloClient.settings.labelFolderShowCount
+            onToggled: function(value: bool): void { ZaloClient.settings.labelFolderShowCount = value; }
         }
 
-        SettingsSegmentedOption {
-            objectName: "folderBadgeTagOption"
-            Layout.preferredWidth: insideRow.optionWidth
-            label: I18n.t("Biểu tượng thẻ", "Tag icon")
-            tip: label
-            icon: "tag"
-            selected: ZaloClient.settings.labelFolderBadge === "tag"
-            onChosen: ZaloClient.settings.labelFolderBadge = "tag"
-        }
+        SettingsRow {
+            id: insideRow
+            objectName: "labelFolderBadgeRow"
+            grouped: true
+            title: I18n.t("Hiển thị bên trong thẻ", "Inside each label")
+            readonly property real optionWidth: Math.min(Theme.dp(112), (insideRow.width - Theme.dp(38)) / 3)
 
-        SettingsSegmentedOption {
-            objectName: "folderBadgeFolderOption"
-            Layout.preferredWidth: insideRow.optionWidth
-            label: I18n.t("Biểu tượng ngăn", "Category icon")
-            tip: label
-            icon: "folder"
-            selected: ZaloClient.settings.labelFolderBadge === "folder"
-            onChosen: ZaloClient.settings.labelFolderBadge = "folder"
+            SettingsSegmentedBar {
+                objectName: "labelFolderBadgeOptions"
+
+                SettingsSegmentedOption {
+                    objectName: "folderBadgeInitialsOption"
+                    Layout.preferredWidth: insideRow.optionWidth
+                    label: I18n.t("Chữ viết tắt", "Initials")
+                    selected: ZaloClient.settings.labelFolderBadge === "initials"
+                    onChosen: ZaloClient.settings.labelFolderBadge = "initials"
+                }
+
+                SettingsSegmentedOption {
+                    objectName: "folderBadgeTagOption"
+                    Layout.preferredWidth: insideRow.optionWidth
+                    label: I18n.t("Biểu tượng thẻ", "Tag icon")
+                    tip: label
+                    icon: "tag"
+                    selected: ZaloClient.settings.labelFolderBadge === "tag"
+                    onChosen: ZaloClient.settings.labelFolderBadge = "tag"
+                }
+
+                SettingsSegmentedOption {
+                    objectName: "folderBadgeFolderOption"
+                    Layout.preferredWidth: insideRow.optionWidth
+                    label: I18n.t("Biểu tượng ngăn", "Category icon")
+                    tip: label
+                    icon: "folder"
+                    selected: ZaloClient.settings.labelFolderBadge === "folder"
+                    onChosen: ZaloClient.settings.labelFolderBadge = "folder"
+                }
+            }
         }
     }
 }

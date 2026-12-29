@@ -2,15 +2,20 @@
 
 #include <QtQml/qqmlregistration.h>
 
+#include <QMutex>
 #include <QObject>
 #include <QString>
 #include <QTimer>
 
-class QAudioInput;
-class QMediaCaptureSession;
-class QMediaRecorder;
+#include <atomic>
+#include <memory>
+#include <vector>
 
 namespace Zalos::Core::Media {
+
+namespace Audio {
+class CaptureStream;
+}
 
 class VoiceRecorder : public QObject {
     Q_OBJECT
@@ -55,21 +60,21 @@ private:
     };
 
     void finish(bool keep);
-    void settleStopped();
+    bool writeAacFile(const QString& path, const std::vector<float>& pcm);
     void ensurePassiveProbe() const;
 
-    QMediaCaptureSession* m_session{nullptr};
-    QAudioInput* m_input{nullptr};
-    QMediaRecorder* m_recorder{nullptr};
+    std::unique_ptr<Audio::CaptureStream> m_capture;
+    QMutex m_pcmMutex;
+    std::vector<float> m_pcm;
     QTimer m_tick;
     Clip m_active;
-    Clip m_stopping;
     quint64 m_clipSeq{0};
     mutable QString m_unavailableReason;
     mutable bool m_probed{false};
     qint64 m_startedAt{0};
     int m_durationMs{0};
     bool m_recording{false};
+    std::atomic<bool> m_accepting{false};
 };
 
 enum class VoiceClipAction { Send, Discard };

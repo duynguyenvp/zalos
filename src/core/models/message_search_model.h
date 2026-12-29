@@ -4,9 +4,11 @@
 
 #include <QAbstractListModel>
 #include <QTimer>
+#include <QVariantList>
 #include <QVector>
 
 #include <functional>
+#include <utility>
 
 #include "row_list_model.h"
 
@@ -26,9 +28,11 @@ public:
         QString senderName;
         QString text;
         qint64 ts{0};
+        QVariantList memberAvatars;
+        int memberCount{0};
     };
     enum Roles { MsgIdRole = Qt::UserRole + 1, ConvIdRole, ConvNameRole, AvatarRole, IsGroupRole, SenderNameRole,
-                 TextRole, TsRole };
+                 TextRole, TsRole, MemberAvatarsRole, MemberCountRole };
 
     using Provider = std::function<QVector<Hit>(const QString& query)>;
     using AsyncProvider = std::function<void(const QString& query, std::function<void(QVector<Hit>)> done)>;
@@ -36,11 +40,12 @@ public:
     explicit MessageSearchModel(Provider provider, QObject* parent = nullptr, int minLength = 2);
     MessageSearchModel(Async, AsyncProvider provider, QObject* parent = nullptr, int minLength = 2);
 
-
     void setQuery(const QString& query);
     Q_INVOKABLE void clear();
     QVariantMap firstHitSummary() const;
     void runNow();
+    void setGroupPicture(std::function<void(Hit&)> fill) { m_groupPicture = std::move(fill); }
+    void setMemberAvatars(const QString& convId, const QVariantList& members);
 
 private:
     int rowTotal() const override { return int(m_hits.size()); }
@@ -50,6 +55,7 @@ private:
     void run(std::function<void()> onDone = {});
     void apply(QVector<Hit>&& hits);
     AsyncProvider m_provider;
+    std::function<void(Hit&)> m_groupPicture;
     QVector<Hit> m_hits;
     QString m_query;
     QTimer m_debounce;

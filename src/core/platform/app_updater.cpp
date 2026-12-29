@@ -13,8 +13,10 @@
 #include <QStringList>
 #include <QSysInfo>
 
+#ifdef Q_OS_UNIX
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 #include <cstdio>
@@ -206,7 +208,11 @@ AppImageReplaceResult replaceAppImageFile(const QString& targetPath, const QStri
             return AppImageReplaceResult::Failed;
         }
     }
-    if (!dst.flush() || dst.error() != QFileDevice::NoError || ::fsync(dst.handle()) != 0) {
+    if (!dst.flush() || dst.error() != QFileDevice::NoError
+#ifdef Q_OS_UNIX
+        || ::fsync(dst.handle()) != 0
+#endif
+    ) {
         if (errorOut) *errorOut = dst.errorString();
         dst.close();
         QFile::remove(stagedPath);
@@ -235,11 +241,13 @@ AppImageReplaceResult replaceAppImageFile(const QString& targetPath, const QStri
         QFile::remove(stagedPath);
         return AppImageReplaceResult::Failed;
     }
+#ifdef Q_OS_UNIX
     const int dirFd = ::open(QFile::encodeName(targetInfo.absolutePath()).constData(), O_RDONLY | O_DIRECTORY);
     if (dirFd >= 0) {
         ::fsync(dirFd);
         ::close(dirFd);
     }
+#endif
     return AppImageReplaceResult::Replaced;
 }
 

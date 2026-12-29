@@ -11,21 +11,6 @@ namespace Zalos::Core::Views {
 namespace {
 
 template <typename T>
-qsizetype countOf(QQmlListProperty<T>* property) {
-    return static_cast<QList<T*>*>(property->data)->size();
-}
-
-template <typename T>
-T* itemOf(QQmlListProperty<T>* property, qsizetype index) {
-    return static_cast<QList<T*>*>(property->data)->at(index);
-}
-
-template <typename T>
-QQmlListProperty<T> listOf(QObject* owner, QList<T*>* items) {
-    return QQmlListProperty<T>(owner, items, &countOf<T>, &itemOf<T>);
-}
-
-template <typename T>
 void syncRows(PooledList<T>& items, QObject* owner, const QVariantList& rows) {
     items.resize(owner, rows.size());
     for (qsizetype i = 0; i < rows.size(); ++i) items[i]->apply(rows.at(i).toMap());
@@ -153,7 +138,7 @@ QQmlListProperty<SocialMemberView> MemberRoster::all() {
 }
 
 QQmlListProperty<SocialMemberView> MemberRoster::shown() {
-    return listOf(this, &m_shown);
+    return qmlListProperty(this, &m_shown);
 }
 
 void MemberRoster::setAll(const QVariantList& rows) {
@@ -640,9 +625,21 @@ std::span<const Models::RowColumn> ProfileGroupModel::columns() const {
     return kColumns;
 }
 
+QVariantList ProfileGroupModel::rows() const {
+    QVariantList out;
+    out.reserve(m_rows.size());
+    for (const Entry& e : m_rows) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), e.id},
+            {QStringLiteral("name"), e.name},
+            {QStringLiteral("avatar"), e.avatar},
+            {QStringLiteral("memberCount"), e.memberCount},
+        });
+    }
+    return out;
+}
+
 void ProfileGroupModel::setRows(const QVariantList& rows) {
-    if (m_rawRows == rows) return;
-    m_rawRows = rows;
     QList<Entry> next;
     next.reserve(rows.size());
     for (const QVariant& item : rows) {
@@ -654,6 +651,7 @@ void ProfileGroupModel::setRows(const QVariantList& rows) {
         entry.memberCount = map.value(QStringLiteral("memberCount")).toInt();
         next.append(std::move(entry));
     }
+    if (m_rows == next) return;
     const bool incremental = applyRows(m_rows, std::move(next));
     if (incremental && m_limited->maxRows() > 0) m_limited->refilter();
     emit rowsChanged();
@@ -678,9 +676,20 @@ std::span<const Models::RowColumn> AvatarHistoryModel::columns() const {
     return kColumns;
 }
 
+QVariantList AvatarHistoryModel::rows() const {
+    QVariantList out;
+    out.reserve(m_rows.size());
+    for (const Entry& e : m_rows) {
+        out.append(QVariantMap{
+            {QStringLiteral("photoId"), e.id},
+            {QStringLiteral("thumb"), e.thumb},
+            {QStringLiteral("url"), e.url},
+        });
+    }
+    return out;
+}
+
 void AvatarHistoryModel::setRows(const QVariantList& rows) {
-    if (m_rawRows == rows) return;
-    m_rawRows = rows;
     QList<Entry> next;
     next.reserve(rows.size());
     for (const QVariant& item : rows) {
@@ -691,6 +700,7 @@ void AvatarHistoryModel::setRows(const QVariantList& rows) {
         entry.url = map.value(QStringLiteral("url")).toString();
         next.append(std::move(entry));
     }
+    if (m_rows == next) return;
     applyRows(m_rows, std::move(next));
     emit rowsChanged();
 }

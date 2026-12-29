@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 Item {
@@ -27,22 +26,13 @@ Item {
     signal jumpRequested(string msgId, string cliMsgId, int after)
     signal viewerRequested(string msgId)
     signal selectionRequested(string msgId)
-    signal saveImageRequested()
-    signal saveFileRequested()
+    signal saveImageRequested(string url)
+    signal saveFileRequested(string url, string name)
     signal deleteSelectedAccepted()
 
-    MessageMenuMessageView { id: menuSource }
-    MessageMenuInfoView { id: menuInfoSource }
-
-    property string menuMessageId: ""
-    property string menuMessageText: ""
-    property bool menuMessageIsMine: false
-    property string menuMessageType: ""
-    property string menuMessageUrl: ""
-
     property string reactionMsgId: ""
-    readonly property ReactionDetailView reactionView: ZaloClient.reactionBoard.detailView(popups.reactionMsgId)
-    Binding { target: popups.reactionView; property: "tab"; value: popups.reactionTab }
+    readonly property ReactionDetailView reactionView: popups.reactionMsgId !== "" ? ZaloClient.reactionBoard.detailView(popups.reactionMsgId) : null
+    Binding { target: popups.reactionView; when: popups.reactionView !== null; property: "tab"; value: popups.reactionTab }
     property string reactionTab: ""
     property list<string> seenDetailsUids: []
 
@@ -59,22 +49,6 @@ Item {
     property var pinMenuTopicValue: ({})
     property int pinMenuTopicIndex: 0
 
-    property ZPopupMenu headerMoreMenuItem: null
-    property ComposerMoreMenu composerMoreMenuItem: null
-    property PinDetailPopup pinDetailItem: null
-    property ZPopupMenu pinMenuItem: null
-    property ReactionDetailsPopup reactionPopupItem: null
-    property ZPopup seenPopupItem: null
-    property ZPopupMenu mapPickerMenuItem: null
-    property ChatMessageMenu messageMenuItem: null
-    property ZPopupMenu fontSizePopupItem: null
-    property ZPopupMenu textColorPopupItem: null
-    property ZPopup quickMsgPopupItem: null
-    property ZPopup reminderPopupItem: null
-    property ZConfirmDialog deleteEveryoneDialogItem: null
-    property ZConfirmDialog translateConsentDialogItem: null
-    property ZConfirmDialog createNoteDialogItem: null
-    property ZConfirmDialog deleteSelectedDialogItem: null
 
     Timer { id: composerRepositionTimer; interval: 0; onTriggered: popups.repositionComposerMore() }
 
@@ -86,7 +60,7 @@ Item {
         return popups.mapFromItem(item, x, y);
     }
 
-    function placePopup(menu: T.Popup, px: real, py: real): void {
+    function placePopup(menu: ZPopupBase, px: real, py: real): void {
         const w = menu.width;
         const h = Math.max(menu.height, menu.implicitHeight);
         const x = px + w > popups.width - 8 ? px - w : px;
@@ -109,68 +83,33 @@ Item {
     }
 
     function repositionComposerMore(): void {
-        const menu = popups.composerMoreMenuItem;
+        const menu = composerMoreMenuLazy.item as ComposerMoreMenu;
         if (menu && menu.opened) popups.placeComposerMore(menu, menu.anchorItem);
     }
 
-    function ensureComposerMore(): void {
-        if (!popups.composerMoreMenuItem) popups.composerMoreMenuItem = composerMoreMenuComponent.createObject(popups, { parent: popups }) as ComposerMoreMenu;
+    readonly property alias composerMoreOpened: composerMoreMenuLazy.opened
+    readonly property alias reactionDetailsOpened: reactionPopupLazy.opened
+    function closeComposerMoreSoon(): void {
+        if (composerMoreMenuLazy.item) (composerMoreMenuLazy.item as ComposerMoreMenu).scheduleClose();
     }
+    function closeReactionDetails(): void { reactionPopupLazy.close(); }
+    function closePinDetail(): void { pinDetailLazy.close(); }
 
-    function headerMorePopup(): ZPopupMenu {
-        if (!popups.headerMoreMenuItem) popups.headerMoreMenuItem = headerMoreMenuComponent.createObject(popups, { parent: popups }) as ZPopupMenu;
-        return popups.headerMoreMenuItem;
-    }
+    function headerMorePopup(): ZPopupMenu { return headerMoreMenuLazy.ensure() as ZPopupMenu; }
 
-    function pinDetailWindow(): PinDetailPopup {
-        if (!popups.pinDetailItem) popups.pinDetailItem = pinDetailComponent.createObject(popups) as PinDetailPopup;
-        return popups.pinDetailItem;
-    }
+    function pinMenuPopup(): ZPopupMenu { return pinItemMenuLazy.ensure() as ZPopupMenu; }
 
-    function pinMenuPopup(): ZPopupMenu {
-        if (!popups.pinMenuItem) popups.pinMenuItem = pinItemMenuComponent.createObject(popups, { parent: popups }) as ZPopupMenu;
-        return popups.pinMenuItem;
-    }
+    function reactionPopupWindow(): ReactionDetailsPopup { return reactionPopupLazy.ensure() as ReactionDetailsPopup; }
 
-    function reactionPopupWindow(): ReactionDetailsPopup {
-        if (!popups.reactionPopupItem) popups.reactionPopupItem = reactionPopupComponent.createObject(popups, { parent: popups }) as ReactionDetailsPopup;
-        return popups.reactionPopupItem;
-    }
+    function mapPickerMenuPopup(): ZPopupMenu { return mapPickerMenuLazy.ensure() as ZPopupMenu; }
 
-    function seenPopupWindow(): ZPopup {
-        if (!popups.seenPopupItem) popups.seenPopupItem = seenPopupComponent.createObject(popups, { parent: popups }) as ZPopup;
-        return popups.seenPopupItem;
-    }
+    function messageMenuPopup(): ChatMessageMenu { return messageMenuLazy.ensure() as ChatMessageMenu; }
 
-    function mapPickerMenuPopup(): ZPopupMenu {
-        if (!popups.mapPickerMenuItem) popups.mapPickerMenuItem = mapPickerMenuComponent.createObject(popups, { parent: popups }) as ZPopupMenu;
-        return popups.mapPickerMenuItem;
-    }
+    function fontSizeMenu(): ZPopupMenu { return fontSizePopupLazy.ensure() as ZPopupMenu; }
 
-    function messageMenuPopup(): ChatMessageMenu {
-        if (!popups.messageMenuItem) popups.messageMenuItem = messageMenuComponent.createObject(popups, { parent: popups }) as ChatMessageMenu;
-        return popups.messageMenuItem;
-    }
+    function textColorMenu(): ZPopupMenu { return textColorPopupLazy.ensure() as ZPopupMenu; }
 
-    function fontSizeMenu(): ZPopupMenu {
-        if (!popups.fontSizePopupItem) popups.fontSizePopupItem = fontSizePopupComponent.createObject(popups, { parent: popups }) as ZPopupMenu;
-        return popups.fontSizePopupItem;
-    }
-
-    function textColorMenu(): ZPopupMenu {
-        if (!popups.textColorPopupItem) popups.textColorPopupItem = textColorPopupComponent.createObject(popups, { parent: popups }) as ZPopupMenu;
-        return popups.textColorPopupItem;
-    }
-
-    function deleteEveryonePopup(): ZConfirmDialog {
-        if (!popups.deleteEveryoneDialogItem) popups.deleteEveryoneDialogItem = deleteEveryoneDialogComponent.createObject(popups, { parent: popups }) as ZConfirmDialog;
-        return popups.deleteEveryoneDialogItem;
-    }
-
-    function deleteSelectedPopup(): ZConfirmDialog {
-        if (!popups.deleteSelectedDialogItem) popups.deleteSelectedDialogItem = deleteSelectedDialogComponent.createObject(popups, { parent: popups }) as ZConfirmDialog;
-        return popups.deleteSelectedDialogItem;
-    }
+    function openDeleteSelected(): void { deleteSelectedDialogLazy.open(); }
 
     function openHeaderMore(anchor: Item): void {
         const menu = popups.headerMorePopup();
@@ -181,8 +120,7 @@ Item {
     }
 
     function openComposerMore(anchor: Item): void {
-        popups.ensureComposerMore();
-        const menu = popups.composerMoreMenuItem;
+        const menu = composerMoreMenuLazy.ensure() as ComposerMoreMenu;
         menu.anchorItem = anchor;
         popups.placeComposerMore(menu, anchor);
         menu.open();
@@ -213,27 +151,24 @@ Item {
 
     function openSeenDetails(uids: list<string>): void {
         popups.seenDetailsUids = uids || [];
-        popups.seenPopupWindow().open();
+        seenPopupLazy.open();
     }
 
     function openQuickMessage(): void {
-        if (!popups.quickMsgPopupItem) popups.quickMsgPopupItem = quickMsgPopupComponent.createObject(popups, { parent: popups }) as ZPopup;
-        popups.quickMsgPopupItem.open();
+        quickMsgPopupLazy.open();
     }
 
     function openQuickMessageWithText(text: string): void {
         popups.openQuickMessage();
-        (popups.quickMsgPopupItem as ChatQuickMessagePopup).openQuickForm(0, "", text);
+        (quickMsgPopupLazy.item as ChatQuickMessagePopup).openQuickForm(0, "", text);
     }
 
     function openReminder(): void {
-        if (!popups.reminderPopupItem) popups.reminderPopupItem = reminderPopupComponent.createObject(popups, { parent: popups }) as ZPopup;
-        popups.reminderPopupItem.open();
+        reminderPopupLazy.open();
     }
 
     function openCreateNote(): void {
-        if (!popups.createNoteDialogItem) popups.createNoteDialogItem = createNoteDialogComponent.createObject(popups, { parent: popups }) as ZConfirmDialog;
-        popups.createNoteDialogItem.open();
+        createNoteDialogLazy.open();
     }
 
     function requestTranslation(msgId: string, text: string): void {
@@ -243,8 +178,7 @@ Item {
         }
         popups.translateMsgId = msgId;
         popups.translateText = text;
-        if (!popups.translateConsentDialogItem) popups.translateConsentDialogItem = translateConsentDialogComponent.createObject(popups, { parent: popups }) as ZConfirmDialog;
-        popups.translateConsentDialogItem.open();
+        translateConsentDialogLazy.open();
     }
 
     function openFormatPopup(popup: ZPopupMenu, anchor: Item): void {
@@ -254,29 +188,13 @@ Item {
         popup.open();
     }
 
+    property var menuMessage: null
     function openMessageMenu(item: Item, msg: var, mx: real, my: real): void {
-        menuSource.source = msg;
-        menuInfoSource.source = ZaloClient.chatController.menuInfoFor(menuSource.messageId);
-        if (!menuInfoSource.hasMenu) return;
+        popups.menuMessage = msg;
         const menu = popups.messageMenuPopup();
-        menu.canReact = menuInfoSource.canReact;
-        menu.canReply = menuInfoSource.canReply;
-        menu.canForward = menuInfoSource.canForward;
-        menu.canCopy = menuInfoSource.canCopy;
-        menu.albumCount = menuInfoSource.albumCount;
-        menu.messageHasCoords = menuInfoSource.hasCoords;
-        menu.messageLat = menuInfoSource.lat;
-        menu.messageLng = menuInfoSource.lng;
-        menu.messageBankBin = Math.round(menuInfoSource.bankBin);
-        menu.messageBankName = menuInfoSource.bankName;
-        menu.messageBankAccount = menuInfoSource.bankAccount;
-        menu.messageBankHolder = menuInfoSource.bankHolder;
-        popups.menuMessageId = menuSource.messageId;
-        popups.menuMessageText = menuSource.text;
-        popups.menuMessageIsMine = menuSource.isMine;
-        popups.menuMessageType = menuSource.messageType;
-        popups.menuMessageUrl = menuSource.url;
-        menu.canModerate = ZaloClient.canModerateCurrent();
+        const shown = menu.load(popups.menuMessage);
+        popups.menuMessage = null;
+        if (!shown) return;
         const p = popups.mappedPoint(item, mx, my);
         popups.placePopup(menu, p.x, p.y);
         menu.open();
@@ -286,7 +204,7 @@ Item {
         if (topicId === "") return;
         popups.pinDetailTopicId = "";
         popups.pinDetailTopicId = topicId;
-        popups.pinDetailWindow().open();
+        pinDetailLazy.open();
     }
 
     function copyPinText(text: string): void {
@@ -303,8 +221,8 @@ Item {
         menu.open();
     }
 
-    Component {
-        id: headerMoreMenuComponent
+    LazyPopup {
+        id: headerMoreMenuLazy
         ChatHeaderMoreMenu {
             searchOverflow: popups.headerSearchOverflow
             canAddMembers: popups.canAddMembers
@@ -313,8 +231,8 @@ Item {
         }
     }
 
-    Component {
-        id: composerMoreMenuComponent
+    LazyPopup {
+        id: composerMoreMenuLazy
         ComposerMoreMenu {
             toolsOnTop: popups.toolsOnTop
             composerTop: PopupPlacement.mapY(popups.composerBox, popups, 0, 0)
@@ -332,8 +250,8 @@ Item {
         }
     }
 
-    Component {
-        id: pinDetailComponent
+    LazyPopup {
+        id: pinDetailLazy
         PinDetailPopup {
             topicId: popups.pinDetailTopicId
             hostWidth: popups.width
@@ -347,8 +265,8 @@ Item {
         }
     }
 
-    Component {
-        id: pinItemMenuComponent
+    LazyPopup {
+        id: pinItemMenuLazy
         ZPopupMenu {
             id: pinItemMenu
             objectName: "pinItemMenu"
@@ -398,8 +316,8 @@ Item {
         }
     }
 
-    Component {
-        id: reactionPopupComponent
+    LazyPopup {
+        id: reactionPopupLazy
         ReactionDetailsPopup {
             messageId: popups.reactionMsgId
             view: popups.reactionView
@@ -410,8 +328,8 @@ Item {
         }
     }
 
-    Component {
-        id: seenPopupComponent
+    LazyPopup {
+        id: seenPopupLazy
         SeenByPopup {
             uids: popups.seenDetailsUids
             areaWidth: popups.width
@@ -419,72 +337,70 @@ Item {
         }
     }
 
-    Component {
-        id: mapPickerMenuComponent
+    LazyPopup {
+        id: mapPickerMenuLazy
         ChatMapPickerMenu {
             onProviderChosen: function(provider: string): void {
-                ZaloClient.openLocationInMap(provider, popups.mapPickerLat, popups.mapPickerLng,
+                ZaloClient.links.openLocationInMap(provider, popups.mapPickerLat, popups.mapPickerLng,
                                              popups.mapPickerLabel, popups.mapPickerFallbackHref);
             }
         }
     }
 
-    Component {
-        id: messageMenuComponent
+    LazyPopup {
+        id: messageMenuLazy
         ChatMessageMenu {
             input: popups.input
-            messageId: popups.menuMessageId
-            messageText: popups.menuMessageText
-            messageIsMine: popups.menuMessageIsMine
-            messageType: popups.menuMessageType
-            messageUrl: popups.menuMessageUrl
             onViewerRequested: function(msgId: string): void { popups.viewerRequested(msgId); }
             onSelectionRequested: function(msgId: string): void { popups.selectionRequested(msgId); }
             onQuickMessageRequested: function(text: string): void { popups.openQuickMessageWithText(text); }
             onTranslateRequested: function(msgId: string, text: string): void { popups.requestTranslation(msgId, text); }
-            onSaveImageRequested: popups.saveImageRequested()
-            onSaveFileRequested: popups.saveFileRequested()
+            onSaveImageRequested: function(url: string): void { popups.saveImageRequested(url); }
+            onSaveFileRequested: function(url: string, name: string): void { popups.saveFileRequested(url, name); }
             onDeleteForEveryoneRequested: function(msgId: string): void {
                 popups.deleteEveryoneMsgId = msgId;
-                popups.deleteEveryonePopup().open();
+                deleteEveryoneDialogLazy.open();
             }
         }
     }
 
-    Component {
-        id: fontSizePopupComponent
+    LazyPopup {
+        id: fontSizePopupLazy
         ComposerFontSizePopup {
             onStyleChosen: function(st: string): void { popups.styleChosen(st); }
         }
     }
 
-    Component {
-        id: textColorPopupComponent
+    LazyPopup {
+        id: textColorPopupLazy
         ComposerTextColorPopup {
             onStyleChosen: function(st: string): void { popups.styleChosen(st); }
         }
     }
 
-    Component {
-        id: quickMsgPopupComponent
+    LazyPopup {
+        id: quickMsgPopupLazy
         ChatQuickMessagePopup {
             host: popups
             input: popups.input
         }
     }
 
-    Component {
-        id: reminderPopupComponent
+    LazyPopup {
+        id: reminderPopupLazy
         ChatReminderPopup {
+            objectName: "reminderPopup"
             host: popups
             input: popups.input
         }
     }
 
-    Component {
-        id: deleteEveryoneDialogComponent
+    LazyPopup {
+        id: deleteEveryoneDialogLazy
         ZConfirmDialog {
+            id: deleteEveryoneDialog
             objectName: "deleteEveryoneDialog"
+            parent: popups
             danger: true
             title: I18n.t("Xóa tin nhắn với mọi người?", "Delete for everyone?")
             message: I18n.t("Tin nhắn sẽ bị xóa khỏi nhóm với tất cả thành viên.", "The message is removed from the group for every member.")
@@ -493,10 +409,12 @@ Item {
         }
     }
 
-    Component {
-        id: translateConsentDialogComponent
+    LazyPopup {
+        id: translateConsentDialogLazy
         ZConfirmDialog {
+            id: translateConsentDialog
             objectName: "translateConsentDialog"
+            parent: popups
             title: I18n.t("Dịch tin nhắn bằng Google?", "Translate messages with Google?")
             message: I18n.t("Nội dung tin bạn chọn dịch sẽ được gửi tới Google. Zalos không gửi tin nào khác. Bạn có thể tắt trong Cài đặt → Trò chuyện.",
                             "The text of messages you choose to translate is sent to Google. Zalos sends no other messages. You can turn this off in Settings → Chat.")
@@ -508,10 +426,12 @@ Item {
         }
     }
 
-    Component {
-        id: createNoteDialogComponent
+    LazyPopup {
+        id: createNoteDialogLazy
         ZConfirmDialog {
+            id: createNoteDialog
             objectName: "createNoteDialog"
+            parent: popups
             maxWidth: 360
             title: I18n.t("Tạo ghi chú", "Create note")
             okText: I18n.t("Tạo", "Create")
@@ -528,10 +448,12 @@ Item {
         }
     }
 
-    Component {
-        id: deleteSelectedDialogComponent
+    LazyPopup {
+        id: deleteSelectedDialogLazy
         ZConfirmDialog {
+            id: deleteSelectedDialog
             objectName: "deleteSelectedDialog"
+            parent: popups
             danger: true
             title: I18n.t("Xóa %1 tin nhắn ở phía bạn?", "Delete %1 messages for you?").arg(popups.selectedCount)
             message: I18n.t("Người khác vẫn thấy các tin nhắn này.", "Other people still see these messages.")

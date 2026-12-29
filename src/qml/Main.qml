@@ -1,10 +1,9 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
-T.ApplicationWindow {
+Window {
     id: mainWindow
     visible: !ZaloClient.launchHidden
     width: 1040
@@ -13,7 +12,6 @@ T.ApplicationWindow {
     minimumHeight: Theme.dp(420)
     title: "Zalos"
     color: ThemeManager.backgroundColor
-    font.family: Theme.fontFamily
 
     readonly property bool isCompactMode: width < Theme.dp(720)
     readonly property bool isChatFocused: isCompactMode && ZaloClient.currentNavigationTab === "messages"
@@ -36,11 +34,9 @@ T.ApplicationWindow {
         }
         return false;
     }
+    signal cyclePaneRequested()
     function cyclePane(): void {
-        const chat = chatAreaLoader.item as ChatArea;
-        if (!chat) return;
-        if (mainWindow.paneHasFocus(chatAreaLoader)) sidebar.focusConversationList();
-        else chat.focusComposer();
+        mainWindow.cyclePaneRequested();
     }
     Connections {
         target: ZaloClient.ui
@@ -66,27 +62,55 @@ T.ApplicationWindow {
     }
     readonly property bool inActiveCall: !!(ZaloClient.calls.phase !== "" && ZaloClient.calls.phase !== "ended")
     property bool forceQuit: false
-    property int preHideVisibility: Window.AutomaticVisibility
-    property int preScreenshotVisibility: Window.AutomaticVisibility
-    property int lastShownVisibility: Window.Windowed
-    property var startupGeometry: null
 
     flags: ZaloClient.settings.customWindowFrameActive ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
-    header: Loader {
+    Loader {
+        id: customTitleBar
+        z: 500
+        anchors.top: mainWindow.contentItem.top
+        anchors.left: mainWindow.contentItem.left
+        anchors.right: mainWindow.contentItem.right
         active: ZaloClient.settings.customWindowFrameActive
         visible: active && mainWindow.visibility !== Window.FullScreen
-        width: mainWindow.width
         height: visible ? implicitHeight : 0
         sourceComponent: WindowTitleBar {
             window: mainWindow
         }
     }
 
-    WindowResizeFrame {
-        parent: T.Overlay.overlay
-        window: mainWindow
-        visible: ZaloClient.settings.customWindowFrameActive
+    Loader {
+        active: ZaloClient.settings.customWindowFrameActive
+        sourceComponent: WindowResizeFrame {
+            parent: ZOverlay.overlay
+            window: mainWindow
+            visible: true
+        }
+    }
+
+    ZTip {
+        id: globalTooltip
+        objectName: "globalTooltip"
+        parent: ZOverlay.overlay
+        width: Math.min(globalTooltip.implicitWidth, Theme.dp(300), mainWindow.width - Theme.dp(12))
+        readonly property Item target: UiWindow.tooltipItem
+        readonly property real anchorX: globalTooltip.target !== null && ZOverlay.overlay !== null
+                                        ? PopupPlacement.mapX(globalTooltip.target, ZOverlay.overlay, 0, 0) : 0
+        readonly property real anchorY: globalTooltip.target !== null && ZOverlay.overlay !== null
+                                        ? PopupPlacement.mapY(globalTooltip.target, ZOverlay.overlay, 0, 0) : 0
+        readonly property real targetWidth: globalTooltip.target !== null ? globalTooltip.target.width : 0
+        readonly property real targetHeight: globalTooltip.target !== null ? globalTooltip.target.height : 0
+        x: Math.round(Math.max(Theme.dp(6), Math.min(mainWindow.width - width - Theme.dp(6),
+                                                     globalTooltip.anchorX + (globalTooltip.targetWidth - width) / 2)))
+        y: {
+            const above = globalTooltip.anchorY - height - Theme.dp(6);
+            if (above >= Theme.dp(6)) return Math.round(above);
+            return Math.round(Math.min(mainWindow.height - height - Theme.dp(6),
+                                       globalTooltip.anchorY + globalTooltip.targetHeight + Theme.dp(6)));
+        }
+        shown: globalTooltip.target !== null && UiWindow.tooltipText !== ""
+        openDelay: UiWindow.tooltipDelay
+        text: UiWindow.tooltipText
     }
 
     Binding {
@@ -104,104 +128,34 @@ T.ApplicationWindow {
         UiWindow.window = mainWindow
         ZaloClient.screenshot.registerWindow(mainWindow)
         I18n.setLanguage(ZaloClient.appLanguage)
-        mainWindow.startupGeometry = ZaloClient.settings.windowGeometry()
-        if (VariantRoles.roleNumber(mainWindow.startupGeometry, "width") >= mainWindow.minimumWidth)
-            mainWindow.width = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "width"))
-        if (VariantRoles.roleNumber(mainWindow.startupGeometry, "height") >= mainWindow.minimumHeight)
-            mainWindow.height = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "height"))
-        if (VariantRoles.roleBool(mainWindow.startupGeometry, "hasPosition")) {
-            mainWindow.x = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "x"))
-            mainWindow.y = Math.round(VariantRoles.roleNumber(mainWindow.startupGeometry, "y"))
-        }
-        if (VariantRoles.roleBool(mainWindow.startupGeometry, "maximized"))
-            mainWindow.visibility = Window.Maximized
-        mainWindow.startupGeometry = null
+        windowState.restore(ZaloClient.launchHidden)
         ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
         mainWindow.ensureLoginWindowHeight()
     }
 
+    WindowStateKeeper {
+        id: windowState
+        window: mainWindow
+    }
+
     function ensureLoginWindowHeight(): void {
-        if (!loginLoader.active || !loginLoader.item) return;
-        if (mainWindow.visibility !== Window.Windowed && mainWindow.visibility !== Window.AutomaticVisibility) return;
-        var needed = (loginLoader.item as LoginView).requiredContentHeight || 0;
-        var avail = Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight - 40 : needed;
-        var target = Math.min(needed, avail);
-        if (target > mainWindow.height) {
-            mainWindow.height = target;
-        }
+        if (loginLoader.active && loginLoader.item)
+            windowState.growHeight((loginLoader.item as LoginView).requiredContentHeight);
     }
 
-    function recordGeometry(): void {
-        if (mainWindow.visibility === Window.Maximized) {
-            ZaloClient.settings.saveWindowGeometry(mainWindow.x, mainWindow.y, mainWindow.width, mainWindow.height, true)
-        } else if (mainWindow.visibility === Window.Windowed || mainWindow.visibility === Window.AutomaticVisibility) {
-            ZaloClient.settings.saveWindowGeometry(mainWindow.x, mainWindow.y, mainWindow.width, mainWindow.height, false)
-        }
-    }
-
-    onXChanged: geomSaveTimer.restart()
-    onYChanged: geomSaveTimer.restart()
-    onWidthChanged: geomSaveTimer.restart()
-    onHeightChanged: geomSaveTimer.restart()
-    onVisibilityChanged: {
-        recordGeometry()
-        const shown = mainWindow.visibility
-        if (shown === Window.Windowed || shown === Window.Maximized || shown === Window.FullScreen)
-            lastShownVisibility = shown
-        ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
-    }
-    onVisibleChanged: {
-        ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
-    }
-
-    Timer {
-        id: geomSaveTimer
-        interval: 400
-        repeat: false
-        onTriggered: mainWindow.recordGeometry()
-    }
+    onVisibilityChanged: ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
+    onVisibleChanged: ZaloClient.notifyWindowVisibility(mainWindow.visible && mainWindow.visibility !== Window.Hidden)
 
     Connections {
         target: ZaloClient
         function onAppLanguageChanged(): void {
             if (I18n.currentLanguage !== ZaloClient.appLanguage) I18n.setLanguage(ZaloClient.appLanguage);
         }
-        function onRequestHideForScreenshot(): void {
-            if (mainWindow.visibility === Window.FullScreen
-                    || mainWindow.visibility === Window.Maximized
-                    || mainWindow.visibility === Window.Windowed) {
-                mainWindow.preScreenshotVisibility = mainWindow.visibility;
-            } else {
-                mainWindow.preScreenshotVisibility = mainWindow.lastShownVisibility;
-            }
-            mainWindow.hide();
-        }
+        function onRequestHideForScreenshot(): void { windowState.hideForScreenshot(); }
         function onHideWindowRequested(): void {
             mainWindow.minimizeOrHideForCall();
         }
-        function onRequestRestoreAfterScreenshot(): void {
-            var target = mainWindow.preScreenshotVisibility;
-            mainWindow.preScreenshotVisibility = Window.AutomaticVisibility;
-            if (target === Window.AutomaticVisibility) {
-                if (!mainWindow.visible
-                        || mainWindow.visibility === Window.Hidden
-                        || mainWindow.visibility === Window.Minimized) {
-                    target = mainWindow.lastShownVisibility;
-                }
-            }
-            if (target === Window.FullScreen) {
-                if (!mainWindow.visible || mainWindow.visibility !== Window.FullScreen)
-                    mainWindow.showFullScreen();
-            } else if (target === Window.Maximized) {
-                if (!mainWindow.visible || mainWindow.visibility !== Window.Maximized)
-                    mainWindow.showMaximized();
-            } else if (target !== Window.AutomaticVisibility) {
-                if (!mainWindow.visible || mainWindow.visibility !== Window.Windowed)
-                    mainWindow.showNormal();
-            }
-            mainWindow.raise();
-            mainWindow.requestActivate();
-        }
+        function onRequestRestoreAfterScreenshot(): void { windowState.restoreAfterScreenshot(); }
     }
     Connections {
         target: I18n
@@ -210,37 +164,23 @@ T.ApplicationWindow {
         }
     }
 
-    function hideToTray(): void {
-        mainWindow.recordGeometry();
-        if (mainWindow.visibility === Window.Maximized || mainWindow.visibility === Window.FullScreen) {
-            mainWindow.preHideVisibility = mainWindow.visibility;
-        } else {
-            mainWindow.preHideVisibility = Window.AutomaticVisibility;
-        }
-        mainWindow.hide();
-    }
+    function hideToTray(): void { windowState.hideToTray(); }
+    function toggleVisibility(): void { windowState.toggle(); }
+    function showAndActivate(): void { windowState.showAndActivate(); }
 
     function minimizeOrHideForCall(): void {
         if (ZaloClient.trayAvailable) {
-            mainWindow.hideToTray();
-        } else {
-            mainWindow.recordGeometry();
-            if (mainWindow.callStage) mainWindow.callStage.minimized = true;
-            mainWindow.showMinimized();
+            windowState.hideToTray();
+            return;
         }
-    }
-
-    function toggleVisibility(): void {
-        if (mainWindow.visible && mainWindow.visibility !== Window.Minimized) {
-            mainWindow.hideToTray();
-        } else {
-            mainWindow.showAndActivate();
-        }
+        windowState.record();
+        if (mainWindow.callStage) mainWindow.callStage.minimized = true;
+        mainWindow.showMinimized();
     }
 
     onClosing: function(close: CloseEvent) {
         if (mainWindow.forceQuit) return;
-        mainWindow.recordGeometry();
+        windowState.record();
         if (mainWindow.inActiveCall) {
             close.accepted = false;
             mainWindow.minimizeOrHideForCall();
@@ -250,30 +190,12 @@ T.ApplicationWindow {
         }
     }
 
-    function showAndActivate(): void {
-        const minimized = mainWindow.visibility === Window.Minimized;
-        if (!mainWindow.visible && mainWindow.preHideVisibility === Window.FullScreen) {
-            mainWindow.showFullScreen();
-        } else if (!mainWindow.visible && mainWindow.preHideVisibility === Window.Maximized) {
-            mainWindow.showMaximized();
-        } else if (minimized) {
-            if (mainWindow.lastShownVisibility === Window.FullScreen)
-                mainWindow.showFullScreen();
-            else if (mainWindow.lastShownVisibility === Window.Maximized)
-                mainWindow.showMaximized();
-            else
-                mainWindow.showNormal();
-        } else if (!mainWindow.visible) {
-            mainWindow.show();
-        }
-        mainWindow.preHideVisibility = Window.AutomaticVisibility;
-        mainWindow.raise();
-        mainWindow.requestActivate();
-    }
-
     Loader {
         objectName: "startupSplashLoader"
-        anchors.fill: parent
+        anchors.top: customTitleBar.bottom
+        anchors.bottom: mainWindow.contentItem.bottom
+        anchors.left: mainWindow.contentItem.left
+        anchors.right: mainWindow.contentItem.right
         z: 999
         active: ZaloClient.isRestoringSession && !ZaloClient.isLoggedIn && !ZaloClient.isOfflineMode
         sourceComponent: Rectangle {
@@ -357,90 +279,113 @@ T.ApplicationWindow {
 
     Loader {
         id: loginLoader
+        objectName: "loginLoader"
         active: !ZaloClient.isLoggedIn && !ZaloClient.isRestoringSession && !ZaloClient.isOfflineMode
-        anchors.fill: parent
+        anchors.top: customTitleBar.bottom
+        anchors.bottom: mainWindow.contentItem.bottom
+        anchors.left: mainWindow.contentItem.left
+        anchors.right: mainWindow.contentItem.right
         source: active ? Qt.resolvedUrl("auth/LoginView.qml") : ""
         onLoaded: mainWindow.ensureLoginWindowHeight()
     }
 
-    RowLayout {
-        visible: ZaloClient.isLoggedIn || ZaloClient.isOfflineMode
-        anchors.fill: parent
-        spacing: 0
-
-        NavigationRail {
-            id: navigationRail
-            objectName: "navigationRail"
-            portraitWindow: mainWindow.height > mainWindow.width
-            onShortcutsRequested: ZaloClient.ui.showShortcutsHelp = true
-            onLogoutRequested: mainWindow.openLogoutDialog()
-            visible: !mainWindow.isChatFocused
-            Layout.preferredWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
-            z: 10
-            Layout.minimumWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
-            Layout.maximumWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
-            Layout.fillHeight: true
-        }
-
-        RowLayout {
-            visible: ZaloClient.currentNavigationTab === "messages"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+    Loader {
+        id: mainShellLoader
+        objectName: "mainShellLoader"
+        active: ZaloClient.isLoggedIn || ZaloClient.isOfflineMode
+        visible: active
+        anchors.top: customTitleBar.bottom
+        anchors.bottom: mainWindow.contentItem.bottom
+        anchors.left: mainWindow.contentItem.left
+        anchors.right: mainWindow.contentItem.right
+        sourceComponent: RowLayout {
+            id: mainShell
             spacing: 0
 
-            Sidebar {
-                id: sidebar
-                visible: !mainWindow.isCompactMode || ZaloClient.currentConversationId === ""
-                onFocusChatRequested: if (chatAreaLoader.item) (chatAreaLoader.item as ChatArea).focusComposer()
-                Layout.preferredWidth: mainWindow.isCompactMode
-                                       ? -1
-                                       : Math.max(Theme.dp(260), Math.min(Theme.sidebarWidth, Math.round(mainWindow.width * 0.34)))
-                Layout.fillWidth: mainWindow.isCompactMode
-                Layout.minimumWidth: mainWindow.isCompactMode ? Theme.dp(200) : Theme.dp(260)
-                Layout.maximumWidth: mainWindow.isCompactMode ? -1 : Theme.dp(390)
-                Layout.fillHeight: true
-            }
-
-            Loader {
-                active: !mainWindow.isCompactMode && ZaloClient.currentConversationId === ""
-                visible: active
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: Theme.dp(260)
-                source: active ? Qt.resolvedUrl("auth/WelcomeArea.qml") : ""
-            }
-
-            Loader {
-                id: chatAreaLoader
-                active: ZaloClient.currentConversationId !== ""
-                visible: active
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.minimumWidth: Theme.dp(260)
-                source: active ? Qt.resolvedUrl("chat/ChatArea.qml") : ""
-            }
             Connections {
-                target: chatAreaLoader.item as ChatArea
-                ignoreUnknownSignals: true
-                function onFocusSidebarRequested(): void { sidebar.focusConversationList(); }
+                target: mainWindow
+                function onCyclePaneRequested(): void {
+                    const chat = chatAreaLoader.item as ChatArea;
+                    if (!chat) return;
+                    if (mainWindow.paneHasFocus(chatAreaLoader)) sidebar.focusConversationList();
+                    else chat.focusComposer();
+                }
             }
-        }
 
-        Loader {
-            active: ZaloClient.currentNavigationTab === "contacts"
-            visible: active
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            source: active ? Qt.resolvedUrl("sidebar/ContactsView.qml") : ""
-        }
+            NavigationRail {
+                id: navigationRail
+                objectName: "navigationRail"
+                portraitWindow: mainWindow.height > mainWindow.width
+                onShortcutsRequested: ZaloClient.ui.showShortcutsHelp = true
+                onLogoutRequested: mainWindow.openLogoutDialog()
+                visible: !mainWindow.isChatFocused
+                Layout.preferredWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
+                z: 10
+                Layout.minimumWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
+                Layout.maximumWidth: mainWindow.isCompactMode ? Theme.dp(52) : Theme.railWidth
+                Layout.fillHeight: true
+            }
 
-        Loader {
-            active: ZaloClient.currentNavigationTab === "kiki"
-            visible: active
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumWidth: 0
-            source: active ? Qt.resolvedUrl("modals/KikiView.qml") : ""
+            RowLayout {
+                visible: ZaloClient.currentNavigationTab === "messages"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                Sidebar {
+                    id: sidebar
+                    visible: !mainWindow.isCompactMode || ZaloClient.currentConversationId === ""
+                    onFocusChatRequested: if (chatAreaLoader.item) (chatAreaLoader.item as ChatArea).focusComposer()
+                    Layout.preferredWidth: mainWindow.isCompactMode
+                                           ? -1
+                                           : Math.max(Theme.dp(260), Math.min(Theme.sidebarWidth, Math.round(mainWindow.width * 0.34)))
+                    Layout.fillWidth: mainWindow.isCompactMode
+                    Layout.minimumWidth: mainWindow.isCompactMode ? Theme.dp(200) : Theme.dp(260)
+                    Layout.maximumWidth: mainWindow.isCompactMode ? -1 : Theme.dp(390)
+                    Layout.fillHeight: true
+                }
+
+                Loader {
+                    active: !mainWindow.isCompactMode && ZaloClient.currentConversationId === ""
+                    visible: active
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: Theme.dp(260)
+                    source: active ? Qt.resolvedUrl("auth/WelcomeArea.qml") : ""
+                }
+
+                Loader {
+                    id: chatAreaLoader
+                    active: ZaloClient.currentConversationId !== ""
+                    visible: active
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumWidth: Theme.dp(260)
+                    source: active ? Qt.resolvedUrl("chat/ChatArea.qml") : ""
+                }
+                Connections {
+                    target: chatAreaLoader.item as ChatArea
+                    ignoreUnknownSignals: true
+                    function onFocusSidebarRequested(): void { sidebar.focusConversationList(); }
+                }
+            }
+
+            Loader {
+                active: ZaloClient.currentNavigationTab === "contacts"
+                visible: active
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                source: active ? Qt.resolvedUrl("sidebar/ContactsView.qml") : ""
+            }
+
+            Loader {
+                active: ZaloClient.currentNavigationTab === "kiki"
+                visible: active
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumWidth: 0
+                source: active ? Qt.resolvedUrl("modals/KikiView.qml") : ""
+            }
         }
     }
 
@@ -454,100 +399,57 @@ T.ApplicationWindow {
         onActivated: ZaloClient.ui.closeTopModal()
     }
 
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("privacy.antiPeeking")
+    component CommandShortcut: Shortcut {
+        id: commandShortcut
+        required property string command
+        sequences: ZaloClient.shortcuts.keySequences(commandShortcut.command)
         enabled: mainWindow.shortcutsLive
-        onActivated: ZaloClient.settings.antiPeeking = !ZaloClient.settings.antiPeeking
     }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("chat.next")
-        enabled: mainWindow.shortcutsLive
-        onActivated: ZaloClient.selectAdjacentConversation(1)
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("chat.previous")
-        enabled: mainWindow.shortcutsLive
-        onActivated: ZaloClient.selectAdjacentConversation(-1)
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("chat.nextPane")
-        enabled: mainWindow.shortcutsLive && chatAreaLoader.active
-        onActivated: mainWindow.cyclePane()
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("chat.previousPane")
-        enabled: mainWindow.shortcutsLive && chatAreaLoader.active
-        onActivated: mainWindow.cyclePane()
-    }
-    Repeater {
-        model: 5
-        delegate: Item {
-            id: pinnedShortcut
-            required property int index
-            Shortcut {
-                sequences: ZaloClient.shortcuts.keySequences("chat.pinned" + (pinnedShortcut.index + 1))
-                enabled: mainWindow.shortcutsLive
-                onActivated: ZaloClient.openPinnedConversation(pinnedShortcut.index + 1)
-            }
-        }
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("composer.voice")
+    CommandShortcut { command: "privacy.antiPeeking"; onActivated: ZaloClient.settings.antiPeeking = !ZaloClient.settings.antiPeeking }
+    CommandShortcut { command: "chat.next"; onActivated: ZaloClient.selectAdjacentConversation(1) }
+    CommandShortcut { command: "chat.previous"; onActivated: ZaloClient.selectAdjacentConversation(-1) }
+    CommandShortcut { command: "chat.nextPane"; enabled: mainWindow.shortcutsLive && ZaloClient.currentConversationId !== ""; onActivated: mainWindow.cyclePane() }
+    CommandShortcut { command: "chat.previousPane"; enabled: mainWindow.shortcutsLive && ZaloClient.currentConversationId !== ""; onActivated: mainWindow.cyclePane() }
+    CommandShortcut { command: "chat.pinned1"; onActivated: ZaloClient.openPinnedConversation(1) }
+    CommandShortcut { command: "chat.pinned2"; onActivated: ZaloClient.openPinnedConversation(2) }
+    CommandShortcut { command: "chat.pinned3"; onActivated: ZaloClient.openPinnedConversation(3) }
+    CommandShortcut { command: "chat.pinned4"; onActivated: ZaloClient.openPinnedConversation(4) }
+    CommandShortcut { command: "chat.pinned5"; onActivated: ZaloClient.openPinnedConversation(5) }
+    CommandShortcut {
+        command: "composer.voice"
         enabled: mainWindow.shortcutsLive && ZaloClient.currentConversationId !== ""
         onActivated: {
             if (ZaloClient.voiceRecorder.recording) ZaloClient.voiceRecorder.stop();
             else ZaloClient.voiceRecorder.start();
         }
     }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.lock")
-        enabled: ZaloClient.appLock.hasPasscode && !ZaloClient.appLock.locked
-        onActivated: ZaloClient.appLock.lock()
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.hide")
+    CommandShortcut { command: "app.lock"; enabled: ZaloClient.appLock.hasPasscode && !ZaloClient.appLock.locked; onActivated: ZaloClient.appLock.lock() }
+    CommandShortcut {
+        command: "app.hide"
+        enabled: true
         onActivated: {
             if (ZaloClient.trayAvailable) mainWindow.hideToTray();
             else mainWindow.showMinimized();
         }
     }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.screenshot")
-        enabled: mainWindow.shortcutsLive
-        onActivated: ZaloClient.requestScreenshot(false)
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.screenshotWindow")
-        enabled: mainWindow.shortcutsLive
-        onActivated: ZaloClient.screenshot.captureZalosWindow()
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.shortcuts")
+    CommandShortcut { command: "app.screenshot"; onActivated: ZaloClient.requestScreenshot(false) }
+    CommandShortcut { command: "app.screenshotWindow"; onActivated: ZaloClient.screenshot.captureZalosWindow() }
+    CommandShortcut {
+        command: "app.shortcuts"
         enabled: !ZaloClient.appLock.locked && (mainWindow.shortcutsLive || ZaloClient.ui.showShortcutsHelp)
         onActivated: ZaloClient.ui.showShortcutsHelp = !ZaloClient.ui.showShortcutsHelp
     }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.quit")
+    CommandShortcut {
+        command: "app.quit"
+        enabled: true
         onActivated: {
             mainWindow.forceQuit = true;
             Qt.quit();
         }
     }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.zoomIn")
-        enabled: !mainWindow.wheelZoomSuppressed
-        onActivated: mainWindow.applyZoomStep(1)
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.zoomOut")
-        enabled: !mainWindow.wheelZoomSuppressed
-        onActivated: mainWindow.applyZoomStep(-1)
-    }
-    Shortcut {
-        sequences: ZaloClient.shortcuts.keySequences("app.zoomReset")
-        enabled: !mainWindow.wheelZoomSuppressed
-        onActivated: mainWindow.applyZoomStep(0)
-    }
+    CommandShortcut { command: "app.zoomIn"; enabled: !mainWindow.wheelZoomSuppressed; onActivated: mainWindow.applyZoomStep(1) }
+    CommandShortcut { command: "app.zoomOut"; enabled: !mainWindow.wheelZoomSuppressed; onActivated: mainWindow.applyZoomStep(-1) }
+    CommandShortcut { command: "app.zoomReset"; enabled: !mainWindow.wheelZoomSuppressed; onActivated: mainWindow.applyZoomStep(0) }
 
     Connections {
         target: ZaloClient
@@ -561,107 +463,23 @@ T.ApplicationWindow {
             mainWindow.applyZoomStep(delta);
         }
         function onFriendRequestArrived(uid: string, name: string, avatar: string, message: string): void {
-            friendToast.senderName = name;
-            friendToast.requestMessage = message;
-            friendToast.visible = true;
-            friendToastTimer.restart();
+            friendToastLoader.active = true;
+            (friendToastLoader.item as FriendRequestToast).show(name, message);
         }
     }
 
-    Rectangle {
-        id: friendToast
-        objectName: "friendRequestToast"
-        property string senderName: ""
-        property string requestMessage: ""
-        visible: false
+    Loader {
+        id: friendToastLoader
+        active: false
         z: 2502
         anchors.right: mainWindow.contentItem.right
         anchors.rightMargin: Theme.dp(16)
         anchors.top: mainWindow.contentItem.top
         anchors.topMargin: Theme.dp(16)
-        width: Math.min(mainWindow.contentItem.width - Theme.dp(32), Theme.dp(360))
-        height: friendToastRow.implicitHeight + Theme.dp(18)
-        radius: Theme.radiusMedium
-        color: ThemeManager.surfaceColor
-        border.color: Theme.zaloBlue
-        border.width: 1
-
-        RowLayout {
-            id: friendToastRow
-            anchors.fill: parent
-            anchors.leftMargin: Theme.dp(12)
-            anchors.rightMargin: Theme.dp(10)
-            spacing: Theme.dp(10)
-
-            ZIcon {
-                name: "user_add"
-                size: 20
-                color: Theme.zaloBlueTonalText
-            }
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: Theme.dp(2)
-                ZText {
-                    Layout.fillWidth: true
-                    text: friendToast.senderName !== ""
-                          ? I18n.t("%1 đã gửi lời mời kết bạn", "%1 sent you a friend request").arg(friendToast.senderName)
-                          : I18n.t("Có lời mời kết bạn mới", "New friend request")
-                    font.pixelSize: Theme.fontSmall
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                }
-                ZText {
-                    visible: friendToast.requestMessage !== ""
-                    Layout.fillWidth: true
-                    text: friendToast.requestMessage
-                    font.pixelSize: Theme.fontCaption
-                    color: ThemeManager.secondaryTextColor
-                    elide: Text.ElideRight
-                }
-            }
-            ZButton {
-                objectName: "friendToastViewButton"
-                variant: "tonal"
-                text: I18n.t("Xem", "View")
-                onClicked: {
-                    friendToast.visible = false;
-                    friendToastTimer.stop();
-                    ZaloClient.openFriendRequests();
-                }
-            }
-            ZIconButton {
-                iconName: "close"
-                width: Theme.dp(24)
-                height: Theme.dp(24)
-                iconSize: 14
-                tooltip: I18n.t("Đóng", "Close")
-                onClicked: {
-                    friendToast.visible = false;
-                    friendToastTimer.stop();
-                }
-            }
-        }
-        Timer {
-            id: friendToastTimer
-            interval: 6000
-            onTriggered: friendToast.visible = false
-        }
-    }
-
-    component UndoBar: ZSurface {
-        id: undoBar
-        required property real room
-        default property alias content: undoBarRow.data
-        width: Math.min(undoBar.room, undoBarRow.implicitWidth + Theme.dp(24))
-        height: Theme.dp(44)
-        radius: Theme.dp(8)
-
-        RowLayout {
-            id: undoBarRow
-            anchors.fill: undoBar
-            anchors.leftMargin: Theme.dp(16)
-            anchors.rightMargin: Theme.dp(8)
-            spacing: Theme.dp(12)
+        sourceComponent: FriendRequestToast {
+            objectName: "friendRequestToast"
+            room: mainWindow.contentItem.width - Theme.dp(32)
+            onCloseRequested: friendToastLoader.active = false
         }
     }
 
@@ -674,93 +492,61 @@ T.ApplicationWindow {
         anchors.bottomMargin: Theme.dp(24) + mainWindow.callBarInset
         spacing: Theme.dp(8)
 
-        UndoBar {
-            id: undoRecallBar
-            objectName: "undoRecallBar"
-            property int secondsLeft: 3
-            room: bottomBars.room
+        Loader {
+            active: ZaloClient.removal.pendingRecallMessage !== ""
+            visible: active
             anchors.horizontalCenter: bottomBars.horizontalCenter
-            visible: ZaloClient.removal.pendingRecallMessage !== ""
-            ZText {
-                Layout.fillWidth: true
-                text: (mainWindow.width < Theme.dp(520) ? I18n.t("%1 giây", "%1 s")
-                                                        : I18n.t("Tin nhắn sẽ được thu hồi sau %1 giây", "Message will be recalled in %1 s"))
-                      .arg(undoRecallBar.secondsLeft)
-                elide: Text.ElideRight
-            }
-            ZButton {
-                objectName: "undoRecallButton"
-                variant: "tonal"
-                text: I18n.t("Hoàn tác", "Undo")
-                onClicked: ZaloClient.removal.undoRecallMessage()
-            }
-            ZButton {
-                objectName: "recallNowButton"
-                variant: "danger"
-                text: I18n.t("Thu hồi ngay", "Recall now")
-                onClicked: ZaloClient.removal.commitPendingRecall()
-            }
-            Timer {
-                interval: 1000
-                repeat: true
-                running: undoRecallBar.visible && undoRecallBar.secondsLeft > 1
-                onTriggered: undoRecallBar.secondsLeft = undoRecallBar.secondsLeft - 1
-            }
-            Connections {
-                target: ZaloClient.removal
-                function onPendingRecallChanged(): void { undoRecallBar.secondsLeft = 3; }
+            sourceComponent: UndoBar {
+                id: undoRecallBar
+                objectName: "undoRecallBar"
+                room: bottomBars.room
+                secondsLeft: 3
+                message: (mainWindow.width < Theme.dp(520) ? I18n.t("%1 giây", "%1 s")
+                                                           : I18n.t("Tin nhắn sẽ được thu hồi sau %1 giây", "Message will be recalled in %1 s"))
+                         .arg(undoRecallBar.secondsLeft)
+                undoName: "undoRecallButton"
+                undoText: I18n.t("Hoàn tác", "Undo")
+                onUndoRequested: ZaloClient.removal.undoRecallMessage()
+                ZButton {
+                    objectName: "recallNowButton"
+                    variant: "danger"
+                    text: I18n.t("Thu hồi ngay", "Recall now")
+                    onClicked: ZaloClient.removal.commitPendingRecall()
+                }
             }
         }
 
-        UndoBar {
-            id: undoMessageDeleteBar
-            objectName: "undoMessageDeleteBar"
-            property int secondsLeft: 5
-            room: bottomBars.room
+        Loader {
+            active: ZaloClient.removal.pendingMessageDeleteCount > 0
+            visible: active
             anchors.horizontalCenter: bottomBars.horizontalCenter
-            visible: ZaloClient.removal.pendingMessageDeleteCount > 0
-            ZText {
-                Layout.fillWidth: true
-                text: ZaloClient.removal.pendingMessageDeleteCount > 1
-                      ? I18n.t("%1 tin nhắn đã xóa", "%1 messages deleted").arg(ZaloClient.removal.pendingMessageDeleteCount)
-                      : I18n.t("1 tin nhắn đã xóa", "1 message deleted")
-                elide: Text.ElideRight
-            }
-            ZButton {
-                objectName: "undoMessageDeleteButton"
-                variant: "tonal"
-                text: I18n.t("Khôi phục (%1)", "Restore (%1)").arg(undoMessageDeleteBar.secondsLeft)
-                onClicked: ZaloClient.removal.undoDeleteMessages()
-            }
-            Timer {
-                interval: 1000
-                repeat: true
-                running: undoMessageDeleteBar.visible && undoMessageDeleteBar.secondsLeft > 1
-                onTriggered: undoMessageDeleteBar.secondsLeft = undoMessageDeleteBar.secondsLeft - 1
-            }
-            Connections {
-                target: ZaloClient.removal
-                function onPendingMessageDeleteChanged(): void { undoMessageDeleteBar.secondsLeft = 5; }
+            sourceComponent: UndoBar {
+                id: undoMessageDeleteBar
+                objectName: "undoMessageDeleteBar"
+                room: bottomBars.room
+                secondsLeft: 5
+                message: ZaloClient.removal.pendingMessageDeleteCount > 1
+                         ? I18n.t("%1 tin nhắn đã xóa", "%1 messages deleted").arg(ZaloClient.removal.pendingMessageDeleteCount)
+                         : I18n.t("1 tin nhắn đã xóa", "1 message deleted")
+                undoName: "undoMessageDeleteButton"
+                undoText: I18n.t("Khôi phục (%1)", "Restore (%1)").arg(undoMessageDeleteBar.secondsLeft)
+                onUndoRequested: ZaloClient.removal.undoDeleteMessages()
             }
         }
 
-        UndoBar {
-            objectName: "undoDeleteBar"
-            room: bottomBars.room
+        Loader {
+            active: ZaloClient.removal.pendingDeleteConversation !== ""
+            visible: active
             anchors.horizontalCenter: bottomBars.horizontalCenter
-            visible: ZaloClient.removal.pendingDeleteConversation !== ""
-            ZText {
-                Layout.fillWidth: true
-                text: ZaloClient.removal.pendingDeleteCount > 1
-                      ? I18n.t("Đã xóa %1 hội thoại", "%1 conversations deleted").arg(ZaloClient.removal.pendingDeleteCount)
-                      : I18n.t("Đã xóa hội thoại", "Conversation deleted")
-                elide: Text.ElideRight
-            }
-            ZButton {
-                objectName: "undoDeleteButton"
-                variant: "tonal"
-                text: I18n.t("Hoàn tác", "Undo")
-                onClicked: ZaloClient.removal.undoDeleteConversation()
+            sourceComponent: UndoBar {
+                objectName: "undoDeleteBar"
+                room: bottomBars.room
+                message: ZaloClient.removal.pendingDeleteCount > 1
+                         ? I18n.t("Đã xóa %1 hội thoại", "%1 conversations deleted").arg(ZaloClient.removal.pendingDeleteCount)
+                         : I18n.t("Đã xóa hội thoại", "Conversation deleted")
+                undoName: "undoDeleteButton"
+                undoText: I18n.t("Hoàn tác", "Undo")
+                onUndoRequested: ZaloClient.removal.undoDeleteConversation()
             }
         }
 
@@ -791,8 +577,13 @@ T.ApplicationWindow {
     }
 
     component LazyOverlay: Loader {
-        anchors.fill: parent
+        id: lazyOverlay
+        anchors.top: customTitleBar.bottom
+        anchors.bottom: mainWindow.contentItem.bottom
+        anchors.left: mainWindow.contentItem.left
+        anchors.right: mainWindow.contentItem.right
         z: 900
+        onActiveChanged: if (!lazyOverlay.active) ZaloClient.requestMemoryTrim()
     }
     LazyOverlay { active: ZaloClient.ui.showSettingsModal; source: active ? Qt.resolvedUrl("settings/SettingsModal.qml") : "" }
     LazyOverlay { id: profileOverlay; z: 920; active: ZaloClient.ui.showUserProfileModal; source: active ? Qt.resolvedUrl("modals/UserProfileModal.qml") : "" }
@@ -859,16 +650,8 @@ T.ApplicationWindow {
 
     LazyOverlay {
         z: 1500
-        active: ImageViewerState.open
+        active: ImageViewerState.open || ZaloClient.screenshot.previewOpen
         source: active ? Qt.resolvedUrl("chat/ImageViewer.qml") : ""
-        onActiveChanged: if (!active) ZaloClient.requestMemoryTrim()
-    }
-
-    LazyOverlay {
-        z: 1550
-        active: ZaloClient.screenshot.previewOpen
-        source: active ? Qt.resolvedUrl("modals/ScreenshotPreviewModal.qml") : ""
-        onActiveChanged: if (!active) ZaloClient.requestMemoryTrim()
     }
 
     LazyOverlay {
@@ -900,17 +683,15 @@ T.ApplicationWindow {
         source: active ? Qt.resolvedUrl("auth/LockScreen.qml") : ""
     }
 
-    property ZConfirmDialog logoutDialogItem: null
     function openLogoutDialog(): void {
-        if (!mainWindow.logoutDialogItem)
-            mainWindow.logoutDialogItem = logoutDialogComponent.createObject(mainWindow.contentItem, { parent: mainWindow.contentItem }) as ZConfirmDialog;
-        mainWindow.logoutDialogItem.open();
+        logoutDialogLazy.open();
     }
-    Component {
-        id: logoutDialogComponent
+    LazyPopup {
+        id: logoutDialogLazy
         ZConfirmDialog {
             id: logoutConfirmDialog
             objectName: "logoutConfirmDialog"
+            parent: mainWindow.contentItem
             maxWidth: 380
             onAboutToShow: clearMediaOnLogoutCheck.checked = false
             danger: true

@@ -5,6 +5,8 @@
 
 #include <QSGNode>
 
+#include <memory>
+
 namespace Zalos::Core::Paint {
 
 using Platform::ThemeManager;
@@ -47,7 +49,7 @@ void BadgeItem::measure() {
 }
 
 QSGNode* BadgeItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
-    delete oldNode;
+    const std::unique_ptr<QSGNode> replaced(oldNode);
     if (m_count <= 0 || width() <= 0.0 || height() <= 0.0 || !window()) return nullptr;
     auto* root = new QSGNode;
     paint(root, window(), boundingRect(), m_count, labelFont(), ScenePaint::pixelRatio(this), m_borderColor, m_borderWidth);

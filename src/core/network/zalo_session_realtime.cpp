@@ -116,6 +116,7 @@ void ZaloSession::connectRealtime() {
         m_pongWatchdog.stop();
         m_realtimeReady = false;
         m_cipherKey.clear();
+        m_cipherKeyBytes.clear();
         m_serverQueues.clear();
         m_pullPages.clear();
         m_catchUpCmds.clear();
@@ -177,6 +178,7 @@ void ZaloSession::disconnectRealtime() {
     m_pongWatchdog.stop();
     m_realtimeReady = false;
     m_cipherKey.clear();
+    m_cipherKeyBytes.clear();
     m_pendingWsFrames.clear();
     resetWsInbox();
     if (m_ws) {
@@ -209,7 +211,7 @@ QJsonValue lastMessageIdOf(const QJsonObject& data) {
     for (const char* key : {"msgs", "groupMsgs"}) {
         const QJsonArray items = data.value(key).toArray();
         if (items.isEmpty()) continue;
-        const QString id = items.last().toObject().value("msgId").toVariant().toString().trimmed();
+        const QString id = jsonStr(items.last().toObject().value("msgId")).trimmed();
         if (!id.isEmpty() && id != QLatin1String("0")) return QJsonValue(id);
     }
     return QJsonValue();
@@ -298,7 +300,7 @@ QJsonObject ZaloSession::nextPullPage(const QJsonObject& data, int cmd, int subC
     if (lastId.isUndefined() || lastId.isNull()) lastId = lastMessageIdOf(data);
     if (lastId.isUndefined() || lastId.isNull()) return {};
     if (!requested.isUndefined() && !requested.isNull()
-        && lastId.toVariant().toString() == requested.toVariant().toString()) {
+        && jsonStr(lastId) == jsonStr(requested)) {
         return {};
     }
     return {{"first", false}, {"lastId", lastId}, {"preIds", status.value("ids").toArray()}};
@@ -307,7 +309,7 @@ QJsonObject ZaloSession::nextPullPage(const QJsonObject& data, int cmd, int subC
 QPair<QString, QString> ZaloSession::seenTargetOf(const QJsonObject& seen, const QString& myUid) {
     QString msgId;
     for (const char* key : {"msgId", "realMsgId"}) {
-        const QString id = seen.value(key).toVariant().toString();
+        const QString id = jsonStr(seen.value(key));
         if (!id.isEmpty() && id != QLatin1String("0")) {
             msgId = id;
             break;
@@ -315,7 +317,7 @@ QPair<QString, QString> ZaloSession::seenTargetOf(const QJsonObject& seen, const
     }
     QString thread;
     for (const char* key : {"idTo", "uidFrom"}) {
-        const QString id = seen.value(key).toVariant().toString();
+        const QString id = jsonStr(seen.value(key));
         if (!id.isEmpty() && id != QLatin1String("0") && id != myUid) {
             thread = id;
             break;
@@ -438,12 +440,12 @@ QJsonObject ZaloSession::inAppLinkPayload(const QString& domain) {
 
 bool ZaloSession::inAppLinkReplyOf(const QJsonObject& body, QString* reqId, int* err, QString* url) {
     const QJsonObject inner = body.value(QStringLiteral("data")).toObject();
-    const QString id = inner.value(QStringLiteral("reqId")).toVariant().toString();
+    const QString id = jsonStr(inner.value(QStringLiteral("reqId")));
     if (id.isEmpty()) return false;
     const QJsonValue nested = inner.value(QStringLiteral("data"));
     const QJsonObject result = nested.isObject() ? nested.toObject() : inner;
-    int code = result.value(QStringLiteral("err")).toVariant().toInt();
-    if (code == 0) code = body.value(QStringLiteral("error_code")).toVariant().toInt();
+    int code = jsonInt32(result.value(QStringLiteral("err")));
+    if (code == 0) code = jsonInt32(body.value(QStringLiteral("error_code")));
     if (reqId) *reqId = id;
     if (err) *err = code;
     if (url) *url = code == 0 ? result.value(QStringLiteral("domain")).toString() : QString();
@@ -451,9 +453,9 @@ bool ZaloSession::inAppLinkReplyOf(const QJsonObject& body, QString* reqId, int*
 }
 
 int ZaloSession::inAppLinkTimeoutMs() const {
-    const int configured = m_serverSettings.value(QStringLiteral("features")).toObject()
-                               .value(QStringLiteral("inapp_payment")).toObject()
-                               .value(QStringLiteral("action_timeout")).toVariant().toInt();
+    const int configured = jsonInt32(m_serverSettings.value(QStringLiteral("features")).toObject()
+                                       .value(QStringLiteral("inapp_payment")).toObject()
+                                       .value(QStringLiteral("action_timeout")));
     return configured >= 1000 ? qMin(configured, 30000) : 2000;
 }
 
@@ -479,13 +481,17 @@ bool ZaloSession::requestInAppLink(const QString& domain, InAppLinkCallback cb) 
     return true;
 }
 
-void ZaloSession::handleInAppLinkFrame(const QJsonObject& parsed) {
+void ZaloSession::handleInAppLinkFrame(const QJsonObject& parsed, const std::optional<QJsonObject>& decodedData) {
     const QJsonValue raw = parsed.value(QStringLiteral("data"));
     QJsonObject body = parsed;
-    if (raw.isString()) {
+    if (decodedData.has_value()) {
+        if (!decodedData->isEmpty()) body = QJsonObject{{QStringLiteral("data"), *decodedData}};
+        else if (raw.isString()) body = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
+        else body = QJsonObject();
+    } else if (raw.isString()) {
         bool ok = false;
         const QByteArray json = ZaloCrypto::decodeEventData(raw.toString(), parsed.value(QStringLiteral("encrypt")).toInt(-1),
-                                                            m_cipherKey, &ok);
+                                                            QByteArrayView(m_cipherKeyBytes), &ok);
         body = ok ? QJsonDocument::fromJson(json).object() : QJsonObject();
         if (body.isEmpty()) body = QJsonDocument::fromJson(raw.toString().toUtf8()).object();
     }
@@ -539,12 +545,12 @@ void ZaloSession::onWsBinary(const QByteArray& frame) {
     m_wsInbox.push_back(entry);
     QPointer<ZaloSession> self(this);
     const quint64 gen = m_wsInboxGen;
-    QThreadPool::globalInstance()->start([self, entry, frame, key = entry->key, gen]() {
-        const QJsonObject parsed = QJsonDocument::fromJson(frame.mid(4)).object();
+    QThreadPool::globalInstance()->start([self, entry, frame, keyBytes = m_cipherKeyBytes, gen]() {
+        const QJsonObject parsed = QJsonDocument::fromJson(QByteArray::fromRawData(frame.constData() + 4, frame.size() - 4)).object();
         bool ok = false;
         QByteArray json;
-        if (!key.isEmpty() && parsed.value("data").isString()) {
-            json = ZaloCrypto::decodeEventData(parsed.value("data").toString(), parsed.value("encrypt").toInt(-1), key, &ok);
+        if (!keyBytes.isEmpty() && parsed.value("data").isString()) {
+            json = ZaloCrypto::decodeEventData(parsed.value("data").toString(), parsed.value("encrypt").toInt(-1), QByteArrayView(keyBytes), &ok);
         }
         const QJsonObject jsonData = ok ? QJsonDocument::fromJson(json).object().value("data").toObject() : QJsonObject();
         ZaloSession* target = self.data();
@@ -624,12 +630,12 @@ FrameKind frameKindOf(int cmd, int subCmd) {
     }
 }
 
-QByteArray openedBody(const QJsonObject& parsed, const QString& key, bool* ok) {
-    return ZaloCrypto::decodeEventData(parsed.value("data").toString(), parsed.value("encrypt").toInt(-1), key, ok);
+QByteArray openedBody(const QJsonObject& parsed, QByteArrayView keyBytes, bool* ok) {
+    return ZaloCrypto::decodeEventData(parsed.value("data").toString(), parsed.value("encrypt").toInt(-1), keyBytes, ok);
 }
 
 QString idIn(const QJsonObject& object, const char* key) {
-    return object.value(key).toVariant().toString();
+    return jsonStr(object.value(key));
 }
 }
 
@@ -638,15 +644,17 @@ void ZaloSession::handleWsFrame(const WsInboxEntry& entry) {
     const int version = static_cast<quint8>(frame.at(0));
     const int cmd = qFromLittleEndian<quint16>(frame.constData() + 1);
     const int subCmd = static_cast<quint8>(frame.at(3));
-    const QJsonObject parsed = entry.preDecoded ? entry.parsed : QJsonDocument::fromJson(frame.mid(4)).object();
+    const QJsonObject parsed = entry.preDecoded
+                                   ? entry.parsed
+                                   : QJsonDocument::fromJson(QByteArray::fromRawData(frame.constData() + 4, frame.size() - 4)).object();
     if (parsed.isEmpty() || version != 1) return;
     if (handleLinkFrame(cmd, subCmd, parsed)) return;
 
     if (cmd == WsCmd::FriendList) emit friendListChanged();
     if (cmd == WsCmd::CloudPush) emit cloudPushReceived();
     const bool other = frameKindOf(cmd, subCmd) == FrameKind::Other;
-    if (other && !m_inAppLinkWaiters.isEmpty()) handleInAppLinkFrame(parsed);
     const std::optional<QJsonObject> data = frameData(entry, parsed);
+    if (other && !m_inAppLinkWaiters.isEmpty()) handleInAppLinkFrame(parsed, data ? data : std::optional<QJsonObject>(QJsonObject{}));
     if (!data) return;
     if (!other) handleDataFrame(cmd, subCmd, *data);
     const QJsonArray readPoints = cmd == WsCmd::QueueCheck ? QJsonArray() : readPointsOf(*data);
@@ -683,13 +691,14 @@ bool ZaloSession::handleLinkFrame(int cmd, int subCmd, const QJsonObject& parsed
 
 void ZaloSession::onWsAuthenticated(const QJsonObject& parsed) {
     m_cipherKey = parsed.value("key").toString();
+    m_cipherKeyBytes = QByteArray::fromBase64(m_cipherKey.toLatin1());
     m_serverQueues.clear();
     m_pullPages.clear();
     m_catchUpCmds.clear();
     m_pullRequested.clear();
     if (parsed.value("data").isString()) {
         bool opened = false;
-        const QByteArray body = openedBody(parsed, m_cipherKey, &opened);
+        const QByteArray body = openedBody(parsed, m_cipherKeyBytes, &opened);
         if (opened) m_serverQueues = queuesFromAuth(QJsonDocument::fromJson(body).object());
     }
     const int interval = m_serverSettings.value("features").toObject().value("socket").toObject()
@@ -707,7 +716,7 @@ void ZaloSession::onWsAuthenticated(const QJsonObject& parsed) {
 void ZaloSession::handleSyncV2Frame(int cmd, int subCmd, const QJsonObject& parsed) {
     QByteArray detail;
     bool opened = false;
-    if (parsed.value("data").isString()) detail = openedBody(parsed, m_cipherKey, &opened);
+    if (parsed.value("data").isString()) detail = openedBody(parsed, m_cipherKeyBytes, &opened);
     if (!opened) detail = QJsonDocument(parsed).toJson(QJsonDocument::Compact);
     QString reqId;
     int err = 0;
@@ -730,7 +739,7 @@ std::optional<QJsonObject> ZaloSession::frameData(const WsInboxEntry& entry, con
         return entry.jsonData;
     }
     bool opened = false;
-    const QByteArray json = openedBody(parsed, m_cipherKey, &opened);
+    const QByteArray json = openedBody(parsed, m_cipherKeyBytes, &opened);
     if (!opened) return std::nullopt;
     return QJsonDocument::fromJson(json).object().value("data").toObject();
 }
@@ -751,11 +760,11 @@ void ZaloSession::handleDataFrame(int cmd, int subCmd, const QJsonObject& data) 
     case FrameKind::UserHistory:
     case FrameKind::GroupHistory: {
         const bool isGroup = kind == FrameKind::GroupLive || kind == FrameKind::GroupHistory;
-        emitMessages(data, isGroup, kind == FrameKind::UserHistory || kind == FrameKind::GroupHistory);
+        emitMessages(data, isGroup, kind == FrameKind::UserHistory || kind == FrameKind::GroupHistory, replayed);
         break;
     }
     case FrameKind::Offline:
-        emitMessageBuckets(data, false);
+        emitMessageBuckets(data, false, replayed || cmd != WsCmd::QueueConfirm);
         break;
     case FrameKind::Reactions:
         emitReactionArrays(data, cmd != WsCmd::GroupReactions, cmd != WsCmd::UserReactions, cmd == WsCmd::LiveReactions);
@@ -807,13 +816,13 @@ void ZaloSession::rememberQueueCursor(int queueKey, const QJsonValue& cursor) {
     scheduleQueueCursorSave();
 }
 
-void ZaloSession::emitMessages(const QJsonObject& data, bool isGroup, bool isOld) {
+void ZaloSession::emitMessages(const QJsonObject& data, bool isGroup, bool isOld, bool replayed) {
     QJsonArray raw = data.value(isGroup ? "groupMsgs" : "msgs").toArray();
     if (!isGroup && !isOld) {
         for (const QJsonValue& v : officialMessagesOf(data)) raw.append(v);
     }
     const QJsonArray msgs = splitReactionMessages(raw, isGroup, !isOld);
-    if (!msgs.isEmpty() || isOld) emit messagesReceived(msgs, isGroup, isOld);
+    if (!msgs.isEmpty() || isOld) emit messagesReceived(msgs, isGroup, isOld, replayed);
 }
 
 void ZaloSession::emitActions(const QJsonArray& actions) {
@@ -848,7 +857,7 @@ void ZaloSession::emitDelivered(const QJsonArray& delivereds, bool isGroup) {
         if (isGroup) continue;
         qint64 ts = 0;
         for (const char* key : {"ts", "dTs", "deliveredTs"}) {
-            ts = delivered.value(key).toVariant().toLongLong();
+            ts = jsonInt64(delivered.value(key));
             if (ts > 0) break;
         }
         if (ts > 0) emit deliveredTsReceived(thread, ts, false);
@@ -869,7 +878,7 @@ void ZaloSession::emitGroupSeen(const QJsonArray& seens) {
         const QString msgId = idIn(seen, "msgId");
         if (groupId.isEmpty() || msgId.isEmpty()) continue;
         for (const QJsonValue& u : seen.value("seenUids").toArray()) {
-            const QString uid = u.toVariant().toString();
+            const QString uid = jsonStr(u);
             if (!uid.isEmpty()) emit seenReceived(groupId, msgId, uid, true);
         }
     }
@@ -918,14 +927,14 @@ QJsonArray ZaloSession::splitReactionMessages(const QJsonArray& msgs, bool isGro
     return kept;
 }
 
-void ZaloSession::emitMessageBuckets(const QJsonObject& data, bool isOld) {
+void ZaloSession::emitMessageBuckets(const QJsonObject& data, bool isOld, bool replayed) {
     QJsonArray users = data.value("msgs").toArray();
     for (const QJsonValue& v : officialMessagesOf(data)) users.append(v);
     users = splitReactionMessages(users, false, false);
     const QJsonArray groups = splitReactionMessages(data.value("groupMsgs").toArray(), true, false);
     emitReactionArrays(data, true, true, false);
-    if (!users.isEmpty()) emit messagesReceived(users, false, isOld);
-    if (!groups.isEmpty()) emit messagesReceived(groups, true, isOld);
+    if (!users.isEmpty()) emit messagesReceived(users, false, isOld, replayed);
+    if (!groups.isEmpty()) emit messagesReceived(groups, true, isOld, replayed);
 }
 
 void ZaloSession::handleControls(const QJsonArray& controls, bool replayed) {
@@ -933,7 +942,7 @@ void ZaloSession::handleControls(const QJsonArray& controls, bool replayed) {
         const QJsonObject content = jsonObjectOf(v.toObject().value("content"));
         const QString type = content.value("act_type").toString();
         if (type == "file_done" || type == "voice_aac_success") {
-            const QString fileId = content.value("fileId").toVariant().toString();
+            const QString fileId = jsonStr(content.value("fileId"));
             QJsonObject fileData = jsonObjectOf(content.value("data"));
             if (type == "voice_aac_success") {
                 if (!fileData.contains("amr") && fileData.contains("5")) fileData.insert("amr", fileData.value("5"));

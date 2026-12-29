@@ -29,11 +29,9 @@ struct GroupCallTileItem {
 class GroupCallTileModel : public Models::RowListModel {
     Q_OBJECT
     QML_ANONYMOUS
-    Q_PROPERTY(int featuredIndex READ featuredIndex NOTIFY featuredChanged FINAL)
     Q_PROPERTY(int featuredSid READ featuredSid NOTIFY featuredChanged FINAL)
     Q_PROPERTY(bool featuredHasVideo READ featuredHasVideo NOTIFY featuredChanged FINAL)
     Q_PROPERTY(QString viewMode READ viewMode NOTIFY layoutChanged FINAL)
-    Q_PROPERTY(int pinnedSid READ pinnedSid NOTIFY layoutChanged FINAL)
     Q_PROPERTY(int presenterSid READ presenterSid NOTIFY layoutChanged FINAL)
     Q_PROPERTY(int focusSid READ focusSid NOTIFY layoutChanged FINAL)
     Q_PROPERTY(bool spotlight READ spotlight NOTIFY layoutChanged FINAL)
@@ -54,11 +52,9 @@ public:
 
     explicit GroupCallTileModel(QObject* parent = nullptr);
 
-    int featuredIndex() const { return m_featuredIndex; }
     int featuredSid() const { return m_featuredSid; }
     bool featuredHasVideo() const { return m_featuredHasVideo; }
     QString viewMode() const { return m_viewMode; }
-    int pinnedSid() const { return m_pinnedSid; }
     int presenterSid() const { return m_presenterSid; }
     int focusSid() const;
     bool spotlight() const { return focusSid() != 0; }

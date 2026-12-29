@@ -90,7 +90,7 @@ RUN pip3 install --break-system-packages --no-cache-dir aqtinstall==3.3.0 \
     && rm -rf /opt/qt6-host/doc /opt/qt6-host/translations /opt/qt6-host/qml /opt/qt6-host/include /opt/qt6-host/plugins
 
 RUN aqt install-qt linux_arm64 desktop 6.12.1 linux_gcc_arm64 -O /opt/qt-arm64 \
-       -m qtimageformats qtmultimedia qtshadertools \
+       -m qtimageformats qtshadertools \
     && ln -sfn /opt/qt-arm64/6.12.1/gcc_arm64 /opt/qt6 \
     && rm -rf /opt/qt6/doc /opt/qt6/translations
 
@@ -113,11 +113,11 @@ RUN curl -fsSL https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz -o /tmp/ffmpeg.tar.
         --enable-encoder=aac,opus,pcm_s16le \
         --enable-parser=aac,opus,vorbis,mpegaudio,h264,vp8,vp9,mjpeg \
         --enable-bsf=aac_adtstoasc \
-    && make -j"$(nproc)" && make install-libs \
-    && rm -f /opt/qt6/lib/libav*.so* /opt/qt6/lib/libsw*.so* /opt/qt6/lib/libQt6FFmpegStub-*.so* \
-    && cp -a /tmp/ff-out/lib/libav*.so* /tmp/ff-out/lib/libsw*.so* /opt/qt6/lib/ \
-    && aarch64-linux-gnu-readelf -h /opt/qt6/lib/libavcodec.so.63 | grep -q 'AArch64' \
-    && aarch64-linux-gnu-readelf -d /opt/qt6/plugins/multimedia/libffmpegmediaplugin.so | grep -q 'libavcodec\.so\.63' \
+    && make -j"$(nproc)" && make install-libs install-headers \
+    && mkdir -p /opt/ffmpeg/include /opt/ffmpeg/lib \
+    && cp -a /tmp/ff-out/include/* /opt/ffmpeg/include/ \
+    && cp -a /tmp/ff-out/lib/libav*.so* /tmp/ff-out/lib/libsw*.so* /opt/ffmpeg/lib/ \
+    && aarch64-linux-gnu-readelf -h /opt/ffmpeg/lib/libavcodec.so.63 | grep -q 'AArch64' \
     && rm -rf /tmp/ffmpeg.tar.xz /tmp/ff-src /tmp/ff-out
 
 COPY packaging/common/toolchain-aarch64.cmake /opt/zalos/toolchain-aarch64.cmake
@@ -214,6 +214,8 @@ ENV HOST_CC=gcc
 ENV TARGET_MULTIARCH=aarch64-linux-gnu
 ENV CMAKE_TOOLCHAIN_FILE=/opt/zalos/toolchain-aarch64.cmake
 ENV ZALOS_OPUS_PREBUILT_LIB=/opt/opus/libopus.a
+ENV ZALOS_FFMPEG_ROOT=/opt/ffmpeg
+ENV ZALOS_FFMPEG_INCLUDE_DIR=/opt/ffmpeg/include
 
 WORKDIR /workspace
 

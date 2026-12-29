@@ -24,13 +24,6 @@ class LabelView : public QObject {
     Q_PROPERTY(QString color READ color NOTIFY changed FINAL)
     Q_PROPERTY(bool hasColor READ hasColor NOTIFY changed FINAL)
     Q_PROPERTY(QColor dotColor READ dotColor NOTIFY changed FINAL)
-    Q_PROPERTY(QColor dotLighter READ dotLighter NOTIFY changed FINAL)
-    Q_PROPERTY(QColor dotOnDark READ dotOnDark NOTIFY changed FINAL)
-    Q_PROPERTY(QColor dotOnRail READ dotOnRail NOTIFY changed FINAL)
-    Q_PROPERTY(QColor dotFillStrong READ dotFillStrong NOTIFY changed FINAL)
-    Q_PROPERTY(QColor dotFillSoft READ dotFillSoft NOTIFY changed FINAL)
-    Q_PROPERTY(QColor dotFillClear READ dotFillClear NOTIFY changed FINAL)
-    Q_PROPERTY(bool lightDot READ lightDot NOTIFY changed FINAL)
     Q_PROPERTY(QString emoji READ emoji NOTIFY changed FINAL)
     Q_PROPERTY(int count READ count NOTIFY changed FINAL)
     Q_PROPERTY(QString initials READ initials NOTIFY changed FINAL)
@@ -43,13 +36,6 @@ public:
     QString color() const { return m_color; }
     bool hasColor() const { return !m_color.isEmpty(); }
     QColor dotColor() const { return m_dotColor; }
-    QColor dotLighter() const { return m_dotLighter; }
-    QColor dotOnDark() const { return m_dotOnDark; }
-    QColor dotOnRail() const { return m_dotOnRail; }
-    QColor dotFillStrong() const { return m_dotFillStrong; }
-    QColor dotFillSoft() const { return m_dotFillSoft; }
-    QColor dotFillClear() const { return m_dotFillClear; }
-    bool lightDot() const { return m_lightDot; }
     QString emoji() const { return m_emoji; }
     int count() const { return m_count; }
     QString initials() const { return m_initials; }
@@ -62,13 +48,6 @@ private:
     QString m_text;
     QString m_color;
     QColor m_dotColor;
-    QColor m_dotLighter;
-    QColor m_dotOnDark;
-    QColor m_dotOnRail;
-    QColor m_dotFillStrong;
-    QColor m_dotFillSoft;
-    QColor m_dotFillClear;
-    bool m_lightDot{false};
     QString m_emoji;
     int m_count{0};
     QString m_initials;

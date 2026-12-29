@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <iostream>
 #include <fstream>
@@ -34,8 +35,10 @@ struct FileEntry {
     uint32_t size;
 };
 
+using ByteView = std::span<const uint8_t>;
+
 struct TlvBoxLite {
-    std::unordered_map<uint32_t, std::vector<std::vector<uint8_t>>> values;
+    std::unordered_map<uint32_t, std::vector<ByteView>> values;
     bool little_endian_used = true;
 
     bool ParseCore(const uint8_t* buf, size_t n, bool little_endian, std::string& err) {
@@ -47,9 +50,8 @@ struct TlvBoxLite {
             uint32_t len = little_endian ? read_u32_le(buf + off + 4) : read_u32_be(buf + off + 4);
             off += 8;
             if (len > (n - off)) { err = "TLV length out of bounds"; return false; }
-            std::vector<uint8_t> v(buf + off, buf + off + len);
+            values[key].emplace_back(buf + off, len);
             off += len;
-            values[key].push_back(std::move(v));
         }
         if (off != n && (n - off) > 8) { err = "Trailing bytes"; return false; }
         return true;
@@ -148,7 +150,7 @@ struct TlvBoxLite {
         return false;
     }
 
-    bool GetBytesValue(uint32_t key, std::vector<uint8_t>& out) const {
+    bool GetBytesValue(uint32_t key, ByteView& out) const {
         auto it = values.find(key);
         if (it == values.end() || it->second.empty()) return false;
         out = it->second[0];
@@ -156,7 +158,7 @@ struct TlvBoxLite {
     }
 };
 
-static bool IsLikelyUtf8Printable(const std::vector<uint8_t>& v) {
+static bool IsLikelyUtf8Printable(ByteView v) {
     if (v.empty()) return true;
     size_t good = 0;
     size_t bad = 0;
@@ -191,7 +193,7 @@ static bool IsLikelyUtf8Printable(const std::vector<uint8_t>& v) {
     return bad == 0 && good * 20 >= v.size() * 19;
 }
 
-static bool TryDecodeTextSmart(const std::vector<uint8_t>& v, std::string& out) {
+static bool TryDecodeTextSmart(ByteView v, std::string& out) {
     if (IsLikelyUtf8Printable(v)) {
         out.assign((const char*)v.data(), v.size());
         return true;
@@ -220,7 +222,7 @@ static void ParseAttachChatMsgLite(const uint8_t* buf, size_t n, AttachmentData&
     if (!tlv.Parse(buf, n, err)) return;
 
     for (uint32_t k : tlv.GetAllKeys()) {
-        std::vector<uint8_t> v;
+        ByteView v;
         if (!tlv.GetBytesValue(k, v)) continue;
 
         auto setStr = [&](std::string& field) {
@@ -264,7 +266,7 @@ static void ParseReferenceOrQuoteLite(const uint8_t* buf, size_t n, QuoteData& o
     if (tlv.GetInt64Value(0x52, i64)) out.globalMsgId = i64;
     if (tlv.GetInt64Value(0x54, i64)) out.ts = i64;
 
-    std::vector<uint8_t> v;
+    ByteView v;
     std::string sv;
     if (tlv.GetBytesValue(0x56, v) && TryDecodeTextSmart(v, sv)) out.msg = sv;
     if (tlv.GetBytesValue(0x57, v) && TryDecodeTextSmart(v, sv)) out.attach = sv;
@@ -554,7 +556,7 @@ bool DbCross::decompressAndDecryptZdb4(
     return true;
 }
 
-BinNetMessage DbCross::parseBinNet(const uint8_t* buf, size_t len) {
+BinNetMessage DbCross::parseBinNet(const uint8_t* buf, size_t len, bool idsOnly) {
     BinNetMessage result;
     if (!buf || len == 0) return result;
 
@@ -565,6 +567,7 @@ BinNetMessage DbCross::parseBinNet(const uint8_t* buf, size_t len) {
     for (uint32_t k : tlv.GetAllKeys()) {
         auto it = tlv.values.find(k);
         if (it == tlv.values.end() || it->second.empty()) continue;
+        if (idsOnly && k != 0x07 && k != 0x08) continue;
 
         switch (k) {
             case 0x06: {

@@ -16,7 +16,7 @@ namespace {
 
 constexpr int kVersionConflict = 230;
 
-int idOf(const QJsonObject& label) {
+int labelIdOf(const QJsonObject& label) {
     return label.value("id").toVariant().toInt();
 }
 
@@ -55,7 +55,7 @@ QJsonArray LabelManager::parseLabelData(const QJsonValue& raw) {
     }
     QJsonArray clean;
     for (const QJsonValue& v : list) {
-        if (v.isObject() && idOf(v.toObject()) > 0) clean.append(v);
+        if (v.isObject() && labelIdOf(v.toObject()) > 0) clean.append(v);
     }
     QList<QJsonValue> sorted(clean.begin(), clean.end());
     std::stable_sort(sorted.begin(), sorted.end(), [](const QJsonValue& a, const QJsonValue& b) {
@@ -72,7 +72,7 @@ QVariantList LabelManager::labels() const {
         const QJsonObject l = v.toObject();
         QString text = l.value("text").toString();
         if (text.isEmpty()) text = l.value("textKey").toString();
-        out.append(QVariantMap{{"id", idOf(l)},
+        out.append(QVariantMap{{"id", labelIdOf(l)},
                                {"text", leftWhole(text, kMaxNameLength)},
                                {"color", colorOf(l)},
                                {"emoji", l.value("emoji").toString()},
@@ -104,7 +104,7 @@ void LabelManager::applyServer(const QJsonObject& data) {
 }
 
 void LabelManager::reset() {
-    ++m_generation;
+    dropPendingReplies();
     m_data = {};
     m_version = 0;
     m_loaded = false;
@@ -120,7 +120,7 @@ void LabelManager::publish() {
         const QJsonObject l = v.toObject();
         QString text = l.value("text").toString();
         if (text.isEmpty()) text = l.value("textKey").toString();
-        const QVariantMap info{{"id", idOf(l)}, {"text", text}, {"color", colorOf(l)}};
+        const QVariantMap info{{"id", labelIdOf(l)}, {"text", text}, {"color", colorOf(l)}};
         for (const QJsonValue& c : l.value("conversations").toArray()) {
             const QString id = decodeConvId(c.toVariant().toString());
             if (!id.isEmpty() && !map.contains(id)) map.insert(id, info);
@@ -133,17 +133,15 @@ void LabelManager::publish() {
 void LabelManager::reload() {
     ZaloSession* s = session();
     if (!s) return;
-    QPointer<LabelManager> self(this);
-    const quint64 gen = m_generation;
-    s->fetchLabels([self, gen](bool ok, const QJsonValue& data, const QString&, int) {
-        if (self && ok && gen == self->m_generation) self->applyServer(data.toObject());
-    });
+    s->fetchLabels(whileCurrent([this](bool ok, const QJsonValue& data, const QString&, int) {
+        if (ok) applyServer(data.toObject());
+    }));
 }
 
 int LabelManager::labelOf(const QString& convId) const {
     for (const QJsonValue& v : m_data) {
         for (const QJsonValue& c : v.toObject().value("conversations").toArray()) {
-            if (decodeConvId(c.toVariant().toString()) == convId) return idOf(v.toObject());
+            if (decodeConvId(c.toVariant().toString()) == convId) return labelIdOf(v.toObject());
         }
     }
     return 0;
@@ -160,7 +158,7 @@ QJsonArray LabelManager::withAssignment(const QString& convId, int labelId) cons
         for (const QJsonValue& c : l.value("conversations").toArray()) {
             if (decodeConvId(c.toVariant().toString()) != convId) convs.append(c);
         }
-        if (idOf(l) == labelId && labelId > 0 && !hadIt) convs.append(encoded);
+        if (labelIdOf(l) == labelId && labelId > 0 && !hadIt) convs.append(encoded);
         l.insert("conversations", convs);
         next.append(l);
     }
@@ -172,7 +170,7 @@ void LabelManager::assign(const QString& convId, int labelId) {
     if (labelId > 0 && labelOf(convId) != labelId) {
         for (const QJsonValue& v : std::as_const(m_data)) {
             const QJsonObject l = v.toObject();
-            if (idOf(l) == labelId && l.value("conversations").toArray().size() >= kMaxChatsPerLabel) {
+            if (labelIdOf(l) == labelId && l.value("conversations").toArray().size() >= kMaxChatsPerLabel) {
                 notice(t("Thẻ này đã đủ %1 hội thoại", "This label already has %1 conversations").arg(kMaxChatsPerLabel));
                 return;
             }
@@ -203,7 +201,7 @@ void LabelManager::assignMany(const QStringList& convIds, int labelId) {
         for (const QJsonValue& cv : l.value("conversations").toArray()) {
             if (!wanted.contains(decodeConvId(cv.toVariant().toString()))) convs.append(cv);
         }
-        if (idOf(l) == labelId) {
+        if (labelIdOf(l) == labelId) {
             if (!allIn) {
                 for (const QString& id : std::as_const(unique)) {
                     const bool group = m_hooks.isGroup && m_hooks.isGroup(id);
@@ -244,7 +242,7 @@ void LabelManager::setMembers(int labelId, const QStringList& convIds) {
         for (const QJsonValue& cv : l.value("conversations").toArray()) {
             if (!wanted.contains(decodeConvId(cv.toVariant().toString()))) convs.append(cv);
         }
-        if (idOf(l) == labelId) {
+        if (labelIdOf(l) == labelId) {
             for (const QString& id : std::as_const(unique)) {
                 const bool group = m_hooks.isGroup && m_hooks.isGroup(id);
                 convs.append(encodeConvId(id, group));
@@ -263,7 +261,7 @@ QString LabelManager::validateName(const QString& text, int ignoreId) const {
         return t("Tên thẻ tối đa %1 ký tự", "Label names are at most %1 characters").arg(kMaxNameLength);
     for (const QJsonValue& v : m_data) {
         const QJsonObject l = v.toObject();
-        if (idOf(l) != ignoreId && l.value("text").toString().trimmed().compare(name, Qt::CaseInsensitive) == 0)
+        if (labelIdOf(l) != ignoreId && l.value("text").toString().trimmed().compare(name, Qt::CaseInsensitive) == 0)
             return t("Đã có thẻ cùng tên", "A label with this name already exists");
     }
     return {};
@@ -275,7 +273,7 @@ QString LabelManager::create(const QString& text, const QString& color) {
     const QString why = validateName(text, -1);
     if (!why.isEmpty()) return why;
     int nextId = 1;
-    for (const QJsonValue& v : std::as_const(m_data)) nextId = qMax(nextId, idOf(v.toObject()) + 1);
+    for (const QJsonValue& v : std::as_const(m_data)) nextId = qMax(nextId, labelIdOf(v.toObject()) + 1);
     QJsonArray next = m_data;
     next.append(QJsonObject{{"id", nextId},
                             {"text", text.trimmed()},
@@ -296,7 +294,7 @@ QString LabelManager::edit(int labelId, const QString& text, const QString& colo
     bool found = false;
     for (const QJsonValue& v : std::as_const(m_data)) {
         QJsonObject l = v.toObject();
-        if (idOf(l) == labelId) {
+        if (labelIdOf(l) == labelId) {
             found = true;
             if (l.value("text").toString() != text.trimmed()) l.remove("textKey");
             l.insert("text", text.trimmed());
@@ -315,7 +313,7 @@ void LabelManager::remove(int labelId) {
     int offset = 0;
     for (const QJsonValue& v : std::as_const(m_data)) {
         QJsonObject l = v.toObject();
-        if (idOf(l) == labelId) continue;
+        if (labelIdOf(l) == labelId) continue;
         l.insert("offset", offset++);
         next.append(l);
     }
@@ -328,7 +326,7 @@ void LabelManager::move(int labelId, int delta) {
     QList<QJsonValue> list(m_data.begin(), m_data.end());
     int from = -1;
     for (int i = 0; i < list.size(); ++i) {
-        if (idOf(list.at(i).toObject()) == labelId) from = i;
+        if (labelIdOf(list.at(i).toObject()) == labelId) from = i;
     }
     const int to = from + delta;
     if (from < 0 || to < 0 || to >= list.size()) return;

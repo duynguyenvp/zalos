@@ -1,4 +1,12 @@
 #include "test_system_chat_support.h"
+#include "core/platform/system_tray.h"
+#include "core/offline/search_query.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/platform/icon_image_provider.h"
+#include "core/models/message_search_model.h"
+#include "core/platform/theme_manager.h"
+#include "core/platform/ui_state.h"
+#include "core/network/zalo_api_client.h"
 #include "core/views/sidebar_search_views.h"
 
 namespace {
@@ -105,6 +113,39 @@ private slots:
         store.setFtsAvailableForTesting(false);
         check();
         store.setFtsAvailableForTesting(true);
+    }
+
+    void testDateFiltersKeepTheTextIndexFirst() {
+        using Zalos::Core::Models::MessageItem;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ZaloOfflineStore store(dir.filePath(QStringLiteral("offline.db")));
+        QVERIFY(store.isDatabaseOpen());
+        for (int i = 0; i < 40; ++i) {
+            MessageItem m;
+            m.id = QStringLiteral("81%1").arg(i, 3, 10, QLatin1Char('0'));
+            m.messageType = QStringLiteral("text");
+            m.text = i % 10 == 0 ? QStringLiteral("Fixture needle") : QStringLiteral("Fixture filler");
+            m.ts = QDateTime(QDate(2026, 12, 1 + i % 20), QTime(9, 0)).toMSecsSinceEpoch();
+            QVERIFY(store.saveMessage(QStringLiteral("c-plan"), m));
+        }
+        const QStringList queries{QStringLiteral("needle"), QStringLiteral("needle after:2026-12-05"),
+                                  QStringLiteral("needle before:2026-12-15"),
+                                  QStringLiteral("needle after:2026-12-05 before:2026-12-15")};
+        const QList<int> expected{4, 2, 4, 2};
+        const auto check = [&]() {
+            for (int i = 0; i < queries.size(); ++i) {
+                const QStringList plan = store.searchPlanForTesting(queries.at(i), QStringLiteral("c-plan"));
+                QVERIFY2(!plan.isEmpty(), qPrintable(queries.at(i)));
+                QVERIFY2(plan.first().contains(QStringLiteral("VIRTUAL TABLE")), qPrintable(queries.at(i) + ": " + plan.join(" / ")));
+                QCOMPARE(int(store.searchMessages(queries.at(i), QStringLiteral("c-plan")).size()), expected.at(i));
+            }
+        };
+        check();
+        Db::Query analyze(store.databaseForTesting());
+        QVERIFY(analyze.exec(QStringLiteral("ANALYZE;")));
+        analyze.finish();
+        check();
     }
 
     void testConversationSearchFeature() {

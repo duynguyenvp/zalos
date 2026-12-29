@@ -7,7 +7,7 @@
 #include "network/app_preferences.h"
 #include "network/reminder_board.h"
 #include "network/zalo_client.h"
-#include "network/zalo_client_internal.h"
+#include "network/reaction_catalog.h"
 #include "offline/offline_store.h"
 #include "base/app_settings.h"
 #include "base/text_fold.h"
@@ -41,6 +41,8 @@ NotificationCenterModel::NotificationCenterModel(Network::ZaloClient* client, QO
     m_refreshTimer->setSingleShot(true);
     m_refreshTimer->setInterval(kRefreshDelayMs);
     m_seenKeys = AppSettings::value(kSeenSettingsKey).toStringList();
+    m_seenSet.reserve(m_seenKeys.size());
+    for (const QString& key : std::as_const(m_seenKeys)) m_seenSet.insert(key);
     m_missedSeenUntilMs = AppSettings::value(kMissedSeenSettingsKey, 0).toLongLong();
     connect(m_refreshTimer, &QTimer::timeout, this, &NotificationCenterModel::refresh);
     m_dueTimer = new QTimer(this);
@@ -78,13 +80,14 @@ QVariant NotificationCenterModel::data(const QModelIndex& index, int role) const
 }
 
 QHash<int, QByteArray> NotificationCenterModel::roleNames() const {
-    return {{KindRole, "kind"},
-            {TitleRole, "title"},
-            {SubtitleRole, "subtitle"},
-            {TimeRole, "time"},
-            {ConversationIdRole, "conversationId"},
-            {SeenRole, "seen"},
-            {IconRole, "icon"}};
+    static const QHash<int, QByteArray> kRoles{{KindRole, "kind"},
+                                               {TitleRole, "title"},
+                                               {SubtitleRole, "subtitle"},
+                                               {TimeRole, "time"},
+                                               {ConversationIdRole, "conversationId"},
+                                               {SeenRole, "seen"},
+                                               {IconRole, "icon"}};
+    return kRoles;
 }
 
 int NotificationCenterModel::unseenCount() const {
@@ -124,9 +127,14 @@ void NotificationCenterModel::toggleFilter(const QString& kind) {
 }
 
 void NotificationCenterModel::markSeenKey(const QString& key) {
-    if (m_seenKeys.contains(key)) return;
+    if (m_seenSet.contains(key)) return;
     m_seenKeys.append(key);
-    if (m_seenKeys.size() > kSeenLimit) m_seenKeys.remove(0, m_seenKeys.size() - kSeenLimit);
+    m_seenSet.insert(key);
+    if (m_seenKeys.size() > kSeenLimit) {
+        const qsizetype excess = m_seenKeys.size() - kSeenLimit;
+        for (qsizetype i = 0; i < excess; ++i) m_seenSet.erase(m_seenKeys.at(i));
+        m_seenKeys.remove(0, excess);
+    }
 }
 
 void NotificationCenterModel::persistSeen() {
@@ -136,7 +144,7 @@ void NotificationCenterModel::persistSeen() {
 
 bool NotificationCenterModel::isSeen(const Entry& entry) const {
     if (entry.kind == kMissedCall && entry.time > 0 && entry.time <= m_missedSeenUntilMs) return true;
-    return m_seenKeys.contains(entry.key);
+    return m_seenSet.contains(entry.key);
 }
 
 void NotificationCenterModel::markAllSeen() {

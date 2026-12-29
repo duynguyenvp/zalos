@@ -337,6 +337,11 @@ private:
     double m_lastPliAt{0};
     std::deque<Queued> m_vOut;
     bool m_vDraining{false};
+    QTimer* m_vDrainTimer{nullptr};
+    QTimer* m_shareDrainTimer{nullptr};
+    QByteArray m_rxScratch;
+    QByteArray m_shareRxScratch;
+    QByteArray m_audioPktScratch;
 
     QPointer<QTimer> m_ringPingTimer;
     double m_ringPingSince{0};

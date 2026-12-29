@@ -1,20 +1,14 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
 Item {
-    id: detail
+    id: detailView
 
-    required property string section
-    required property list<var> reminders
-    required property list<var> members
+    required property ConversationInfoView info
     required property int totalMemberCount
-    required property string myRole
-    required property list<var> sharedMedia
-    required property list<var> sharedFiles
-    required property list<var> sharedLinks
+    readonly property string section: detailView.info.detailSection
 
     property bool searchOpen: false
     property string searchQuery: ""
@@ -26,37 +20,25 @@ Item {
     signal openViewerRequested(string msgId)
     signal memberMenuRequested(Item anchor, string id, string name, string role)
 
-    readonly property ConversationSharedModel sharedStore: ConversationSharedModel {
-        id: sharedStore
-        english: I18n.currentLanguage === "en"
+    Binding {
+        target: detailView.info.detailModel
+        property: "english"
+        value: I18n.currentLanguage === "en"
     }
 
     readonly property ConversationSharedFilterModel filteredModel: ConversationSharedFilterModel {
         id: filteredModel
-        source: detail.sharedStore
-        category: detail.section
-        searchQuery: detail.searchQuery
+        source: detailView.info.detailModel
+        category: detailView.section
+        searchQuery: detailView.searchQuery
     }
 
-    onRemindersChanged: detail.sharedStore.setCategoryItems("reminders", detail.reminders)
-    onMembersChanged: detail.sharedStore.setCategoryItems("members", detail.members)
-    onSharedMediaChanged: detail.sharedStore.setCategoryItems("media", detail.sharedMedia)
-    onSharedFilesChanged: detail.sharedStore.setCategoryItems("files", detail.sharedFiles)
-    onSharedLinksChanged: detail.sharedStore.setCategoryItems("links", detail.sharedLinks)
-    Component.onCompleted: {
-        detail.sharedStore.setCategoryItems("reminders", detail.reminders);
-        detail.sharedStore.setCategoryItems("members", detail.members);
-        detail.sharedStore.setCategoryItems("media", detail.sharedMedia);
-        detail.sharedStore.setCategoryItems("files", detail.sharedFiles);
-        detail.sharedStore.setCategoryItems("links", detail.sharedLinks);
-    }
-
-    readonly property int displayCount: detail.section === "members"
-        ? Math.max(detail.totalMemberCount, detail.members.length)
-        : detail.filteredModel.sourceCount
+    readonly property int displayCount: detailView.section === "members"
+        ? Math.max(detailView.totalMemberCount, detailView.info.membersCount)
+        : detailView.filteredModel.sourceCount
 
     readonly property string sectionTitle: {
-        switch (detail.section) {
+        switch (detailView.section) {
         case "reminders": return I18n.t("Nhắc hẹn", "Reminders");
         case "members": return I18n.t("Thành viên", "Members");
         case "media": return I18n.t("Ảnh/Video", "Photos/Videos");
@@ -67,7 +49,7 @@ Item {
     }
 
     readonly property string searchHint: {
-        switch (detail.section) {
+        switch (detailView.section) {
         case "reminders": return I18n.t("Tìm nhắc hẹn…", "Search reminders…");
         case "members": return I18n.t("Tìm thành viên…", "Search members…");
         case "media": return I18n.t("Tìm ảnh/video…", "Search photos/videos…");
@@ -78,7 +60,7 @@ Item {
     }
 
     readonly property string emptyIcon: {
-        switch (detail.section) {
+        switch (detailView.section) {
         case "reminders": return "reminder";
         case "members": return "group";
         case "media": return "image";
@@ -89,7 +71,7 @@ Item {
     }
 
     readonly property string emptyTitle: {
-        switch (detail.section) {
+        switch (detailView.section) {
         case "reminders": return I18n.t("Chưa có nhắc hẹn nào", "No reminders yet");
         case "members": return I18n.t("Chưa có thành viên nào", "No members yet");
         case "media": return I18n.t("Chưa có ảnh hoặc video nào", "No photos or videos yet");
@@ -100,7 +82,7 @@ Item {
     }
 
     readonly property string emptySubtitle: {
-        switch (detail.section) {
+        switch (detailView.section) {
         case "reminders": return I18n.t("Chọn Nhắc tôi trên một tin nhắn để đặt lịch nhắc.",
                                         "Choose Remind me on a message to set a reminder.");
         case "media": return I18n.t("Ảnh và video đã gửi trong cuộc trò chuyện sẽ hiện ở đây.",
@@ -127,8 +109,8 @@ Item {
     }
 
     onSectionChanged: {
-        detail.searchOpen = false;
-        detail.searchQuery = "";
+        detailView.searchOpen = false;
+        detailView.searchQuery = "";
         detailSearchField.text = "";
     }
 
@@ -153,20 +135,20 @@ Item {
                     iconName: "arrow_left"
                     iconSize: 18
                     tooltip: I18n.t("Quay lại thông tin hội thoại", "Back to conversation info")
-                    onClicked: detail.backRequested()
+                    onClicked: detailView.backRequested()
                 }
 
                 ZIcon {
-                    visible: !detail.searchOpen
-                    name: detail.emptyIcon
+                    visible: !detailView.searchOpen
+                    name: detailView.emptyIcon
                     size: 16
                     color: Theme.zaloBlue
                 }
 
                 ZText {
-                    visible: !detail.searchOpen
+                    visible: !detailView.searchOpen
                     Layout.fillWidth: true
-                    text: detail.sectionTitle + " (" + detail.displayCount + ")"
+                    text: detailView.sectionTitle + " (" + detailView.displayCount + ")"
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -174,50 +156,50 @@ Item {
                 ZSearchField {
                     id: detailSearchField
                     objectName: "infoDetailSearchField"
-                    visible: detail.searchOpen
+                    visible: detailView.searchOpen
                     Layout.fillWidth: true
                     showIcon: false
-                    placeholderText: detail.searchHint
-                    onSearchRequested: function(query: string): void { detail.searchQuery = query; }
+                    placeholderText: detailView.searchHint
+                    onSearchRequested: function(query: string): void { detailView.searchQuery = query; }
                     Keys.onEscapePressed: {
-                        detail.searchOpen = false;
-                        detail.searchQuery = "";
+                        detailView.searchOpen = false;
+                        detailView.searchQuery = "";
                         detailSearchField.text = "";
                     }
                 }
 
                 ZIconButton {
                     objectName: "infoDetailAddReminder"
-                    visible: detail.section === "reminders" && !detail.searchOpen
+                    visible: detailView.section === "reminders" && !detailView.searchOpen
                     iconName: "plus"
                     iconSize: 18
                     tooltip: I18n.t("Thêm nhắc hẹn", "Add reminder")
-                    onClicked: detail.addReminderRequested()
+                    onClicked: detailView.addReminderRequested()
                 }
 
                 ZIconButton {
                     objectName: "infoDetailLinkPreviews"
-                    visible: detail.section === "links" && !detail.searchOpen && detail.sharedStore.hasLinkPreviews
+                    visible: detailView.section === "links" && !detailView.searchOpen && detailView.info.detailModel.hasLinkPreviews
                     iconName: "image"
                     iconSize: 18
-                    highlighted: detail.linkPreviews
-                    iconColor: detail.linkPreviews ? Theme.zaloBlue : ThemeManager.textColor
-                    tooltip: detail.linkPreviews ? I18n.t("Ẩn xem trước link", "Hide link previews")
+                    highlighted: detailView.linkPreviews
+                    iconColor: detailView.linkPreviews ? Theme.zaloBlue : ThemeManager.textColor
+                    tooltip: detailView.linkPreviews ? I18n.t("Ẩn xem trước link", "Hide link previews")
                                                  : I18n.t("Xem trước tất cả link", "Show link previews")
-                    onClicked: detail.linkPreviews = !detail.linkPreviews
+                    onClicked: detailView.linkPreviews = !detailView.linkPreviews
                 }
 
                 ZIconButton {
                     objectName: "infoDetailSearch"
-                    iconName: detail.searchOpen ? "close" : "search"
+                    iconName: detailView.searchOpen ? "close" : "search"
                     iconSize: 18
-                    tooltip: detail.searchOpen ? I18n.t("Đóng tìm kiếm", "Close search") : I18n.t("Tìm kiếm", "Search")
+                    tooltip: detailView.searchOpen ? I18n.t("Đóng tìm kiếm", "Close search") : I18n.t("Tìm kiếm", "Search")
                     onClicked: {
-                        detail.searchOpen = !detail.searchOpen;
-                        if (detail.searchOpen) {
+                        detailView.searchOpen = !detailView.searchOpen;
+                        if (detailView.searchOpen) {
                             detailSearchField.forceActiveFocus();
                         } else {
-                            detail.searchQuery = "";
+                            detailView.searchQuery = "";
                             detailSearchField.text = "";
                         }
                     }
@@ -233,295 +215,229 @@ Item {
             ZEmptyState {
                 anchors.centerIn: detailBody
                 width: Math.min(detailBody.width - Theme.dp(32), Theme.dp(260))
-                visible: detail.filteredModel.count === 0
-                iconName: detail.searchQuery !== "" ? "search" : detail.emptyIcon
-                title: detail.searchQuery !== ""
+                visible: detailView.filteredModel.count === 0
+                iconName: detailView.searchQuery !== "" ? "search" : detailView.emptyIcon
+                title: detailView.searchQuery !== ""
                        ? I18n.t("Không tìm thấy kết quả", "No matching results")
-                       : detail.emptyTitle
-                subtitle: detail.searchQuery !== ""
+                       : detailView.emptyTitle
+                subtitle: detailView.searchQuery !== ""
                           ? I18n.t("Thử từ khóa khác để tìm kiếm.", "Try a different search keyword.")
-                          : detail.emptySubtitle
+                          : detailView.emptySubtitle
             }
 
-            ListView {
-                id: remindersList
-                visible: detail.section === "reminders" && detail.filteredModel.count > 0
-                anchors.fill: parent
-                anchors.leftMargin: Theme.dp(12)
-                spacing: Theme.dp(2)
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: true
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
-                model: detail.section === "reminders" ? detail.filteredModel : null
-                delegate: InfoReminderRow {
-                    id: remItem
-                    required property string title
-                    required property real startTime
-                    required property string id
-                    width: remindersList.width - Theme.dp(12)
-                    height: remItem.implicitHeight
-                    reminderId: remItem.id
-                    reminderTitle: remItem.title
-                    reminderTime: remItem.startTime
-                    titleLines: 3
-                    minimumHeight: 44
-                    contentPadding: 10
-                    onRemoveRequested: detail.deleteReminderRequested(remItem.id)
-                }
-            }
-
-            ListView {
-                id: membersList
-                visible: detail.section === "members" && detail.filteredModel.count > 0
-                anchors.fill: parent
-                anchors.leftMargin: Theme.dp(12)
-                spacing: Theme.dp(2)
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: true
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
-                model: detail.section === "members" ? detail.filteredModel : null
-                delegate: InfoMemberRow {
-                    id: memberItem
-                    required property string id
-                    required property string name
-                    required property string avatar
-                    required property string role
-                    required property bool isMe
-                    memberId: memberItem.id
-                    memberName: memberItem.name
-                    memberAvatar: memberItem.avatar
-                    memberRole: memberItem.role !== "" ? memberItem.role : "member"
-                    memberIsMe: memberItem.isMe
-                    myRole: detail.myRole
-                    width: membersList.width - Theme.dp(12)
-                    onMenuRequested: function(anchor: Item): void {
-                        detail.memberMenuRequested(anchor, memberItem.memberId, memberItem.memberName, memberItem.memberRole);
+            Loader {
+                id: sectionLoader
+                anchors.fill: detailBody
+                anchors.leftMargin: detailView.section === "media" ? Theme.dp(16) : Theme.dp(12)
+                anchors.rightMargin: detailView.section === "media" ? Theme.dp(16) - Theme.dp(4) : 0
+                visible: detailView.filteredModel.count > 0
+                sourceComponent: {
+                    switch (detailView.section) {
+                    case "reminders": return remindersSection;
+                    case "members": return membersSection;
+                    case "media": return mediaSection;
+                    case "files": return filesSection;
+                    case "links": return linksSection;
+                    default: return null;
                     }
                 }
             }
+        }
+    }
 
-            GridView {
-                id: mediaGrid
-                visible: detail.section === "media" && detail.filteredModel.count > 0
-                anchors.fill: parent
-                anchors.leftMargin: Theme.dp(16)
-                anchors.rightMargin: Theme.dp(16) - mediaGrid.gap
-                readonly property int cols: 4
-                readonly property int gap: Theme.dp(4)
-                cellWidth: Math.floor(width / cols)
-                cellHeight: cellWidth
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: true
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
-                model: detail.section === "media" ? detail.filteredModel : null
-                delegate: Item {
-                    id: mediaCell
-                    required property string msgId
-                    required property string thumb
-                    required property bool isVideo
-                    width: mediaGrid.cellWidth - mediaGrid.gap
-                    height: mediaGrid.cellHeight - mediaGrid.gap
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: Theme.dp(4)
-                        color: Theme.mediaPlaceholder
-                        ZIcon {
-                            anchors.centerIn: parent
-                            visible: mediaThumb.status !== Image.Ready && !mediaCell.isVideo
-                            name: "image"
-                            size: 20
-                            color: ThemeManager.secondaryTextColor
-                        }
-                    }
-                    Image {
-                        id: mediaThumb
-                        anchors.fill: parent
-                        source: mediaCell.thumb !== "" ? MediaSource.toSource(mediaCell.thumb) : ""
-                        asynchronous: true
-                        fillMode: Image.PreserveAspectCrop
-                        sourceSize.width: 180
-                        clip: true
-                    }
+    component SectionList: ListView {
+        spacing: Theme.dp(2)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        reuseItems: true
+        ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
+    }
+
+    Component {
+        id: remindersSection
+        SectionList {
+            id: remindersList
+            model: detailView.filteredModel
+            delegate: InfoReminderRow {
+                id: remItem
+                required property string title
+                required property real startTime
+                required property string id
+                width: remindersList.width - Theme.dp(12)
+                height: remItem.implicitHeight
+                reminderId: remItem.id
+                reminderTitle: remItem.title
+                reminderTime: remItem.startTime
+                titleLines: 3
+                minimumHeight: 44
+                contentPadding: 10
+                onRemoveRequested: detailView.deleteReminderRequested(remItem.id)
+            }
+        }
+    }
+
+    Component {
+        id: membersSection
+        SectionList {
+            id: membersList
+            model: detailView.filteredModel
+            delegate: InfoMemberRow {
+                id: memberItem
+                required property string id
+                required property string name
+                required property string avatar
+                required property string role
+                required property bool isMe
+                memberId: memberItem.id
+                memberName: memberItem.name
+                memberAvatar: memberItem.avatar
+                memberRole: memberItem.role !== "" ? memberItem.role : "member"
+                memberIsMe: memberItem.isMe
+                myRole: detailView.info.myRole
+                width: membersList.width - Theme.dp(12)
+                onMenuRequested: function(anchor: Item): void {
+                    detailView.memberMenuRequested(anchor, memberItem.memberId, memberItem.memberName, memberItem.memberRole);
+                }
+            }
+        }
+    }
+
+    Component {
+        id: mediaSection
+        GridView {
+            id: mediaGrid
+            readonly property int cols: 4
+            readonly property int gap: Theme.dp(4)
+            cellWidth: Math.floor(width / cols)
+            cellHeight: cellWidth
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            reuseItems: true
+            ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
+            model: detailView.filteredModel
+            delegate: Item {
+                id: mediaCell
+                required property string msgId
+                required property string thumb
+                required property bool isVideo
+                width: mediaGrid.cellWidth - mediaGrid.gap
+                height: mediaGrid.cellHeight - mediaGrid.gap
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.dp(4)
+                    color: Theme.mediaPlaceholder
                     ZIcon {
-                        visible: mediaCell.isVideo
                         anchors.centerIn: parent
-                        name: "play"
+                        visible: mediaThumb.status !== Image.Ready && !mediaCell.isVideo
+                        name: "image"
                         size: 20
-                        color: "#FFFFFF"
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: detail.openViewerRequested(mediaCell.msgId)
+                        color: ThemeManager.secondaryTextColor
                     }
                 }
-            }
-
-            ListView {
-                id: filesList
-                visible: detail.section === "files" && detail.filteredModel.count > 0
-                anchors.fill: parent
-                anchors.leftMargin: Theme.dp(12)
-                spacing: Theme.dp(2)
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: true
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
-                model: detail.section === "files" ? detail.filteredModel : null
-                section.property: "monthText"
-                section.delegate: MonthHeader {}
-                delegate: Rectangle {
-                    id: fileItem
-                    required property string title
-                    required property string url
-                    required property string ext
-                    required property string fileSizeText
-                    required property string timeText
-                    readonly property string metaText: fileItem.fileSizeText !== "" && fileItem.timeText !== ""
-                                                       ? fileItem.fileSizeText + " · " + fileItem.timeText
-                                                       : fileItem.fileSizeText + fileItem.timeText
-                    width: filesList.width - Theme.dp(12)
-                    height: Theme.dp(48)
-                    radius: Theme.dp(6)
-                    color: fileMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: Theme.dp(4)
-                        anchors.rightMargin: Theme.dp(4)
-                        spacing: Theme.dp(8)
-                        Rectangle {
-                            id: fileTypeTile
-                            objectName: "infoFileTypeTile"
-                            Layout.preferredWidth: Theme.dp(32)
-                            Layout.preferredHeight: Theme.dp(32)
-                            radius: Theme.dp(4)
-                            color: Theme.fileTypeColor(fileItem.ext)
-                            ZText {
-                                anchors.centerIn: parent
-                                width: fileTypeTile.width - Theme.dp(4)
-                                horizontalAlignment: Text.AlignHCenter
-                                text: TextUtils.substring(TextUtils.upper(fileItem.ext !== "" ? fileItem.ext : "file"), 0, 4)
-                                color: "#FFFFFF"
-                                font.pixelSize: Theme.fontTiny
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-                            ZText {
-                                Layout.fillWidth: true
-                                text: fileItem.title
-                                elide: Text.ElideMiddle
-                                font.pixelSize: Theme.fontBody
-                            }
-                            ZText {
-                                Layout.fillWidth: true
-                                visible: fileItem.metaText !== ""
-                                text: fileItem.metaText
-                                elide: Text.ElideRight
-                                font.pixelSize: Theme.fontCaption
-                                color: ThemeManager.secondaryTextColor
-                            }
-                        }
-                    }
-                    MouseArea {
-                        id: fileMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: ZaloClient.files.open(fileItem.url, fileItem.title)
-                    }
+                Image {
+                    id: mediaThumb
+                    anchors.fill: parent
+                    source: mediaCell.thumb !== "" ? MediaSource.toSource(mediaCell.thumb) : ""
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectCrop
+                    sourceSize.width: 180
+                    clip: true
+                }
+                ZIcon {
+                    visible: mediaCell.isVideo
+                    anchors.centerIn: parent
+                    name: "play"
+                    size: 20
+                    color: "#FFFFFF"
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: detailView.openViewerRequested(mediaCell.msgId)
                 }
             }
+        }
+    }
 
-            ListView {
-                id: linksList
-                visible: detail.section === "links" && detail.filteredModel.count > 0
-                anchors.fill: parent
-                anchors.leftMargin: Theme.dp(12)
-                spacing: Theme.dp(2)
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: true
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
-                model: detail.section === "links" ? detail.filteredModel : null
-                section.property: "monthText"
-                section.delegate: MonthHeader {}
-                delegate: Rectangle {
-                    id: linkItem
-                    required property string title
-                    required property string url
-                    required property string thumb
-                    readonly property bool showPreview: detail.linkPreviews && linkItem.thumb !== "" && linkPreviewImg.status !== Image.Error
-                    width: linksList.width - Theme.dp(12)
-                    height: (linkItem.showPreview ? linkPreviewBox.height + Theme.dp(6) : 0)
-                            + Math.max(Theme.dp(44), linkCol.implicitHeight + Theme.dp(10))
-                    radius: Theme.dp(6)
-                    color: linkMouse.containsMouse ? ThemeManager.hoverColor : ThemeManager.hoverClearColor
-                    Rectangle {
-                        id: linkPreviewBox
+    Component {
+        id: filesSection
+        SectionList {
+            id: filesList
+            model: detailView.filteredModel
+            section.property: "monthText"
+            section.delegate: MonthHeader {}
+            delegate: TileRowItem {
+                id: fileItem
+                required property string title
+                required property string url
+                required property string ext
+                required property string fileSizeText
+                required timeText
+                objectName: "infoFileRow"
+                width: filesList.width - Theme.dp(12)
+                height: Theme.dp(48)
+                compact: true
+                itemType: "file"
+                fileExt: fileItem.ext
+                fileColor: Theme.fileTypeColor(fileItem.ext)
+                headline: fileItem.title
+                detail: fileItem.fileSizeText !== "" && fileItem.timeText !== ""
+                        ? fileItem.fileSizeText + " · " + fileItem.timeText
+                        : fileItem.fileSizeText + fileItem.timeText
+                onClicked: ZaloClient.files.open(fileItem.url, fileItem.title)
+            }
+        }
+    }
+
+    Component {
+        id: linksSection
+        SectionList {
+            id: linksList
+            readonly property bool previews: detailView.linkPreviews
+            model: detailView.filteredModel
+            section.property: "monthText"
+            section.delegate: MonthHeader {}
+            delegate: TileRowItem {
+                id: linkItem
+                required property string title
+                required property string url
+                required property string thumb
+                readonly property bool wantsPreview: linksList.previews && linkItem.thumb !== ""
+                property bool previewFailed: false
+                readonly property bool showPreview: linkItem.wantsPreview && !linkItem.previewFailed
+                objectName: "infoLinkRow"
+                width: linksList.width - Theme.dp(12)
+                height: (linkItem.showPreview ? previewLoader.height + Theme.dp(6) : 0) + Theme.dp(44)
+                compact: true
+                itemType: "link"
+                icon: "link"
+                headline: linkItem.title
+                detail: linkItem.url !== linkItem.title ? linkItem.url : ""
+                onClicked: ZaloClient.links.openLink(linkItem.url)
+
+                Loader {
+                    id: previewLoader
+                    active: linkItem.wantsPreview
+                    visible: linkItem.showPreview
+                    x: Theme.dp(4)
+                    y: Theme.dp(4)
+                    width: linkItem.width - Theme.dp(8)
+                    height: Math.round(previewLoader.width * 9 / 16)
+                    sourceComponent: Rectangle {
+                        id: previewBox
                         objectName: "infoLinkPreview"
-                        visible: linkItem.showPreview
-                        anchors.top: linkItem.top
-                        anchors.left: linkItem.left
-                        anchors.right: linkItem.right
-                        anchors.topMargin: Theme.dp(4)
-                        anchors.leftMargin: Theme.dp(4)
-                        anchors.rightMargin: Theme.dp(4)
-                        height: Math.round(width * 9 / 16)
                         radius: Theme.dp(6)
                         color: Theme.mediaPlaceholder
                         clip: true
                         Image {
-                            id: linkPreviewImg
-                            anchors.fill: parent
-                            source: detail.linkPreviews && linkItem.thumb !== "" ? MediaSource.toSource(linkItem.thumb) : ""
+                            id: previewImage
+                            anchors.fill: previewBox
+                            source: MediaSource.toSource(linkItem.thumb)
                             asynchronous: true
                             fillMode: Image.PreserveAspectCrop
                             sourceSize.width: 480
+                            onStatusChanged: linkItem.previewFailed = previewImage.status === Image.Error
                         }
-                    }
-                    RowLayout {
-                        anchors.left: linkItem.left
-                        anchors.right: linkItem.right
-                        anchors.bottom: linkItem.bottom
-                        height: Math.max(Theme.dp(44), linkCol.implicitHeight + Theme.dp(10))
-                        anchors.leftMargin: Theme.dp(4)
-                        anchors.rightMargin: Theme.dp(4)
-                        spacing: Theme.dp(8)
-                        ZIcon { name: "link"; size: 16; color: ThemeManager.iconColor }
-                        ColumnLayout {
-                            id: linkCol
-                            Layout.fillWidth: true
-                            spacing: 1
-                            ZText {
-                                Layout.fillWidth: true
-                                text: linkItem.title
-                                elide: Text.ElideRight
-                                font.pixelSize: Theme.fontBody
-                                color: Theme.linkColor
-                            }
-                            ZText {
-                                Layout.fillWidth: true
-                                visible: linkItem.url !== "" && linkItem.url !== linkItem.title
-                                text: linkItem.url
-                                elide: Text.ElideRight
-                                font.pixelSize: Theme.fontCaption
-                                color: ThemeManager.secondaryTextColor
-                            }
-                        }
-                    }
-                    MouseArea {
-                        id: linkMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: ZaloClient.openLink(linkItem.url)
                     }
                 }
             }

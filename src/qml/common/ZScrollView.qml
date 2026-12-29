@@ -1,21 +1,27 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import Zalos
 
-T.ScrollView {
+Flickable {
     id: control
+    default property alias scrollData: innerItem.data
+    property real leftPadding: 0
+    property real rightPadding: 0
+    property real topPadding: 0
+    property real bottomPadding: 0
+    readonly property real availableWidth: Math.max(0, control.width - control.leftPadding - control.rightPadding)
+    readonly property real availableHeight: Math.max(0, control.height - control.topPadding - control.bottomPadding)
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    contentWidth: Math.max(control.width, innerItem.childrenRect.width)
+    contentHeight: innerItem.childrenRect.height
 
-    T.ScrollBar.vertical: ZScrollBar {
-        parent: control
-        x: control.mirrored ? 0 : control.width - width
-        y: control.topPadding
-        height: control.availableHeight
+    Item {
+        id: innerItem
+        width: control.width
+        height: childrenRect.height
     }
 
-    T.ScrollBar.horizontal: ZScrollBar {
-        parent: control
-        x: control.leftPadding
-        y: control.height - height
-        width: control.availableWidth
-    }
+    ZScroll.vertical: ZScrollBar {}
+    ZScroll.horizontal: ZScrollBar {}
 }

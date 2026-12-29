@@ -4,6 +4,7 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRectF>
@@ -18,6 +19,15 @@
 class QProcess;
 
 namespace Zalos::Core::Platform {
+
+class ScreenshotPreviewProvider : public QQuickImageProvider {
+public:
+    ScreenshotPreviewProvider();
+    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override;
+
+    static QString publish(const QImage& image, quint64 revision);
+    static void clear();
+};
 
 class ScreenshotService : public QObject {
     Q_OBJECT
@@ -46,7 +56,7 @@ public:
     void setCaptureDelaySeconds(int seconds);
     bool previewOpen() const { return m_previewOpen; }
     QString previewUrl() const { return m_previewUrl; }
-    QString previewPath() const { return m_previewPath; }
+    QString previewPath() const;
     int imageWidth() const { return m_renderedImage.width(); }
     int imageHeight() const { return m_renderedImage.height(); }
     QString aspectRatioLabel() const;
@@ -111,6 +121,7 @@ private:
     void executeRegionCapture();
     void captureViaPortal();
     bool tryScreenGrabFallback(const QString& noticeText);
+    void endCapture();
     void finishCaptureWithImage(const QImage& img, const QString& mode);
     void finishCaptureFailed(const QString& noticeText = QString());
     void disconnectPortal();
@@ -146,7 +157,7 @@ private:
 
     bool m_previewOpen{false};
     QString m_previewUrl;
-    QString m_previewPath;
+    mutable QString m_previewPath;
     QString m_captureMode{QStringLiteral("window")};
     bool m_styledFrame{false};
     bool m_darkBackdrop{false};
@@ -154,7 +165,7 @@ private:
     QImage m_renderedImage;
     QRectF m_contentNormRect{0.0, 0.0, 1.0, 1.0};
     QList<EditOp> m_edits;
-    QStringList m_previewTempFiles;
+    mutable QStringList m_previewTempFiles;
 };
 
 }

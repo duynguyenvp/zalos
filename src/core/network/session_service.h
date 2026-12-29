@@ -16,6 +16,9 @@ class SessionService : public QObject {
     Q_OBJECT
     QML_ANONYMOUS
 
+public:
+    virtual void reset() {}
+
 protected:
     SessionService(const ServiceHooks& hooks, QObject* parent) : QObject(parent), m_service(hooks) {}
 

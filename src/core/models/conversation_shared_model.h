@@ -5,6 +5,8 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QSet>
+#include <QSharedData>
+#include <QSharedDataPointer>
 #include <QSortFilterProxyModel>
 #include <QString>
 #include <QStringList>
@@ -13,32 +15,84 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <array>
+
 namespace Zalos::Core::Models {
 
-struct ConversationSharedItem {
-    QString id;
-    QString msgId;
-    QString category;
-    QString messageType;
-    QString sender;
-    QString title;
-    QString name;
-    QString url;
-    QString thumb;
+enum class SharedCategory : quint8 {
+    None = 0,
+    Media = 1,
+    Files = 2,
+    Links = 3,
+    Reminders = 4,
+    Members = 5
+};
+
+enum class SharedMessageType : quint8 {
+    None = 0,
+    Image = 1,
+    Video = 2,
+    File = 3,
+    Link = 4,
+    Reminder = 5,
+    Member = 6
+};
+
+struct ConversationSharedExtra : public QSharedData {
     QString avatar;
     QString role;
     QString emoji;
     QString creatorUid;
     QString ext;
     QString timeText;
-    QString explicitTimeText;
     QString fileSizeText;
+    QString customCategory;
+    QString customMessageType;
+};
+
+struct ConversationSharedItem {
+    enum Flag : quint8 {
+        FlagVideo = 1 << 0,
+        FlagMe = 1 << 1,
+        FlagExplicitTime = 1 << 2
+    };
+
+    QString id;
+    QString title;
+    QString sender;
+    QString url;
+    QString thumb;
+    QString foldedSearch;
+    QSharedDataPointer<ConversationSharedExtra> extra;
     double timestamp{0.0};
     double fileSize{0.0};
     int repeat{0};
-    bool isVideo{false};
-    bool isMe{false};
-    QString foldedSearch;
+    SharedCategory category{SharedCategory::None};
+    SharedMessageType messageType{SharedMessageType::None};
+    quint8 flags{0};
+
+    bool isVideo() const { return (flags & FlagVideo) != 0; }
+    bool isMe() const { return (flags & FlagMe) != 0; }
+    bool hasExplicitTime() const { return (flags & FlagExplicitTime) != 0; }
+    void setVideo(bool v) { v ? (flags |= FlagVideo) : (flags &= ~FlagVideo); }
+    void setMe(bool v) { v ? (flags |= FlagMe) : (flags &= ~FlagMe); }
+    void setExplicitTime(bool v) { v ? (flags |= FlagExplicitTime) : (flags &= ~FlagExplicitTime); }
+
+    QString categoryName() const;
+    QString messageTypeName() const;
+    QString avatarText() const;
+    QString thumbText() const;
+    QString roleText() const;
+    QString emojiText() const;
+    QString creatorUidText() const;
+    QString extText() const;
+    QString timeTextValue() const;
+    QString fileSizeTextValue() const;
+
+    ConversationSharedExtra& ensureExtra() {
+        if (!extra) extra = new ConversationSharedExtra();
+        return *extra;
+    }
 };
 
 class ConversationSharedModel : public QAbstractListModel {
@@ -92,6 +146,10 @@ public:
     void setCategoryTypedItems(const QString& category, QVector<ConversationSharedItem> items);
     const ConversationSharedItem* itemAtRow(int row) const;
 
+    static SharedCategory categoryFromString(QStringView category);
+    static QString categoryToString(SharedCategory category);
+    static SharedMessageType messageTypeFromString(QStringView type);
+    static QString messageTypeToString(SharedMessageType type);
     static QString normalizeCategory(QStringView category);
     static QString formatFileSizeText(double bytes);
     static QString formatTimestampText(double timestampMs);
@@ -110,7 +168,8 @@ private:
     void updateCategoryCounts();
 
     QVector<ConversationSharedItem> m_items;
-    QHash<QString, int> m_categoryCounts;
+    std::array<int, 6> m_categoryCounts{};
+    QHash<QString, int> m_customCategoryCounts;
     bool m_english{false};
     bool m_hasLinkPreviews{false};
 };
@@ -183,6 +242,7 @@ private:
     QStringList m_searchTerms;
     QString m_category;
     QString m_normCategory;
+    SharedCategory m_categoryEnum{SharedCategory::None};
     QString m_tab;
     QString m_normTab;
     int m_maxCount{0};

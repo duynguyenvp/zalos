@@ -516,7 +516,7 @@ public:
     explicit ProfileGroupModel(QObject* parent = nullptr);
 
 
-    QVariantList rows() const { return m_rawRows; }
+    QVariantList rows() const;
     void setRows(const QVariantList& rows);
     int maxRows() const;
     void setMaxRows(int maxRows);
@@ -536,9 +536,9 @@ private:
         QString name;
         QString avatar;
         int memberCount{0};
+        bool operator==(const Entry& other) const = default;
     };
 
-    QVariantList m_rawRows;
     QList<Entry> m_rows;
     RowLimitProxyModel* m_limited{nullptr};
 };
@@ -557,7 +557,7 @@ public:
     explicit AvatarHistoryModel(QObject* parent = nullptr);
 
 
-    QVariantList rows() const { return m_rawRows; }
+    QVariantList rows() const;
     void setRows(const QVariantList& rows);
 
 signals:
@@ -572,9 +572,9 @@ private:
         QString id;
         QString thumb;
         QString url;
+        bool operator==(const Entry& other) const = default;
     };
 
-    QVariantList m_rawRows;
     QList<Entry> m_rows;
 };
 

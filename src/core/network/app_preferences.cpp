@@ -4,15 +4,13 @@
 #include "platform/sound_engine.h"
 #include "platform/theme_manager.h"
 #include "platform/window_frame.h"
-#include "zalo_client_internal.h"
+#include "reaction_catalog.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QGuiApplication>
-#include <QScreen>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
@@ -372,64 +370,6 @@ void AppPreferences::setCustomWindowFrame(bool value) {
     m_customWindowFrame = value;
     Platform::WindowFrame::setCustomFrameEnabled(value);
     emit customWindowFrameChanged();
-}
-
-QVariantMap AppPreferences::windowGeometry() const {
-    AppSettings::Scope settings;
-    const bool hasPos = settings.contains(QStringLiteral("window/x"))
-                        && settings.contains(QStringLiteral("window/y"));
-    int x = settings.value(QStringLiteral("window/x"), -1).toInt();
-    int y = settings.value(QStringLiteral("window/y"), -1).toInt();
-    int w = qMax(480, settings.value(QStringLiteral("window/width"), 1040).toInt());
-    int h = qMax(440, settings.value(QStringLiteral("window/height"), 680).toInt());
-    const bool maximized = settings.value(QStringLiteral("window/maximized"), false).toBool();
-
-    QScreen* screen = nullptr;
-    const QList<QScreen*> screens = QGuiApplication::screens();
-    if (hasPos && !screens.isEmpty()) {
-        const QRect saved(x, y, w, h);
-        screen = QGuiApplication::screenAt(saved.center());
-        if (!screen) {
-            for (QScreen* s : screens) {
-                if (s && s->availableGeometry().intersects(saved)) {
-                    screen = s;
-                    break;
-                }
-            }
-        }
-    }
-    if (!screen) screen = QGuiApplication::primaryScreen();
-    if (screen) {
-        const QRect avail = screen->availableGeometry();
-        if (avail.isValid()) {
-            w = qBound(qMin(480, avail.width()), w, avail.width());
-            h = qBound(qMin(440, avail.height()), h, avail.height());
-            if (hasPos) {
-                x = qBound(avail.left(), x, avail.right() - w + 1);
-                y = qBound(avail.top(), y, avail.bottom() - h + 1);
-            }
-        }
-    }
-
-    QVariantMap map;
-    map[QStringLiteral("x")] = x;
-    map[QStringLiteral("y")] = y;
-    map[QStringLiteral("hasPosition")] = hasPos && screen != nullptr;
-    map[QStringLiteral("width")] = w;
-    map[QStringLiteral("height")] = h;
-    map[QStringLiteral("maximized")] = maximized;
-    return map;
-}
-
-void AppPreferences::saveWindowGeometry(int x, int y, int width, int height, bool maximized) {
-    AppSettings::Scope settings;
-    if (!maximized && width > 0 && height > 0) {
-        settings.setValue(QStringLiteral("window/x"), x);
-        settings.setValue(QStringLiteral("window/y"), y);
-        settings.setValue(QStringLiteral("window/width"), width);
-        settings.setValue(QStringLiteral("window/height"), height);
-    }
-    settings.setValue(QStringLiteral("window/maximized"), maximized);
 }
 
 }

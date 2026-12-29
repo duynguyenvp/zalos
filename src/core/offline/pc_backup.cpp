@@ -160,7 +160,7 @@ QJsonObject toPc(const QJsonObject& wire, const QString& uid, bool group) {
     pc["isGroup"] = group;
     for (const auto* field : {"st", "at", "cmd", "subState", "e2eeStatus"}) if (!pc.contains(field)) pc[field] = -1;
     if (!pc.contains("msgType")) {
-        const QHash<QString, int> types{{"webchat", 1}, {"chat.photo", 2}, {"chat.voice", 3},
+        static const QHash<QString, int> types{{"webchat", 1}, {"chat.photo", 2}, {"chat.voice", 3},
             {"chat.sticker", 4}, {"chat.doodle", 5}, {"chat.gif", 7}, {"chat.location.new", 17},
             {"chat.video.msg", 18}, {"share.file", 19}, {"chat.recommended", 6}, {"chat.undo", 20},
             {"chat.list.action", 21}, {"chat.ecard", 25}, {"group.poll", 26}, {"chat.todo", 2506},
@@ -240,10 +240,11 @@ bool knownMember(const QString& path, const QString& uid, bool directory) {
 template <typename Source, typename Sink>
 bool copyBytes(Source& source, Sink& target, qint64 count, const Cancel& cancel,
                const std::function<bool()>& afterChunk = {}) {
+    QByteArray buffer(65536, Qt::Uninitialized);
     while (count > 0 && !cancel.load()) {
-        const QByteArray data = source.read(qMin<qint64>(count, 65536));
-        if (data.isEmpty() || target.write(data) != data.size()) return false;
-        count -= data.size();
+        const qint64 read = source.read(buffer.data(), qMin<qint64>(count, buffer.size()));
+        if (read <= 0 || target.write(buffer.constData(), read) != read) return false;
+        count -= read;
         if (afterChunk && !afterChunk()) return false;
     }
     return count == 0 && !cancel.load();
@@ -262,11 +263,11 @@ public:
         OPENSSL_cleanse(iv.data(), iv.size());
     }
     bool ok() const { return m_ok; }
-    bool update(const QByteArray& input, QByteArray* output) {
-        output->resize(input.size() + EVP_MAX_BLOCK_LENGTH);
+    bool update(const char* data, qint64 inputSize, QByteArray* output) {
+        output->resize(inputSize + EVP_MAX_BLOCK_LENGTH);
         int size = 0;
         m_ok = m_ok && EVP_CipherUpdate(m_ctx.get(), reinterpret_cast<unsigned char*>(output->data()), &size,
-            reinterpret_cast<const unsigned char*>(input.constData()), int(input.size())) == 1;
+            reinterpret_cast<const unsigned char*>(data), int(inputSize)) == 1;
         output->resize(m_ok ? size : 0);
         return m_ok;
     }
@@ -290,15 +291,21 @@ public:
     bool failed() const { return m_failed; }
     bool finished() const { return m_done && !m_failed; }
     qint64 remainingBound() const { return m_input.size() - m_input.pos() + available(); }
-    QByteArray read(qint64 count) {
+    qint64 read(char* dst, qint64 count) {
         while (available() < count && fill()) {}
         const qint64 take = qMin(count, available());
-        const QByteArray out = m_buffer.mid(m_offset, take);
+        if (take > 0) std::memcpy(dst, m_buffer.constData() + m_offset, size_t(take));
         m_offset += take;
         if (m_offset >= (1 << 20)) {
             m_buffer.remove(0, m_offset);
             m_offset = 0;
         }
+        return take;
+    }
+    QByteArray read(qint64 count) {
+        QByteArray out(qMax<qint64>(0, count), Qt::Uninitialized);
+        const qint64 got = read(out.data(), count);
+        out.resize(got);
         return out;
     }
     bool atEnd() {
@@ -310,23 +317,24 @@ private:
     qint64 available() const { return m_buffer.size() - m_offset; }
     bool fill() {
         if (m_done) return false;
-        QByteArray chunk;
         if (m_cancel.load()) {
             m_done = m_failed = true;
         } else if (!m_input.atEnd()) {
-            const QByteArray data = m_input.read(65536);
-            if (data.isEmpty() || !m_cipher.update(data, &chunk)) m_done = m_failed = true;
+            const qint64 got = m_input.read(m_inBuf.data(), m_inBuf.size());
+            if (got <= 0 || !m_cipher.update(m_inBuf.constData(), got, &m_chunkBuf)) m_done = m_failed = true;
         } else {
             m_done = true;
-            m_failed = !m_cipher.finish(&chunk);
+            m_failed = !m_cipher.finish(&m_chunkBuf);
         }
         if (m_failed) return false;
-        m_buffer.append(chunk);
+        m_buffer.append(m_chunkBuf);
         return true;
     }
     QIODevice& m_input;
     Cipher m_cipher;
     const Cancel& m_cancel;
+    QByteArray m_inBuf{65536, Qt::Uninitialized};
+    QByteArray m_chunkBuf;
     QByteArray m_buffer;
     qint64 m_offset = 0;
     bool m_done = false;
@@ -337,24 +345,26 @@ public:
     CipherWriter(QIODevice& output, const QByteArray& key) : m_output(output), m_cipher(key, true) {}
     bool ok() const { return m_cipher.ok() && !m_failed; }
     qint64 written() const { return m_written; }
-    qint64 write(const QByteArray& data) {
-        QByteArray out;
-        if (m_failed || !m_cipher.update(data, &out) || m_output.write(out) != out.size()) {
+    qint64 write(const char* data, qint64 size) {
+        if (m_failed || !m_cipher.update(data, size, &m_outBuf) || m_output.write(m_outBuf) != m_outBuf.size()) {
             m_failed = true;
             return -1;
         }
-        m_written += data.size();
-        return data.size();
+        m_written += size;
+        return size;
+    }
+    qint64 write(const QByteArray& data) {
+        return write(data.constData(), data.size());
     }
     bool finish() {
-        QByteArray out;
-        m_failed = m_failed || !m_cipher.finish(&out) || m_output.write(out) != out.size();
+        m_failed = m_failed || !m_cipher.finish(&m_outBuf) || m_output.write(m_outBuf) != m_outBuf.size();
         return !m_failed;
     }
 
 private:
     QIODevice& m_output;
     Cipher m_cipher;
+    QByteArray m_outBuf;
     qint64 m_written = 0;
     bool m_failed = false;
 };

@@ -36,7 +36,7 @@ QMutex& cacheMutex() {
 }
 
 QCache<QString, QImage>& emoticonCache() {
-    static QCache<QString, QImage> cache(96);
+    static QCache<QString, QImage> cache(1024);
     return cache;
 }
 
@@ -112,8 +112,11 @@ QImage IconImageProvider::render(const QString& id, const QSize& requestedSize) 
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
             renderer.render(&painter, QRectF(QPointF(0, 0), QSizeF(target)));
         }
-        QMutexLocker lock(&cacheMutex());
-        emoticonCache().insert(key, new QImage(image));
+        const int costKb = qMax(1, int((image.sizeInBytes() + 1023) / 1024));
+        if (costKb <= 128) {
+            QMutexLocker lock(&cacheMutex());
+            emoticonCache().insert(key, new QImage(image), costKb);
+        }
         return image;
     }
 

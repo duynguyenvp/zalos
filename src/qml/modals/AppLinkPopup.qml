@@ -1,24 +1,23 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZPopup {
     id: root
     objectName: "appLinkPopup"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     anchors.centerIn: parent
     margins: Theme.dp(8)
     width: Math.min(Theme.dp(360), root.overlayItem ? root.overlayItem.width - Theme.dp(32) : Theme.dp(360))
     height: Math.min(appLinkCol.implicitHeight + Theme.dp(40), root.overlayItem ? root.overlayItem.height - Theme.dp(24) : Theme.dp(485))
     modal: true
     padding: Theme.dp(20)
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
 
     property string url: ""
     property string title: ""
     property string thumb: ""
-    readonly property Item overlayItem: T.Overlay.overlay
+    readonly property Item overlayItem: ZOverlay.overlay
     QrCodeView {
         id: linkQr
     }
@@ -95,6 +94,7 @@ ZPopup {
                 anchors.fill: parent
                 anchors.margins: Theme.dp(8)
                 source: linkQr.imageUrl
+                asynchronous: true
                 smooth: false
                 fillMode: Image.PreserveAspectFit
             }
@@ -131,7 +131,7 @@ ZPopup {
             ZButton {
                 variant: "secondary"
                 text: I18n.t("Mở trong trình duyệt", "Open in browser")
-                onClicked: { ZaloClient.openExternalUrl(root.url); root.close(); }
+                onClicked: { ZaloClient.links.openExternalUrl(root.url); root.close(); }
             }
 
             ZButton {

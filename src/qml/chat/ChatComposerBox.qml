@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 Rectangle {
@@ -217,24 +216,9 @@ Rectangle {
         suggest.close();
     }
 
-    function applyStyle(st: string): void {
-        if (!ZaloClient.composer.apply(st, msgInput.selectionStart, msgInput.selectionEnd))
+    function runAction(action: string): void {
+        if (!ZaloClient.composer.perform(action, msgInput.selectionStart, msgInput.selectionEnd))
             ZaloClient.showNotice(I18n.t("Chọn đoạn chữ cần định dạng", "Select the text to format"));
-        msgInput.forceActiveFocus();
-    }
-
-    function toggleList(st: string): void {
-        ZaloClient.composer.toggleList(st, msgInput.selectionStart, msgInput.selectionEnd);
-        msgInput.forceActiveFocus();
-    }
-
-    function changeIndent(delta: int): void {
-        ZaloClient.composer.changeIndent(delta, msgInput.selectionStart, msgInput.selectionEnd);
-        msgInput.forceActiveFocus();
-    }
-
-    function clearFormatting(): void {
-        ZaloClient.composer.clearFormatting(msgInput.selectionStart, msgInput.selectionEnd);
         msgInput.forceActiveFocus();
     }
 
@@ -274,7 +258,7 @@ Rectangle {
                 accountNumber: composer.bankHintNumber
                 canSend: composer.bankHintBin > 0 && ZaloClient.currentConversationId !== ""
                 onSendRequested: {
-                    ZaloClient.sendBankCard(composer.bankHintBin, composer.bankHintNumber, composer.bankHintHolder);
+                    ZaloClient.bankCards.sendBankCard(composer.bankHintBin, composer.bankHintNumber, composer.bankHintHolder);
                     msgInput.clear();
                 }
                 onSaveRequested: ZaloClient.ui.openBankAccounts(msgInput.text)
@@ -298,13 +282,7 @@ Rectangle {
             onCloseRequested: composer.formattingActive = false
             onActionTriggered: function(st: string, anchor: Item): void {
                 if (st === "size" || st === "color") composer.formatMenuRequested(st, anchor);
-                else if (st === "lst_1" || st === "lst_2") composer.toggleList(st);
-                else if (st === "ind_inc") composer.changeIndent(1);
-                else if (st === "ind_dec") composer.changeIndent(-1);
-                else if (st === "undo") { msgInput.undo(); msgInput.forceActiveFocus(); }
-                else if (st === "redo") { msgInput.redo(); msgInput.forceActiveFocus(); }
-                else if (st === "clear") composer.clearFormatting();
-                else composer.applyStyle(st);
+                else composer.runAction(st);
             }
         }
 
@@ -374,14 +352,14 @@ Rectangle {
                     contentHeight: msgInput.contentHeight
                     objectName: "composerFlick"
                     boundsBehavior: Flickable.StopAtBounds
-                    T.ScrollBar.vertical: ZScrollBar {
+                    ZScroll.vertical: ZScrollBar {
                         objectName: "composerScrollBar"
                         parent: composerLayer
                         x: composerLayer.width - width
                         y: flickArea.y
                         height: flickArea.height
                         visible: flickArea.contentHeight > flickArea.height + 1
-                        policy: T.ScrollBar.AlwaysOn
+                        policy: ZScroll.AlwaysOn
                     }
 
                     ZTextArea {
@@ -391,9 +369,9 @@ Rectangle {
                         ZEditMenuTap {
                             field: msgInput
                             formattingEnabled: true
-                            onFormatStyleRequested: function(st: string): void { composer.applyStyle(st); }
-                            onFormatListRequested: function(st: string): void { composer.toggleList(st); }
-                            onClearFormattingRequested: composer.clearFormatting()
+                            onFormatStyleRequested: function(st: string): void { composer.runAction(st); }
+                            onFormatListRequested: function(st: string): void { composer.runAction(st); }
+                            onClearFormattingRequested: composer.runAction("clear")
                         }
                         objectName: "msgInput"
                         wrapMode: TextEdit.Wrap
@@ -410,70 +388,44 @@ Rectangle {
                         }
                         onSelectionStartChanged: ZaloClient.composer.refresh(msgInput.selectionStart, msgInput.selectionEnd)
                         onSelectionEndChanged: ZaloClient.composer.refresh(msgInput.selectionStart, msgInput.selectionEnd)
-                        padding: 0
-                        background: null
 
                         Keys.onPressed: function(event: KeyEvent): void {
-                            if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_V) {
-                                if (ZaloClient.pasteClipboardToDraft()) {
-                                    event.accepted = true;
-                                    return;
-                                }
-                            } else if (event.key === Qt.Key_Escape && composer.drafts.count > 0) {
+                            if (event.key === Qt.Key_Escape) {
+                                if (composer.drafts.count === 0) return;
                                 composer.drafts.removeAt(composer.drafts.count - 1);
                                 event.accepted = true;
                                 return;
-                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_B) {
-                                event.accepted = true;
-                                composer.applyStyle("b");
-                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_I) {
-                                event.accepted = true;
-                                composer.applyStyle("i");
-                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
-                                event.accepted = true;
-                                composer.applyStyle("u");
-                            } else if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_X) {
-                                event.accepted = true;
-                                composer.applyStyle("s");
-                            } else if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_N) {
-                                event.accepted = true;
-                                composer.clearFormatting();
-                            } else if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_Z) {
-                                event.accepted = true;
-                                msgInput.redo();
-                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Z) {
-                                event.accepted = true;
-                                msgInput.undo();
-                            } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Y) {
-                                event.accepted = true;
-                                msgInput.redo();
-                            } else if (event.modifiers === Qt.NoModifier && event.key === Qt.Key_PageUp) {
-                                composer.listPageRequested(-1);
-                                event.accepted = true;
-                            } else if (event.modifiers === Qt.NoModifier && event.key === Qt.Key_PageDown) {
-                                composer.listPageRequested(1);
-                                event.accepted = true;
                             }
+                            const action = ZaloClient.composer.actionForKey(event.key, event.modifiers);
+                            if (action === "") return;
+                            if (action === "paste") {
+                                if (ZaloClient.pasteClipboardToDraft()) event.accepted = true;
+                                return;
+                            }
+                            if (action === "page_up") composer.listPageRequested(-1);
+                            else if (action === "page_down") composer.listPageRequested(1);
+                            else composer.runAction(action);
+                            event.accepted = true;
                         }
 
                         onTextChanged: {
                             composer.updateSuggestions();
                             composer.refreshBankHint();
                             if (msgInput.preeditText === "") {
-                                ZaloClient.updateStickerSuggestions(msgInput.text);
-                                ZaloClient.updatePhoneCardSuggestion(msgInput.text);
+                                ZaloClient.suggestions.updateStickers(msgInput.text);
+                                ZaloClient.suggestions.updatePhoneCard(msgInput.text);
                             }
                             if (!composer.loadingDraft) {
                                 draftSaveTimer.restart();
                                 if (msgInput.activeFocus && (msgInput.text !== "" || msgInput.preeditText !== "")) {
-                                    ZaloClient.notifyTyping();
+                                    ZaloClient.presence.notifyTyping();
                                 }
                             }
                         }
                         onPreeditTextChanged: {
                             composer.updateSuggestions();
                             if (!composer.loadingDraft && msgInput.activeFocus && msgInput.preeditText !== "") {
-                                ZaloClient.notifyTyping();
+                                ZaloClient.presence.notifyTyping();
                             }
                         }
                         onCursorPositionChanged: {
@@ -515,27 +467,40 @@ Rectangle {
                     }
                 }
 
-                ChatGifSuggestPopup {
-                    count: suggest.count
-                    mode: suggest.mode
-                    items: suggest.items
-                    index: suggest.index
-                    composerFocused: msgInput.activeFocus
-                    composerY: composer.y
-                    hostWidth: composerLayer.width
-                    areaHeight: composer.areaHeight
-                    onChosen: function(index: int): void { composer.acceptSuggestion(index); }
+                Loader {
+                    id: suggestPopupLoader
+                    active: suggest.mode !== "" && msgInput.activeFocus
+                    sourceComponent: suggest.mode === "gif" ? gifSuggestComp : textSuggestComp
                 }
 
-                ChatSuggestPopup {
-                    count: suggest.count
-                    mode: suggest.mode
-                    items: suggest.items
-                    index: suggest.index
-                    composerFocused: msgInput.activeFocus
-                    composerY: composer.y
-                    areaHeight: composer.areaHeight
-                    onChosen: function(index: int): void { composer.acceptSuggestion(index); }
+                Component {
+                    id: gifSuggestComp
+                    ChatGifSuggestPopup {
+                        count: suggest.count
+                        mode: suggest.mode
+                        items: suggest.items
+                        index: suggest.index
+                        composerFocused: msgInput.activeFocus
+                        composerY: composer.y
+                        hostWidth: composerLayer.width
+                        areaHeight: composer.areaHeight
+                        onChosen: function(index: int): void { composer.acceptSuggestion(index); }
+                    }
+                }
+
+                Component {
+                    id: textSuggestComp
+                    ChatSuggestPopup {
+                        count: suggest.count
+                        mode: suggest.mode
+                        items: suggest.items
+                        index: suggest.index
+                        composerFocused: msgInput.activeFocus
+                        composerY: composer.y
+                        hostWidth: composerLayer.width
+                        areaHeight: composer.areaHeight
+                        onChosen: function(index: int): void { composer.acceptSuggestion(index); }
+                    }
                 }
             }
 

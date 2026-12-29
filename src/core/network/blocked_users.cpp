@@ -1,6 +1,7 @@
 #include "blocked_users.h"
 
-#include "zalo_client_internal.h"
+#include "base/json_view.h"
+#include "profile_json.h"
 #include "zalo_session.h"
 
 #include <QJsonArray>

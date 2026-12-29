@@ -57,7 +57,7 @@ public:
     Q_INVOKABLE void deleteMessageForMe(const QString& msgId);
     Q_INVOKABLE void deleteMessagesForMe(const QStringList& msgIds);
     Q_INVOKABLE void undoDeleteMessages();
-    Q_INVOKABLE void commitPendingMessageDeletes();
+    void commitPendingMessageDeletes();
     Q_INVOKABLE void deleteMessageForEveryone(const QString& msgId);
     Q_INVOKABLE void deleteCloudItems(const QStringList& msgIds);
 

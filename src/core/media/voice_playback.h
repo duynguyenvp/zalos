@@ -11,13 +11,13 @@
 #include <functional>
 #include <utility>
 
-class QMediaPlayer;
-
 namespace Zalos::Core::Platform {
 class MediaControls;
 }
 
 namespace Zalos::Core::Media {
+
+class ZMediaPlayer;
 
 class VoicePlayback : public QObject {
     Q_OBJECT
@@ -40,6 +40,7 @@ public:
     void setLocalPathLookup(LocalPathLookup lookup) { m_localPath = std::move(lookup); }
     void setLocalizer(Localizer localizer) { m_localize = std::move(localizer); }
     void reset();
+    void setLocked(bool locked);
 
     QString playingVoiceId() const { return m_playingVoiceId; }
     qint64 voicePosition() const;
@@ -52,6 +53,7 @@ public:
     void seekVoice(qint64 positionMs);
     Q_INVOKABLE void seekVoiceTo(qreal progress);
     Q_INVOKABLE void setVoicePlaybackRate(qreal rate);
+    void trimMemory();
 
 signals:
     void changed();
@@ -61,6 +63,7 @@ signals:
 private:
     QString localized(const QString& vi, const QString& en) const;
     void ensurePlayer();
+    void teardownPlayer();
     void releaseFinishedSource();
     void initMediaControls();
     void syncMediaControls();
@@ -70,11 +73,13 @@ private:
     NextLookup m_nextLookup;
     LocalPathLookup m_localPath;
     Localizer m_localize;
-    QMediaPlayer* m_player{nullptr};
+    ZMediaPlayer* m_player{nullptr};
+    QTimer m_teardownTimer;
     Platform::MediaControls* m_mediaControls{nullptr};
     QString m_playingVoiceId;
     QString m_startedId;
     qreal m_playbackRate{1.0};
+    bool m_locked{false};
     BoundedSet<QString> m_errors;
 };
 

@@ -2,6 +2,7 @@
 
 #include "avatar_item.h"
 #include "scene_paint.h"
+#include "toggle_item.h"
 #include "platform/theme_manager.h"
 
 #include <QHoverEvent>
@@ -11,6 +12,7 @@
 #include <QSGNode>
 #include <QtMath>
 
+#include <memory>
 #include <utility>
 
 namespace Zalos::Core::Paint {
@@ -28,6 +30,7 @@ constexpr int kMineMargin = 24;
 constexpr int kQuoteMinWidth = 160;
 constexpr int kQuoteLines = 2;
 constexpr int kLongBody = 8000;
+constexpr qreal kTextDragDistance = 4.0;
 constexpr int kUnreadTopMargin = 4;
 constexpr int kReactionHeight = 12;
 constexpr int kDimMs = 150;
@@ -87,19 +90,31 @@ void MessageRowItem::move(qreal& field, qreal value, void (MessageRowItem::*chan
     if (&field == &m_contentOpacity) emit partOpacityChanged();
 }
 
+void MessageRowItem::markThemeDirty() {
+    m_textDirty = true;
+    m_layoutDirty = true;
+}
+
 void MessageRowItem::measure() {
     m_wasDrawn = m_drawn;
     setAcceptHoverEvents(m_drawn);
     setAcceptedMouseButtons(m_drawn ? Qt::LeftButton | Qt::RightButton : Qt::NoButton);
     if (m_drawn) {
-        prepareText();
+        if (m_textDirty) {
+            prepareText();
+            m_textDirty = false;
+        }
     } else {
         setHovered(false);
         setZone(Zone::None);
         m_body.clear();
         m_quote.clear();
+        m_textDirty = true;
     }
-    settle();
+    if (m_layoutDirty) {
+        settle();
+        m_layoutDirty = false;
+    }
 }
 
 void MessageRowItem::settle() {
@@ -335,8 +350,7 @@ void MessageRowItem::arrangeBubble(Parts& parts, qreal top) {
 
 void MessageRowItem::placeAvatar() {
     if (m_parts.avatar.isEmpty()) {
-        delete m_avatar;
-        m_avatar = nullptr;
+        if (m_avatar) m_avatar->setVisible(false);
         return;
     }
     if (!m_avatar) {
@@ -344,6 +358,7 @@ void MessageRowItem::placeAvatar() {
         m_avatar->setAvatarSize(kAvatarSize);
         m_avatar->setShowStatusDot(false);
     }
+    m_avatar->setVisible(true);
     m_avatar->setName(m_authorName);
     m_avatar->setAvatarUrl(m_authorAvatar);
     m_avatar->setPosition(m_parts.avatar.topLeft() + QPointF(m_shiftX, m_shiftY));
@@ -415,16 +430,64 @@ void MessageRowItem::hoverLeaveEvent(QHoverEvent* event) {
 
 void MessageRowItem::mousePressEvent(QMouseEvent* event) {
     m_pressedZone = Zone::None;
+    m_selectionPressed = false;
+    if (m_selectionMode && m_selectionSelectable && event->button() == Qt::LeftButton) {
+        m_selectionPressed = true;
+        event->accept();
+        return;
+    }
     m_menuPressed = event->button() == Qt::RightButton && m_parts.bubble.contains(event->position());
     if (event->button() == Qt::LeftButton) {
         const Zone zone = zoneAt(event->position());
         if (zone != Zone::Body && zone != Zone::Time) m_pressedZone = zone;
         m_pressedLink = zone == Zone::Link ? linkAt(event->position()) : QString();
+        const bool fromMouse = event->deviceType() != QInputDevice::DeviceType::TouchScreen
+                               && event->source() == Qt::MouseEventNotSynthesized;
+        m_textDragging = false;
+        m_textPressedTwice = false;
+        m_textPressed = fromMouse && !m_isRecalled && (zone == Zone::Body || zone == Zone::Link);
+        m_textPressPoint = event->position();
+        if (m_textPressed) setKeepMouseGrab(true);
     }
-    event->setAccepted(m_menuPressed || m_pressedZone != Zone::None);
+    event->setAccepted(m_menuPressed || m_textPressed || m_pressedZone != Zone::None);
+}
+
+void MessageRowItem::mouseMoveEvent(QMouseEvent* event) {
+    if (!m_textPressed) {
+        event->ignore();
+        return;
+    }
+    const QPointF position = event->position();
+    if (!m_textDragging && (position - m_textPressPoint).manhattanLength() < kTextDragDistance) return;
+    m_textDragging = true;
+    m_pressedZone = Zone::None;
+    emit textDragged(m_textPressPoint.x(), m_textPressPoint.y(), position.x(), position.y());
+}
+
+void MessageRowItem::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (!m_textPressed) {
+        QQuickItem::mouseDoubleClickEvent(event);
+        return;
+    }
+    m_textPressedTwice = true;
+    emit textDoubleClicked(event->position().x(), event->position().y());
+}
+
+void MessageRowItem::endTextPress() {
+    if (!m_textPressed) return;
+    m_textPressed = false;
+    m_textDragging = false;
+    setKeepMouseGrab(false);
 }
 
 void MessageRowItem::mouseReleaseEvent(QMouseEvent* event) {
+    if (std::exchange(m_selectionPressed, false)) {
+        if (boundingRect().contains(event->position())) emit rowSelectionToggled();
+        return;
+    }
+    const bool textClick = m_textPressed && !m_textDragging && !m_textPressedTwice;
+    endTextPress();
+    if (textClick) emit textClicked();
     const QPointF position = event->position();
     const Zone zone = std::exchange(m_pressedZone, Zone::None);
     const QString link = std::exchange(m_pressedLink, QString());
@@ -439,14 +502,17 @@ void MessageRowItem::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void MessageRowItem::mouseUngrabEvent() {
+    endTextPress();
     m_pressedZone = Zone::None;
     m_menuPressed = false;
+    m_selectionPressed = false;
 }
 
 void MessageRowItem::geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (!qFuzzyCompare(1.0 + newGeometry.width(), 1.0 + oldGeometry.width())) {
         if (m_maxBubble <= 0.0) emit maxBubbleChanged();
+        m_layoutDirty = true;
         refresh();
     }
 }
@@ -500,6 +566,20 @@ void MessageRowItem::paintContent(QSGNode* parent, qreal dpr) const {
         MessageFooterItem::paint(parent, window(), m_footer, m_footerMetrics, m_parts.footer);
 }
 
+void MessageRowItem::paintSelectionOverlay(QSGNode* parent, qreal dpr) const {
+    const auto* theme = ThemeManager::s_instance;
+    if (!theme) return;
+    if (m_selectionMode && m_selected) {
+        ScenePaint::addBox(parent, window(), boundingRect(), {.fill = theme->selectedColor()}, dpr);
+    }
+    if (m_selectionMode && m_selectionSelectable) {
+        const int side = ScenePaint::dp(18);
+        const qreal y = !m_parts.bubble.isEmpty() ? m_parts.bubble.center().y() - side / 2.0 : qRound((height() - side) / 2.0);
+        ToggleItem::paintCheck(parent, window(), QRectF(ScenePaint::dp(6), y, side, side),
+                               {.checked = m_selected, .enabled = true, .round = true}, dpr);
+    }
+}
+
 QSGNode* MessageRowItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     auto* root = static_cast<RowNode*>(oldNode);
     if (!m_drawn || !window() || !ThemeManager::s_instance || width() <= 0.0) {
@@ -508,9 +588,10 @@ QSGNode* MessageRowItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
         return nullptr;
     }
     if (!root || m_contentDirty) {
-        delete root;
+        const std::unique_ptr<QSGNode> replaced(root);
         root = new RowNode;
         const qreal dpr = ScenePaint::pixelRatio(this);
+        paintSelectionOverlay(root, dpr);
         paintDate(root, dpr);
         root->fade = new QSGOpacityNode;
         if (m_framed) paintContent(root->fade, dpr);

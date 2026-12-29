@@ -55,13 +55,17 @@ if [ -f "${QT_PLUG_SRC}/imageformats/kimg_avif.so" ]; then
     copy_plugin imageformats kimg_avif.so
 fi
 copy_plugin iconengines libqsvgicon.so
-if [ -f "${QT_PLUG_SRC}/multimedia/libffmpegmediaplugin.so" ]; then
-    copy_plugin multimedia libffmpegmediaplugin.so
-elif [ -f "${QT_PLUG_SRC}/multimedia/libgstreamermediaplugin.so" ]; then
-    copy_plugin multimedia libgstreamermediaplugin.so
+
+FFMPEG_LIB_SRC="${ZALOS_FFMPEG_ROOT:-/opt/ffmpeg}/lib"
+if [ -d "${FFMPEG_LIB_SRC}" ]; then
+    for pat in 'libavcodec.so*' 'libavformat.so*' 'libavutil.so*' 'libswresample.so*' 'libswscale.so*'; do
+        for f in "${FFMPEG_LIB_SRC}"/${pat}; do
+            [ -e "$f" ] && cp -a "$f" "${DEST_QT}/lib/"
+        done
+    done
 fi
 
-for mod in QtQml QtMultimedia; do
+for mod in QtQml; do
     [ -d "${QT_QML_SRC}/${mod}" ] && cp -a "${QT_QML_SRC}/${mod}" "${DEST_QT}/qml/"
 done
 rm -rf "${DEST_QT}/qml/QtQml/XmlListModel" "${DEST_QT}/qml/QtQml/DesignSupport"
@@ -69,7 +73,7 @@ mkdir -p "${DEST_QT}/qml/QtQuick"
 for f in qmldir libqtquick2plugin.so; do
     [ -f "${QT_QML_SRC}/QtQuick/${f}" ] && cp -L "${QT_QML_SRC}/QtQuick/${f}" "${DEST_QT}/qml/QtQuick/"
 done
-for sub in Layouts Window Templates Shapes; do
+for sub in Layouts Window; do
     [ -d "${QT_QML_SRC}/QtQuick/${sub}" ] && cp -a "${QT_QML_SRC}/QtQuick/${sub}" "${DEST_QT}/qml/QtQuick/"
 done
 find "${DEST_QT}/qml" -type d -name designer -prune -exec rm -rf {} +
@@ -333,6 +337,14 @@ if "${READELF_BIN}" -d "${DEST_QT}/lib/libQt6Network.so.6" 2>/dev/null | grep -q
         -ldl -lpthread -o "${DEST_QT}/lib/libproxy.so.1"
 fi
 
+if "${READELF_BIN}" -d "${DEST_QT}/lib/libQt6Network.so.6" 2>/dev/null | grep -q "NEEDED.*libgssapi_krb5\.so\.2"; then
+    cp "$(dirname "${BASH_SOURCE[0]}")/gssapi_shim.c" "${SHIM_TMP}/gssapi_shim.c"
+    cp "$(dirname "${BASH_SOURCE[0]}")/gssapi.map" "${SHIM_TMP}/gssapi.map"
+    "${CC_BIN}" -O2 -shared -fPIC "${SHIM_TMP}/gssapi_shim.c" \
+        -Wl,-soname,libgssapi_krb5.so.2 -Wl,--version-script,"${SHIM_TMP}/gssapi.map" \
+        -ldl -lpthread -o "${DEST_QT}/lib/libgssapi_krb5.so.2"
+fi
+
 python3 - "${DEST_QT}" "${BIN_DIR}" "${LIBEXEC_DIR}" "${STRIP_BIN}" <<'PY'
 import concurrent.futures, os, subprocess, sys
 
@@ -360,7 +372,7 @@ for root_dir in [bin_dir, libexec_dir, dest_qt]:
 
 def patch_one(p):
     bn = os.path.basename(p)
-    if bn == "libproxy.so.1" or bn.startswith("libicu"):
+    if bn == "libproxy.so.1" or bn == "libgssapi_krb5.so.2" or bn.startswith("libicu"):
         return
     d = os.path.dirname(p)
     rel_qt = os.path.relpath(qt_lib, d)

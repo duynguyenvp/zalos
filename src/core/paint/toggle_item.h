@@ -31,6 +31,7 @@ public:
     ~ToggleItem() override = default;
 
     static void paintCheck(QSGNode* parent, QQuickWindow* window, const QRectF& box, const CheckLook& look, qreal dpr);
+    static void paintRing(QSGNode* parent, QQuickWindow* window, const QRectF& slot, const CheckLook& look, qreal dpr);
 
     Kind kind() const { return m_kind; }
     void setKind(Kind kind);
@@ -51,13 +52,14 @@ signals:
 protected:
     void activate() override;
     void measure() override;
+    void frame() override;
     bool animating() const override { return m_track.running() || m_knob.running(); }
     void paintBack(QSGNode* parent, qreal dpr) const override;
+    void patchBack(QSGNode* back) const override;
     void paintFront(QSGNode* parent, qreal dpr) const override;
 
 private:
     void paintSwitch(QSGNode* parent, qreal dpr) const;
-    void paintRadio(QSGNode* parent, qreal dpr) const;
 
     TextBlock m_label;
     QString m_text;

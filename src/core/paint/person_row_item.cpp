@@ -6,8 +6,11 @@
 #include "toggle_item.h"
 
 #include <QCursor>
+#include <QFontMetricsF>
 #include <QHoverEvent>
 #include <QMouseEvent>
+#include <QSGNode>
+#include <QtMath>
 
 #include <utility>
 
@@ -31,7 +34,7 @@ QFont PersonRowItem::titleFont() const {
 }
 
 QFont PersonRowItem::noteFont() const {
-    return ScenePaint::uiFont(ScenePaint::fontPx(11, 8));
+    return ScenePaint::uiFont(m_notePixelSize > 0 ? m_notePixelSize : ScenePaint::fontPx(11, 8));
 }
 
 void PersonRowItem::setInteractive(bool interactive) {
@@ -56,6 +59,11 @@ void PersonRowItem::setHighlighted(bool highlighted) {
     emit highlightedChanged();
 }
 
+void PersonRowItem::setSelectedFill(bool selected) {
+    if (!assign(m_selectedFill, selected, &PersonRowItem::selectedFillChanged)) return;
+    stateChanged();
+}
+
 void PersonRowItem::setAvatarHovered(bool hovered) {
     if (m_avatarHovered == hovered) return;
     m_avatarHovered = hovered;
@@ -73,10 +81,10 @@ void PersonRowItem::measure() {
         x += ScenePaint::dp(kCheckSlot) + m_itemSpacing;
     }
     parts.avatar = QRectF(x, middle(side), side, side);
-    x += side + m_itemSpacing;
+    if (side > 0.0) x += side + m_itemSpacing;
     qreal right = width() - m_rightInset - (m_trailingWidth > 0.0 ? m_trailingWidth + m_itemSpacing : 0.0);
 
-    const qreal titleHeight = ScenePaint::TextLine(QStringLiteral(" "), titleFont()).height();
+    const qreal titleHeight = qCeil(QFontMetricsF(titleFont()).height());
     qreal textHeight = titleHeight;
     if (m_detail.isEmpty()) {
         m_detailBlock.clear();
@@ -102,11 +110,17 @@ void PersonRowItem::measure() {
 }
 
 void PersonRowItem::placeAvatar() {
+    if (m_avatarSize <= 0) {
+        if (m_avatar) m_avatar->setVisible(false);
+        return;
+    }
     if (!m_avatar) {
         m_avatar = new AvatarItem(this);
         m_avatar->setObjectName(QStringLiteral("personAvatar"));
     }
+    m_avatar->setVisible(true);
     m_avatar->setAvatarSize(m_avatarSize);
+    m_avatar->setIconName(m_avatarIcon);
     m_avatar->setName(m_personName);
     m_avatar->setIsGroup(m_group);
     m_avatar->setMemberCount(m_memberCount);
@@ -118,10 +132,14 @@ void PersonRowItem::placeAvatar() {
 }
 
 void PersonRowItem::stateChanged() {
-    const bool lit = m_highlighted || (hovered() && m_interactive);
+    const bool lit = !m_selectedFill && (m_highlighted || (hovered() && m_interactive));
     run(m_tint, lit ? 1.0 : 0.0, m_reusing ? 0 : m_fadeDuration);
     if (!hovered()) setAvatarHovered(false);
-    repaintBack();
+    update();
+}
+
+void PersonRowItem::frame() {
+    update();
 }
 
 void PersonRowItem::hoverMoveEvent(QHoverEvent* event) {
@@ -141,14 +159,36 @@ void PersonRowItem::activate() {
 
 void PersonRowItem::paintBack(QSGNode* parent, qreal dpr) const {
     const auto* theme = ThemeManager::s_instance;
-    const qreal tint = m_tint.value();
-    if (tint > 0.0) {
-        ScenePaint::addBox(parent, window(), boundingRect(),
-                           {.fill = ScenePaint::blend(theme->hoverClearColor(), theme->hoverColor(), tint), .radius = m_radius}, dpr);
+    if (theme) {
+        if (m_selectedFill) ScenePaint::addBox(parent, window(), boundingRect(), {.fill = theme->selectedColor(), .radius = m_radius}, dpr);
+        if (drawsFill()) {
+            auto* idle = new QSGOpacityNode;
+            idle->setOpacity(1.0 - m_tint.value());
+            ScenePaint::addBox(idle, window(), boundingRect(), {.fill = m_fillColor, .radius = m_radius}, dpr);
+            parent->appendChildNode(idle);
+        }
+        auto* fade = new QSGOpacityNode;
+        fade->setOpacity(m_tint.value());
+        ScenePaint::addBox(fade, window(), boundingRect(), {.fill = theme->hoverColor(), .radius = m_radius}, dpr);
+        parent->appendChildNode(fade);
     }
-    if (m_checkable) {
+    if (m_checkable && m_radio) {
+        const qreal slot = ScenePaint::dp(kCheckSlot);
+        const QRectF area(ScenePaint::centered(m_parts.check, QSizeF(slot, slot)), QSizeF(slot, slot));
+        ToggleItem::paintRing(parent, window(), area, {.checked = m_checked}, dpr);
+    } else if (m_checkable) {
         ToggleItem::paintCheck(parent, window(), m_parts.check,
                                {.checked = m_checked, .enabled = m_checkEnabled, .round = true}, dpr);
+    }
+}
+
+void PersonRowItem::patchBack(QSGNode* back) const {
+    bool idle = drawsFill();
+    for (QSGNode* child = back->firstChild(); child; child = child->nextSibling()) {
+        if (child->type() != QSGNode::OpacityNodeType) continue;
+        static_cast<QSGOpacityNode*>(child)->setOpacity(idle ? 1.0 - m_tint.value() : m_tint.value());
+        if (!idle) return;
+        idle = false;
     }
 }
 

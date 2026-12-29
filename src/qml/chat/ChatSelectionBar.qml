@@ -10,6 +10,7 @@ Rectangle {
     signal exitRequested()
     signal copyRequested()
     signal forwardRequested()
+    signal saveRequested()
     signal deleteRequested()
     color: ThemeManager.surfaceColor
     Rectangle { anchors.left: selectionBar.left; anchors.right: selectionBar.right; anchors.top: selectionBar.top; height: 1; color: ThemeManager.dividerColor }
@@ -44,6 +45,13 @@ Rectangle {
             iconName: "forward"
             tooltip: I18n.t("Chuyển tiếp", "Forward")
             onClicked: selectionBar.forwardRequested()
+        }
+        ZIconButton {
+            objectName: "selectionSaveButton"
+            enabled: selectionBar.selectedCount > 0
+            iconName: "download"
+            tooltip: I18n.t("Lưu ảnh và tệp về máy", "Save pictures and files")
+            onClicked: selectionBar.saveRequested()
         }
         ZIconButton {
             objectName: "selectionDeleteButton"

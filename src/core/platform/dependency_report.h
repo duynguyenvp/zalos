@@ -11,6 +11,7 @@ struct Line {
     bool ok{true};
 };
 
+Line checkDbusSession();
 QList<Line> collect();
 int run();
 

@@ -9,11 +9,13 @@
 #include <QtGui/qtguiglobal.h>
 
 #include <atomic>
-#include <csignal>
 #include <cstring>
+#ifdef __linux__
+#include <csignal>
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 namespace Zalos::Core::Platform {
 
@@ -80,6 +82,7 @@ RenderProfile RenderProfile::decide(const Inputs& in) {
 RenderProfile::Inputs RenderProfile::probeSystem() {
     Inputs in;
     in.override = qEnvironmentVariable("ZALOS_RENDERER");
+#ifdef __linux__
     const QStringList nodes = QDir(QStringLiteral("/dev/dri")).entryList({QStringLiteral("renderD*")}, QDir::System);
     for (const QString& node : nodes) {
         const QString path = QStringLiteral("/dev/dri/") + node;
@@ -87,6 +90,9 @@ RenderProfile::Inputs RenderProfile::probeSystem() {
         in.hasRenderNode = true;
         break;
     }
+#else
+    in.hasRenderNode = true;
+#endif
 #if QT_CONFIG(vulkan)
     in.qtHasVulkan = true;
 #endif
@@ -96,6 +102,7 @@ RenderProfile::Inputs RenderProfile::probeSystem() {
     const QByteArray qpa = qgetenv("QT_QPA_PLATFORM");
     in.wayland = qpa.isEmpty() ? !qgetenv("WAYLAND_DISPLAY").isEmpty() : qpa.startsWith("wayland");
     if (!in.hardwareAcceleration) in.hardwareFailed = RenderGuard::lastFailure();
+#ifdef __linux__
     const QString meminfo = readTrimmed(QStringLiteral("/proc/meminfo"));
     for (const QString& line : meminfo.split('\n')) {
         if (line.startsWith(QLatin1String("MemTotal:"))) {
@@ -103,6 +110,7 @@ RenderProfile::Inputs RenderProfile::probeSystem() {
             break;
         }
     }
+#endif
     in.cpuCores = QThread::idealThreadCount();
     return in;
 }
@@ -158,6 +166,7 @@ void consumePending(QSettings& s) {
     s.sync();
 }
 
+#ifdef __linux__
 char g_crashMarker[1024] = {0};
 char g_crashBackend[16] = {0};
 size_t g_crashBackendLen = 0;
@@ -177,6 +186,7 @@ void onFatalSignal(int sig) {
     ::signal(sig, SIG_DFL);
     ::raise(sig);
 }
+#endif
 
 void consumeCrashMarker(QSettings& s) {
     const QString marker = crashMarkerPath();
@@ -224,6 +234,7 @@ QString crashMarkerPath() {
 }
 
 void armRenderCrashMarker(const QString& markerPath, RenderProfile::Backend backend) {
+#ifdef __linux__
     const QByteArray path = markerPath.toLocal8Bit();
     const QByteArray name = RenderProfile::backendName(backend).toLatin1() + '\n';
     if (backend == RenderProfile::Backend::Software || path.isEmpty()
@@ -242,10 +253,16 @@ void armRenderCrashMarker(const QString& markerPath, RenderProfile::Backend back
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_NODEFER | SA_RESETHAND;
     for (int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGILL}) ::sigaction(sig, &sa, nullptr);
+#else
+    Q_UNUSED(markerPath);
+    Q_UNUSED(backend);
+#endif
 }
 
 void setRenderThread() {
+#ifdef __linux__
     g_renderTid.store(static_cast<long>(::syscall(SYS_gettid)), std::memory_order_relaxed);
+#endif
 }
 
 void recordVulkanUnavailable() {

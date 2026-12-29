@@ -115,20 +115,9 @@ QSet<QString> ZaloOfflineStore::reactedMessageIds(const QStringList& ids) const 
 }
 
 QSet<QString> ZaloOfflineStore::reactedMessageIds(const Db::Database& db, const QStringList& ids) {
-    constexpr int kChunk = 500;
     QSet<QString> out;
-    for (qsizetype i = 0; i < ids.size(); i += kChunk) {
-        const QStringList chunk = ids.mid(i, kChunk);
-        QStringList marks;
-        marks.reserve(chunk.size());
-        for (qsizetype j = 0; j < chunk.size(); ++j) marks << QStringLiteral("?");
-        Db::Query q(db);
-        q.prepare(QStringLiteral("SELECT DISTINCT msg_id FROM reaction_events WHERE msg_id IN (%1);").arg(marks.join(',')));
-        for (const QString& id : chunk) q.addBindValue(id);
-        if (q.exec()) {
-            while (q.next()) out.insert(q.textAt(0));
-        }
-    }
+    selectInChunks(db, QStringLiteral("SELECT DISTINCT msg_id FROM reaction_events WHERE msg_id IN ("), QStringLiteral(");"), ids,
+                   [&out](const Db::Query& row) { out.insert(row.textAt(0)); });
     return out;
 }
 

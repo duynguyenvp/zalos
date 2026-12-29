@@ -37,9 +37,15 @@
 
 #include <array>
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <utility>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 namespace Db = Zalos::Core::Db;
 
@@ -93,6 +99,10 @@ bool dropThreads(const QString& dbPath, const QSet<QString>& ids, const QStringL
                 ok = q.exec();
             }
             for (const auto& sql : statements) ok = ok && q.exec(sql);
+            q.finish();
+            const bool searchable = ok && q.exec(QStringLiteral("SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'")) && q.next();
+            q.finish();
+            if (searchable) ok = q.exec(QStringLiteral("INSERT INTO messages_fts(messages_fts) VALUES('optimize')"));
             ok = ok && q.exec(QStringLiteral("DROP TABLE dropped")) && q.exec(QStringLiteral("VACUUM"));
         }
         db.close();
@@ -101,14 +111,33 @@ bool dropThreads(const QString& dbPath, const QSet<QString>& ids, const QStringL
 }
 
 bool dropHiddenThreads(const QString& messagesDb, const QString& mediaIndex, const QSet<QString>& ids) {
+    const QString inThread = QStringLiteral(" WHERE conv_id IN (SELECT id FROM dropped)");
     return dropThreads(messagesDb, ids, {
-               QStringLiteral("DELETE FROM reaction_events WHERE msg_id IN (SELECT id FROM messages WHERE conv_id IN (SELECT id FROM dropped))"),
-               QStringLiteral("DELETE FROM unread_reactions WHERE conv_id IN (SELECT id FROM dropped)"),
-               QStringLiteral("DELETE FROM read_points WHERE conv_id IN (SELECT id FROM dropped)"),
-               QStringLiteral("DELETE FROM message_tombstones WHERE conv_id IN (SELECT id FROM dropped)"),
-               QStringLiteral("DELETE FROM messages WHERE conv_id IN (SELECT id FROM dropped)"),
-               QStringLiteral("DELETE FROM conversations WHERE id IN (SELECT id FROM dropped)")})
-        && dropThreads(mediaIndex, ids, {QStringLiteral("DELETE FROM media_items WHERE conv_id IN (SELECT id FROM dropped)")});
+               QStringLiteral("DELETE FROM messages") + inThread,
+               QStringLiteral("DELETE FROM reaction_events WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id = msg_id)"),
+               QStringLiteral("DELETE FROM reactions WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id = msg_id)"),
+               QStringLiteral("DELETE FROM unread_reactions") + inThread,
+               QStringLiteral("DELETE FROM read_points") + inThread,
+               QStringLiteral("DELETE FROM message_tombstones") + inThread,
+               QStringLiteral("DELETE FROM conversations WHERE id IN (SELECT id FROM dropped)"),
+               QStringLiteral("DELETE FROM profiles WHERE id IN (SELECT id FROM dropped)"),
+               QStringLiteral("DELETE FROM sync_checkpoints"),
+               QStringLiteral("DELETE FROM meta WHERE key = 'labels_cache' "
+                              "OR (key <> 'owner_uid' AND value IN (SELECT id FROM dropped))")})
+        && dropThreads(mediaIndex, ids, {QStringLiteral("DELETE FROM media_items") + inThread,
+                                         QStringLiteral("DELETE FROM media_queue") + inThread});
+}
+
+bool syncToDisk(QFile& file) {
+    if (!file.flush()) return false;
+#ifdef Q_OS_UNIX
+    if (::fsync(file.handle()) != 0 && errno != EINVAL && errno != ENOSYS && errno != ENOTSUP) return false;
+#endif
+    return true;
+}
+
+bool replaceFile(const QString& from, const QString& to) {
+    return std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0;
 }
 
 constexpr qreal kExtractShare = 0.6;
@@ -156,16 +185,61 @@ bool isSafeRelativePath(const QString& rel) {
 }
 
 int collectMedia(const QVector<MediaArchive::MediaEntry>& entries, const QString& root, const QSet<QString>& hidden,
-                 QVector<ExportItem>* items) {
+                 QVector<ExportItem>* items, int* missing) {
     int count = 0;
     for (const auto& entry : entries) {
         const QString full = QFileInfo(entry.localPath).isAbsolute() ? entry.localPath : QDir(root).filePath(entry.localPath);
-        if (hidden.contains(entry.convId) || !isSafeRelativePath(entry.localPath) || !QFileInfo::exists(full)) continue;
+        if (hidden.contains(entry.convId)) continue;
+        if (!isSafeRelativePath(entry.localPath) || !QFileInfo::exists(full)) {
+            ++*missing;
+            continue;
+        }
         items->append({QStringLiteral("media/") + entry.localPath, full});
         ++count;
     }
     return count;
 }
+
+struct ArchiveCodec {
+    EVP_MD_CTX* md = nullptr;
+    z_stream deflateStream{};
+    z_stream inflateStream{};
+    bool deflateOpen = false;
+    bool inflateOpen = false;
+    QByteArray inBuf{kChunkBytes, Qt::Uninitialized};
+    QByteArray outBuf{kChunkBytes, Qt::Uninitialized};
+
+    ArchiveCodec() : md(EVP_MD_CTX_new()) {}
+    ArchiveCodec(const ArchiveCodec&) = delete;
+    ArchiveCodec& operator=(const ArchiveCodec&) = delete;
+    ~ArchiveCodec() {
+        if (deflateOpen) deflateEnd(&deflateStream);
+        if (inflateOpen) inflateEnd(&inflateStream);
+        if (md) EVP_MD_CTX_free(md);
+    }
+
+    bool resetHash() {
+        return md && EVP_DigestInit_ex(md, EVP_sha256(), nullptr) == 1;
+    }
+
+    bool resetDeflate() {
+        if (!deflateOpen) {
+            if (deflateInit(&deflateStream, Z_DEFAULT_COMPRESSION) != Z_OK) return false;
+            deflateOpen = true;
+            return true;
+        }
+        return deflateReset(&deflateStream) == Z_OK;
+    }
+
+    bool resetInflate() {
+        if (!inflateOpen) {
+            if (inflateInit(&inflateStream) != Z_OK) return false;
+            inflateOpen = true;
+            return true;
+        }
+        return inflateReset(&inflateStream) == Z_OK;
+    }
+};
 
 struct StreamOut {
     bool ok{false};
@@ -176,7 +250,7 @@ struct StreamOut {
 };
 
 StreamOut writeEntryStream(QFile& archive, const QString& relPath, QIODevice& src, bool compress,
-                           const std::atomic<bool>& cancelled) {
+                           const std::atomic<bool>& cancelled, ArchiveCodec& codec) {
     StreamOut res;
     const QByteArray nameBytes = relPath.toUtf8();
     if (nameBytes.isEmpty() || nameBytes.size() > 65535) {
@@ -199,51 +273,36 @@ StreamOut writeEntryStream(QFile& archive, const QString& relPath, QIODevice& sr
         return res;
     }
 
-    EVP_MD_CTX* md = EVP_MD_CTX_new();
-    if (!md || EVP_DigestInit_ex(md, EVP_sha256(), nullptr) != 1) {
-        if (md) EVP_MD_CTX_free(md);
+    if (!codec.resetHash()) {
         res.error = QStringLiteral("hash init failed");
         return res;
     }
 
-    z_stream zs{};
-    bool zOpen = false;
-    if (compress) {
-        if (deflateInit(&zs, Z_DEFAULT_COMPRESSION) != Z_OK) {
-            EVP_MD_CTX_free(md);
-            res.error = QStringLiteral("compress init failed");
-            return res;
-        }
-        zOpen = true;
+    if (compress && !codec.resetDeflate()) {
+        res.error = QStringLiteral("compress init failed");
+        return res;
     }
 
-    auto cleanup = [&]() {
-        if (zOpen) deflateEnd(&zs);
-        EVP_MD_CTX_free(md);
-    };
-
-    QByteArray inBuf(kChunkBytes, Qt::Uninitialized);
-    QByteArray outBuf(kChunkBytes, Qt::Uninitialized);
+    z_stream& zs = codec.deflateStream;
+    QByteArray& inBuf = codec.inBuf;
+    QByteArray& outBuf = codec.outBuf;
 
     while (!src.atEnd()) {
         if (cancelled.load()) {
-            cleanup();
             res.error = QStringLiteral("cancelled");
             return res;
         }
         const qint64 n = src.read(inBuf.data(), inBuf.size());
         if (n < 0) {
-            cleanup();
             res.error = QStringLiteral("read failed");
             return res;
         }
         if (n == 0) break;
-        EVP_DigestUpdate(md, inBuf.constData(), size_t(n));
+        EVP_DigestUpdate(codec.md, inBuf.constData(), size_t(n));
         res.rawSize += quint64(n);
 
         if (!compress) {
             if (archive.write(inBuf.constData(), n) != n) {
-                cleanup();
                 res.error = QStringLiteral("write failed");
                 return res;
             }
@@ -255,14 +314,12 @@ StreamOut writeEntryStream(QFile& archive, const QString& relPath, QIODevice& sr
                 zs.next_out = reinterpret_cast<Bytef*>(outBuf.data());
                 zs.avail_out = uInt(outBuf.size());
                 if (deflate(&zs, Z_NO_FLUSH) == Z_STREAM_ERROR) {
-                    cleanup();
                     res.error = QStringLiteral("compress failed");
                     return res;
                 }
                 const qint64 produced = outBuf.size() - qint64(zs.avail_out);
                 if (produced > 0) {
                     if (archive.write(outBuf.constData(), produced) != produced) {
-                        cleanup();
                         res.error = QStringLiteral("write failed");
                         return res;
                     }
@@ -281,14 +338,12 @@ StreamOut writeEntryStream(QFile& archive, const QString& relPath, QIODevice& sr
             zs.avail_out = uInt(outBuf.size());
             ret = deflate(&zs, Z_FINISH);
             if (ret == Z_STREAM_ERROR) {
-                cleanup();
                 res.error = QStringLiteral("compress finish failed");
                 return res;
             }
             const qint64 produced = outBuf.size() - qint64(zs.avail_out);
             if (produced > 0) {
                 if (archive.write(outBuf.constData(), produced) != produced) {
-                    cleanup();
                     res.error = QStringLiteral("write failed");
                     return res;
                 }
@@ -299,9 +354,8 @@ StreamOut writeEntryStream(QFile& archive, const QString& relPath, QIODevice& sr
 
     unsigned char digest[32]{};
     unsigned int dLen = 0;
-    EVP_DigestFinal_ex(md, digest, &dLen);
+    EVP_DigestFinal_ex(codec.md, digest, &dLen);
     res.sha256 = QByteArray(reinterpret_cast<const char*>(digest), 32);
-    cleanup();
 
     const qint64 endPos = archive.pos();
     if (!archive.seek(patchPos)
@@ -328,96 +382,84 @@ struct ReadEntryResult {
     QString error;
 };
 
-ReadEntryResult readEntryToDevice(QFile& archive, QIODevice* outDevice, qint64 maxBytesLimit,
-                                    const std::atomic<bool>& cancelled) {
-    ReadEntryResult res;
-    QByteArray lenBuf = archive.read(4);
-    if (lenBuf.size() != 4) {
-        res.error = QStringLiteral("truncated entry header");
-        return res;
+bool readEntryHeader(QFile& archive, ReadEntryResult* res) {
+    char lenBuf[4];
+    if (archive.read(lenBuf, 4) != 4) {
+        res->error = QStringLiteral("truncated entry header");
+        return false;
     }
-    const quint32 nameLen = readU32be(lenBuf.constData());
+    const quint32 nameLen = readU32be(lenBuf);
     if (nameLen == 0 || nameLen > 65535) {
-        res.error = QStringLiteral("invalid entry name length");
-        return res;
+        res->error = QStringLiteral("invalid entry name length");
+        return false;
     }
     const QByteArray nameBytes = archive.read(nameLen);
     if (nameBytes.size() != qint64(nameLen)) {
-        res.error = QStringLiteral("truncated entry name");
-        return res;
+        res->error = QStringLiteral("truncated entry name");
+        return false;
     }
-    res.path = QString::fromUtf8(nameBytes);
-    QByteArray meta = archive.read(1 + 8 + 8 + 32);
-    if (meta.size() != 1 + 8 + 8 + 32) {
-        res.error = QStringLiteral("truncated entry metadata");
-        return res;
+    res->path = QString::fromUtf8(nameBytes);
+    char meta[1 + 8 + 8 + 32];
+    if (archive.read(meta, sizeof(meta)) != qint64(sizeof(meta))) {
+        res->error = QStringLiteral("truncated entry metadata");
+        return false;
     }
-    res.flags = quint8(meta.at(0));
-    res.rawSize = readU64be(meta.constData() + 1);
-    res.payloadSize = readU64be(meta.constData() + 9);
-    res.expectedSha = meta.mid(17, 32);
+    res->flags = quint8(meta[0]);
+    res->rawSize = readU64be(meta + 1);
+    res->payloadSize = readU64be(meta + 9);
+    res->expectedSha = QByteArray(meta + 17, 32);
+    return true;
+}
 
-    if (maxBytesLimit > 0 && res.rawSize > quint64(maxBytesLimit)) {
-        res.error = QStringLiteral("entry exceeds maximum allowed size");
-        return res;
-    }
-
-    EVP_MD_CTX* md = EVP_MD_CTX_new();
-    if (!md || EVP_DigestInit_ex(md, EVP_sha256(), nullptr) != 1) {
-        if (md) EVP_MD_CTX_free(md);
-        res.error = QStringLiteral("hash init failed");
-        return res;
+void readEntryPayload(QFile& archive, QIODevice* outDevice, qint64 maxBytesLimit,
+                      const std::atomic<bool>& cancelled, ArchiveCodec& codec, ReadEntryResult* res) {
+    if (maxBytesLimit > 0 && res->rawSize > quint64(maxBytesLimit)) {
+        res->error = QStringLiteral("entry exceeds maximum allowed size");
+        return;
     }
 
-    const bool compressed = (res.flags == 1);
-    z_stream zs{};
-    bool zOpen = false;
-    if (compressed) {
-        if (inflateInit(&zs) != Z_OK) {
-            EVP_MD_CTX_free(md);
-            res.error = QStringLiteral("decompress init failed");
-            return res;
-        }
-        zOpen = true;
+    if (!codec.resetHash()) {
+        res->error = QStringLiteral("hash init failed");
+        return;
     }
-    auto cleanup = [&]() {
-        if (zOpen) inflateEnd(&zs);
-        EVP_MD_CTX_free(md);
-    };
 
-    quint64 remaining = res.payloadSize;
+    const bool compressed = (res->flags == 1);
+    if (compressed && !codec.resetInflate()) {
+        res->error = QStringLiteral("decompress init failed");
+        return;
+    }
+
+    z_stream& zs = codec.inflateStream;
+    QByteArray& inBuf = codec.inBuf;
+    QByteArray& outBuf = codec.outBuf;
+
+    quint64 remaining = res->payloadSize;
     quint64 writtenRaw = 0;
-    QByteArray inBuf(kChunkBytes, Qt::Uninitialized);
-    QByteArray outBuf(kChunkBytes, Qt::Uninitialized);
     bool streamEnded = !compressed;
 
     while (remaining > 0) {
         if (cancelled.load()) {
-            cleanup();
-            res.error = QStringLiteral("cancelled");
-            return res;
+            res->error = QStringLiteral("cancelled");
+            return;
         }
         const qint64 toRead = qint64(qMin<quint64>(remaining, quint64(inBuf.size())));
         const qint64 n = archive.read(inBuf.data(), toRead);
         if (n <= 0) {
-            cleanup();
-            res.error = QStringLiteral("unexpected end of archive");
-            return res;
+            res->error = QStringLiteral("unexpected end of archive");
+            return;
         }
         remaining -= quint64(n);
 
         if (!compressed) {
             writtenRaw += quint64(n);
-            if (writtenRaw > res.rawSize) {
-                cleanup();
-                res.error = QStringLiteral("size mismatch");
-                return res;
+            if (writtenRaw > res->rawSize) {
+                res->error = QStringLiteral("size mismatch");
+                return;
             }
-            EVP_DigestUpdate(md, inBuf.constData(), size_t(n));
+            EVP_DigestUpdate(codec.md, inBuf.constData(), size_t(n));
             if (outDevice && outDevice->write(inBuf.constData(), n) != n) {
-                cleanup();
-                res.error = QStringLiteral("write failed");
-                return res;
+                res->error = QStringLiteral("write failed");
+                return;
             }
         } else {
             zs.next_in = reinterpret_cast<Bytef*>(inBuf.data());
@@ -427,23 +469,20 @@ ReadEntryResult readEntryToDevice(QFile& archive, QIODevice* outDevice, qint64 m
                 zs.avail_out = uInt(outBuf.size());
                 const int ret = inflate(&zs, Z_NO_FLUSH);
                 if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR || ret == Z_NEED_DICT) {
-                    cleanup();
-                    res.error = QStringLiteral("corrupt compressed stream");
-                    return res;
+                    res->error = QStringLiteral("corrupt compressed stream");
+                    return;
                 }
                 const qint64 produced = outBuf.size() - qint64(zs.avail_out);
                 if (produced > 0) {
                     writtenRaw += quint64(produced);
-                    if (writtenRaw > res.rawSize) {
-                        cleanup();
-                        res.error = QStringLiteral("decompressed size overflow");
-                        return res;
+                    if (writtenRaw > res->rawSize) {
+                        res->error = QStringLiteral("decompressed size overflow");
+                        return;
                     }
-                    EVP_DigestUpdate(md, outBuf.constData(), size_t(produced));
+                    EVP_DigestUpdate(codec.md, outBuf.constData(), size_t(produced));
                     if (outDevice && outDevice->write(outBuf.constData(), produced) != produced) {
-                        cleanup();
-                        res.error = QStringLiteral("write failed");
-                        return res;
+                        res->error = QStringLiteral("write failed");
+                        return;
                     }
                 }
                 if (ret == Z_STREAM_END) {
@@ -454,23 +493,29 @@ ReadEntryResult readEntryToDevice(QFile& archive, QIODevice* outDevice, qint64 m
         }
     }
 
-    if (!streamEnded || writtenRaw != res.rawSize) {
-        cleanup();
-        res.error = QStringLiteral("incomplete entry payload");
-        return res;
+    if (!streamEnded || writtenRaw != res->rawSize) {
+        res->error = QStringLiteral("incomplete entry payload");
+        return;
     }
 
     unsigned char digest[32]{};
     unsigned int dLen = 0;
-    EVP_DigestFinal_ex(md, digest, &dLen);
-    res.actualSha = QByteArray(reinterpret_cast<const char*>(digest), 32);
-    cleanup();
+    EVP_DigestFinal_ex(codec.md, digest, &dLen);
+    res->actualSha = QByteArray(reinterpret_cast<const char*>(digest), 32);
 
-    if (res.actualSha != res.expectedSha) {
-        res.error = QStringLiteral("checksum mismatch");
-        return res;
+    if (res->actualSha != res->expectedSha) {
+        res->error = QStringLiteral("checksum mismatch");
+        return;
     }
-    res.ok = true;
+    res->ok = true;
+}
+
+ReadEntryResult readEntryToDevice(QFile& archive, QIODevice* outDevice, qint64 maxBytesLimit,
+                                  const std::atomic<bool>& cancelled, ArchiveCodec& codec) {
+    ReadEntryResult res;
+    if (readEntryHeader(archive, &res)) {
+        readEntryPayload(archive, outDevice, maxBytesLimit, cancelled, codec, &res);
+    }
     return res;
 }
 
@@ -524,11 +569,11 @@ QString readBackupFooter(QFile& in, qint64* manifestOffset) {
 }
 
 QString readBackupManifest(QFile& in, qint64 offset, const QString& scratchPath, const QString& accountHash,
-                           const std::atomic<bool>& cancelled, BackupEntries* entries) {
+                           const std::atomic<bool>& cancelled, ArchiveCodec& codec, BackupEntries* entries) {
     QFile file(scratchPath);
     if (!file.open(QIODevice::ReadWrite | QIODevice::Truncate) || !in.seek(offset))
         return trText("Không đọc được bảng mô tả sao lưu.", "Couldn't read backup manifest.");
-    const ReadEntryResult entry = readEntryToDevice(in, &file, 32 * 1024 * 1024, cancelled);
+    const ReadEntryResult entry = readEntryToDevice(in, &file, 32 * 1024 * 1024, cancelled, codec);
     file.seek(0);
     const QByteArray raw = file.readAll();
     file.close();
@@ -546,24 +591,25 @@ QString readBackupManifest(QFile& in, qint64 offset, const QString& scratchPath,
 }
 
 QString extractBackupEntry(QFile& in, const QDir& dir, const BackupEntries& entries, const std::atomic<bool>& cancelled,
-                           qint64* budget) {
+                           qint64* budget, ArchiveCodec& codec) {
     const QString cancelText = trText("Đã hủy nhập dữ liệu.", "Import cancelled.");
     if (cancelled.load()) return cancelText;
-    const qint64 start = in.pos();
-    const QByteArray nameLength = in.read(4);
-    if (nameLength.size() != 4) return trText("Tệp sao lưu bị cắt cụt.", "Backup file is truncated.");
-    const quint32 length = readU32be(nameLength.constData());
-    const QString path = length > 0 && length <= 65535 ? QString::fromUtf8(in.read(length)) : QString();
-    if (!isSafeRelativePath(path))
+    ReadEntryResult read;
+    if (!readEntryHeader(in, &read)) {
+        if (read.error == QLatin1String("invalid entry name length")) {
+            return trText("Tệp sao lưu chứa đường dẫn không hợp lệ.", "Backup contains an unsafe path.");
+        }
+        return trText("Tệp sao lưu bị cắt cụt.", "Backup file is truncated.");
+    }
+    if (!isSafeRelativePath(read.path))
         return trText("Tệp sao lưu chứa đường dẫn không hợp lệ.", "Backup contains an unsafe path.");
-    in.seek(start);
 
-    const QString target = dir.filePath(path);
+    const QString target = dir.filePath(read.path);
     QDir().mkpath(QFileInfo(target).absolutePath());
     QFile file(target);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return trText("Không ghi được tệp giải nén tạm.", "Couldn't write extracted file.");
-    const ReadEntryResult read = readEntryToDevice(in, &file, std::max<qint64>(1, *budget), cancelled);
+    readEntryPayload(in, &file, std::max<qint64>(1, *budget), cancelled, codec, &read);
     file.close();
     *budget -= qint64(read.rawSize);
     const auto expected = entries.constFind(read.path);
@@ -582,15 +628,16 @@ QString unpackBackup(const QString& path, const QDir& dir, const QString& accoun
     qint64 manifestOffset = 0;
     QString error = readBackupFooter(in, &manifestOffset);
     if (!error.isEmpty()) return error;
+    ArchiveCodec codec;
     BackupEntries entries;
-    error = readBackupManifest(in, manifestOffset, dir.filePath(QStringLiteral("manifest.json")), accountHash, cancelled, &entries);
+    error = readBackupManifest(in, manifestOffset, dir.filePath(QStringLiteral("manifest.json")), accountHash, cancelled, codec, &entries);
     if (!error.isEmpty()) return error;
     if (!in.seek(sizeof(kMagic))) return trText("Không đọc lại được đầu tệp sao lưu.", "Couldn't rewind backup file.");
 
     qint64 budget = std::min<qint64>(qint64(32) << 30, std::max<qint64>(qint64(512) << 20, in.size() * 8));
     qsizetype extracted = 0;
     while (in.pos() < manifestOffset) {
-        error = extractBackupEntry(in, dir, entries, cancelled, &budget);
+        error = extractBackupEntry(in, dir, entries, cancelled, &budget, codec);
         if (!error.isEmpty()) return error;
         ++extracted;
         if (!entries.isEmpty()) report(kExtractShare * qreal(extracted) / qreal(entries.size()));
@@ -745,21 +792,24 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
     if (m_busy) return;
     QString resolved = normalizeLocalPath(destPath).trimmed();
     if (resolved.isEmpty()) return;
+    const auto lacksSpace = [&]() {
+        const bool snapshots = includeMessages || resolved.endsWith(QLatin1String(".zl.zip"), Qt::CaseInsensitive);
+        const qint64 messagesBytes = snapshots ? m_estimate.value(QStringLiteral("messagesBytes")).toLongLong() : 0;
+        const QString shortfall = spaceShortfall({
+            {Platform::StorageManager::privateTempDir(), messagesBytes},
+            {QFileInfo(resolved).absolutePath(), estimatedBytes(includeMessages, includePhotos, includeVideos, includeFiles, includeVoice)}});
+        if (shortfall.isEmpty()) return false;
+        finishState(shortfall);
+        emit exportFinished(false, resolved, shortfall);
+        return true;
+    };
     if (resolved.endsWith(QLatin1String(".zl.zip"), Qt::CaseInsensitive)) {
         const auto owner = m_offlineStore ? m_offlineStore->ownerUid() : QString();
         if (owner.isEmpty()) {
             emit exportFinished(false, resolved, trText("Hãy đăng nhập trước khi xuất dữ liệu.", "Please sign in before exporting."));
             return;
         }
-        const qint64 messagesBytes = m_estimate.value(QStringLiteral("messagesBytes")).toLongLong();
-        const QString shortfall = spaceShortfall({
-            {Platform::StorageManager::privateTempDir(), messagesBytes},
-            {QFileInfo(resolved).absolutePath(), estimatedBytes(includeMessages, includePhotos, includeVideos, includeFiles, includeVoice)}});
-        if (!shortfall.isEmpty()) {
-            finishState(shortfall);
-            emit exportFinished(false, resolved, shortfall);
-            return;
-        }
+        if (lacksSpace()) return;
         resolvePcKey(owner, true, [this, resolved, includeMessages, includePhotos, includeVideos, includeFiles, includeVoice]
                      (PcBackup::KeyPtr key, const QString& error) {
             if (!key) {
@@ -781,6 +831,7 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
         return;
     }
 
+    if (lacksSpace()) return;
     const Source source = currentSource();
     const bool withMessages = includeMessages && !source.storePath.isEmpty() && m_offlineStore->flushBatch();
     QSet<QString> kinds;
@@ -826,11 +877,15 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
             return;
         }
         int mediaCount = 0;
-        if (!kinds.isEmpty()) {
-            if (const auto archive = MediaArchive::openWorker(source.mediaDir)) {
-                if (archive->snapshotIndexTo(snapIdx)) items.append({QStringLiteral("media_index.db"), snapIdx});
-                mediaCount = collectMedia(archive->listEntries(kinds), source.mediaDir, hidden, &items);
+        int missingMedia = 0;
+        if (!kinds.isEmpty() && !source.mediaDir.isEmpty()) {
+            const auto archive = MediaArchive::openWorker(source.mediaDir);
+            if (!archive || !archive->snapshotIndexTo(snapIdx)) {
+                finish(false, trText("Không chụp được danh mục media.", "Cannot snapshot media index."));
+                return;
             }
+            items.append({QStringLiteral("media_index.db"), snapIdx});
+            mediaCount = collectMedia(archive->listEntries(kinds), source.mediaDir, hidden, &items, &missingMedia);
         }
         if (items.isEmpty()) {
             finish(false, trText("Không có dữ liệu phù hợp để xuất.", "There is no selected data to export."));
@@ -861,6 +916,7 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
                 QJsonArray manifestEntries;
                 qint64 totalBytes = 0;
                 bool failed = false;
+                ArchiveCodec codec;
 
                 for (int i = 0; i < items.size(); ++i) {
                     if (cancelFlag->load()) {
@@ -870,13 +926,18 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
                     }
                     const auto& item = items.at(i);
                     QFile src(item.srcPath);
+                    if (item.relPath.startsWith(QLatin1String("media/")) && !src.exists()) {
+                        --mediaCount;
+                        ++missingMedia;
+                        continue;
+                    }
                     if (!src.open(QIODevice::ReadOnly)) {
                         failMsg = trText("Không đọc được dữ liệu nguồn khi xuất.", "Couldn't read source data during export.");
                         failed = true;
                         break;
                     }
                     const StreamOut sr = writeEntryStream(out, item.relPath, src, shouldCompressPath(item.relPath),
-                                                          *cancelFlag);
+                                                          *cancelFlag, codec);
                     if (!sr.ok) {
                         failMsg = sr.error == QLatin1String("cancelled")
                                       ? trText("Đã hủy xuất dữ liệu.", "Export cancelled.")
@@ -926,13 +987,13 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
                     } manifestDev(manifestBytes);
 
                     const StreamOut mr = writeEntryStream(out, QStringLiteral("manifest.json"), manifestDev, true,
-                                                          *cancelFlag);
+                                                          *cancelFlag, codec);
                     if (!mr.ok) {
                         failMsg = trText("Không ghi được bảng mô tả sao lưu.", "Couldn't write backup manifest.");
                     } else if (out.write(u64be(quint64(manifestOffset))) != 8
                                || out.write(u32be(kFormatVersion)) != 4
                                || out.write(kFooterMagic, 4) != 4
-                               || !out.flush()) {
+                               || !syncToDisk(out)) {
                         failMsg = trText("Không hoàn tất được tệp sao lưu.", "Couldn't finalize backup file.");
                     } else {
                         ok = true;
@@ -942,16 +1003,21 @@ void DataTransfer::startExport(const QString& destPath, bool includeMessages, bo
             out.close();
         }
 
-        if (ok) {
-            QFile::remove(resolved);
-            if (!QFile::rename(partPath, resolved)) {
-                ok = false;
-                failMsg = trText("Không lưu được tệp sao lưu vào đích đã chọn.", "Couldn't move backup to target path.");
-            }
+        if (ok && !replaceFile(partPath, resolved)) {
+            ok = false;
+            failMsg = trText("Không lưu được tệp sao lưu vào đích đã chọn.", "Couldn't move backup to target path.");
         }
-        if (!ok) QFile::remove(partPath);
-
-        finish(ok, ok ? trText("Đã xuất dữ liệu thành công.", "Export completed successfully.") : failMsg);
+        if (!ok) {
+            QFile::remove(partPath);
+            finish(false, failMsg);
+            return;
+        }
+        QString status = trText("Đã xuất dữ liệu thành công.", "Export completed successfully.");
+        if (missingMedia > 0) {
+            status += QLatin1Char(' ') + trText("Bỏ qua %1 tệp đính kèm không còn trên máy.",
+                                               "Skipped %1 attachments no longer on this computer.").arg(missingMedia);
+        }
+        finish(true, status);
     });
 }
 
@@ -972,18 +1038,18 @@ void DataTransfer::startImport(const QString& srcPath) {
     }
 
     const bool pc = resolved.endsWith(QLatin1String(".zl.zip"), Qt::CaseInsensitive);
+    const auto owner = m_offlineStore ? m_offlineStore->ownerUid() : QString();
+    if (pc && owner.isEmpty()) {
+        emit importFinished(false, 0, 0, trText("Hãy đăng nhập trước khi nhập dữ liệu.", "Please sign in before importing data."));
+        return;
+    }
+    const QString shortfall = spaceShortfall({{Platform::StorageManager::privateTempDir(), 2 * QFileInfo(resolved).size()}});
+    if (!shortfall.isEmpty()) {
+        finishState(shortfall);
+        emit importFinished(false, 0, 0, shortfall);
+        return;
+    }
     if (pc) {
-        const auto owner = m_offlineStore ? m_offlineStore->ownerUid() : QString();
-        if (owner.isEmpty()) {
-            emit importFinished(false, 0, 0, trText("Hãy đăng nhập trước khi nhập dữ liệu.", "Please sign in before importing data."));
-            return;
-        }
-        const QString shortfall = spaceShortfall({{Platform::StorageManager::privateTempDir(), 2 * QFileInfo(resolved).size()}});
-        if (!shortfall.isEmpty()) {
-            finishState(shortfall);
-            emit importFinished(false, 0, 0, shortfall);
-            return;
-        }
         resolvePcKey(owner, false, [this, resolved, accHash](PcBackup::KeyPtr key, const QString& error) {
             if (!key) {
                 finishState(error);
@@ -1112,10 +1178,15 @@ DataTransfer::ImportOutcome DataTransfer::applyImport(const Source& target, cons
         attachments = merged.attachments;
     }
     const QString snapIdx = extracted.filePath(QStringLiteral("media_index.db"));
+    bool mediaComplete = true;
     if (archive && QFileInfo::exists(snapIdx))
-        out.mediaAdded = archive->mergeImportedMedia(extractedDir, snapIdx, &cancel, scaled(0.7, 0.25));
+        out.mediaAdded = archive->mergeImportedMedia(extractedDir, snapIdx, &cancel, scaled(0.7, 0.25), false, &mediaComplete);
     out.restored = restoreAttachments(store.get(), archive.get(), attachments, &cancel);
-    out.ok = !cancelled();
+    out.ok = !cancelled() && mediaComplete;
+    if (!mediaComplete) {
+        out.error = trText("Chưa nhập được tệp media. Hãy kiểm tra dung lượng trống rồi nhập lại tệp này.",
+                           "Couldn't import the media files. Check free disk space, then import this file again.");
+    }
     return out;
 }
 
@@ -1184,6 +1255,8 @@ QVector<ZaloOfflineStore::AttachmentCandidate> DataTransfer::restoreAttachments(
     const std::atomic<bool>* cancel) {
     QVector<ZaloOfflineStore::AttachmentCandidate> restored;
     if (!store || !archive) return restored;
+    constexpr int kRelinkRows = 200;
+    QVector<QPair<QString, QString>> relinked;
     auto archived = [archive](const QString& url) { return !url.isEmpty() && !archive->localPathForUrl(url).isEmpty(); };
     for (const auto& candidate : candidates) {
         if (cancel && cancel->load()) break;
@@ -1193,11 +1266,13 @@ QVector<ZaloOfflineStore::AttachmentCandidate> DataTransfer::restoreAttachments(
             : image && archived(candidate.mediaUrl) ? candidate.mediaUrl : QString();
         effective.mediaUrl = archived(candidate.mediaUrl) ? candidate.mediaUrl : image ? effective.href : QString();
         if (effective.href.isEmpty() && effective.mediaUrl.isEmpty()) continue;
-        archive->reassignMessage(candidate.importedId, candidate.messageId);
+        relinked.emplaceBack(candidate.importedId, candidate.messageId);
+        if (relinked.size() >= kRelinkRows) archive->reassignMessages(std::exchange(relinked, {}));
         const QString stored = candidate.storedHref.isEmpty() ? candidate.storedMediaUrl : candidate.storedHref;
         if (archived(stored)) continue;
         if (store->restoreAttachment(effective)) restored.append(effective);
     }
+    archive->reassignMessages(relinked);
     return restored;
 }
 

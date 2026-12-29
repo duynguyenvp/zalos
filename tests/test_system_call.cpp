@@ -1,6 +1,34 @@
 #include "test_system_support.h"
+#include "core/network/link_opener.h"
+#include "core/platform/system_tray.h"
+#include "core/call/call_wire.h"
+#include "multimedia_support.h"
+#include "core/network/zalo_crypto.h"
+#include "core/network/app_preferences.h"
+#include "core/platform/avatar_image_provider.h"
+#include "core/network/bank_accounts.h"
+#include "core/network/bank_catalog.h"
+#include "core/call/call_bridge.h"
+#include "core/call/call_capture.h"
+#include "core/call/camera_sender.h"
+#include "core/platform/desktop_notifications.h"
+#include "core/call/group_call_tiles.h"
+#include "core/call/h264_codec.h"
+#include "core/platform/icon_image_provider.h"
+#include "core/call/portal_screen_cast.h"
+#include "core/media/z_video_frame.h"
+#include <QProcess>
+#include <QProcessEnvironment>
+#include "core/network/reaction_board.h"
+#include "core/platform/render_profile.h"
+#include "core/network/zalo_session.h"
+#include "core/platform/theme_manager.h"
+#include "core/platform/ui_state.h"
+#include "core/network/zalo_api_client.h"
+#include "core/paint/drawn_item.h"
 #include "test_settle.h"
 #include "core/call/call_texts.h"
+#include "core/call/call_video_feed.h"
 #include "core/base/app_settings.h"
 #include "core/platform/text_utils.h"
 #include "core/platform/vulkan_probe.h"
@@ -163,9 +191,9 @@ private slots:
     void testCallBridgeDefersMediaDevices() {
         using Zalos::Core::Call::CallBridge;
         CallBridge bridge(nullptr);
-        QVERIFY(bridge.findChild<QMediaDevices*>() == nullptr);
+        QCOMPARE(bridge.devices()->revision(), 0);
         bridge.devices()->refresh();
-        QCOMPARE(bridge.findChild<QMediaDevices*>() != nullptr, Zalos::Core::Platform::MultimediaSupport::available());
+        QCOMPARE(bridge.devices()->revision(), 0);
     }
 
     void testCallDeviceHelpersMapSelection() {
@@ -351,6 +379,56 @@ private slots:
         QVERIFY(sess->queueCursorForTesting(603, 1).isNull());
     }
 
+    void testReplayedMessagesAreMarked() {
+        TestSupport::Ws::RawWsPeer peer([](TestSupport::Ws::RawWsPeer& p, const QByteArray& request) {
+            p.write(TestSupport::Ws::acceptResponse(request));
+        });
+        QVERIFY(peer.listening());
+        QNetworkAccessManager nam;
+        SessionCookieJar jar;
+        ZaloSession session(&nam, &jar);
+        session.setLoginInfoForTesting(QJsonObject{{"uid", "u-replay-me"}, {"zpw_ws", QJsonArray{peer.url(QStringLiteral("/")).toString()}}});
+        QStringList seen;
+        connect(&session, &ZaloSession::messagesReceived, &session, [&seen](const QJsonArray& m, bool isGroup, bool, bool replayed) {
+            seen << m.first().toObject().value("msgId").toString() + (isGroup ? "g" : "u") + (replayed ? "1" : "0");
+        });
+        const auto frame = [](int cmd, int subCmd, const QJsonObject& outer) {
+            QByteArray header(4, '\0');
+            header[0] = 1;
+            qToLittleEndian<quint16>(quint16(cmd), header.data() + 1);
+            header[3] = char(subCmd);
+            return header + QJsonDocument(outer).toJson(QJsonDocument::Compact);
+        };
+        const auto text = [](const QJsonObject& data) { return QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)); };
+        const auto put = [&](int cmd, const char* key, const char* id, bool more = false) {
+            QJsonObject data{{key, QJsonArray{QJsonObject{{"msgId", id}, {"msgType", "webchat"}}}}};
+            if (more) {
+                data.insert("more", 1);
+                data.insert("lastActionId", "800");
+            }
+            session.injectWsBinaryForTesting(frame(cmd, 0, {{"encrypt", 0}, {"data", text({{"data", data}})}}));
+        };
+
+        AppSettings::setQueueCursorsJson(QStringLiteral("u-replay-me"), QStringLiteral("{\"501_0\":\"700\",\"521_0\":\"700\"}"));
+        session.connectRealtime();
+        QTRY_VERIFY(peer.clientConnected());
+        QTRY_VERIFY(!peer.lastRequest().isEmpty());
+        QTest::qWait(30);
+        const QJsonObject queues{{"data", QJsonObject{{"qCmds", QJsonArray{QJsonObject{{"cmd", 501}, {"subCmd", 0}},
+                                                                          QJsonObject{{"cmd", 521}, {"subCmd", 0}}}}}}};
+        session.injectWsBinaryForTesting(frame(1, 1, {{"key", "fixture-key"}, {"encrypt", 0}, {"data", text(queues)}}));
+
+        put(501, "msgs", "1", true);
+        put(501, "msgs", "2");
+        put(501, "msgs", "3");
+        put(521, "groupMsgs", "4");
+        put(521, "groupMsgs", "5");
+        put(513, "msgs", "6");
+        put(570, "msgs", "7");
+        QTRY_COMPARE(seen.size(), 7);
+        QCOMPARE(seen, (QStringList{"1u1", "2u1", "3u0", "4g1", "5g0", "6u1", "7u0"}));
+    }
+
     void testRealtimeFramesReachTheRightListeners() {
         QStringList log;
         auto json = [](const QJsonValue& v) {
@@ -371,7 +449,7 @@ private slots:
         };
         on(&ZaloSession::realtimeStateChanged, [&](bool up) { return "state " + flag(up); });
         on(&ZaloSession::realtimeReplaced, [] { return QStringLiteral("replaced"); });
-        on(&ZaloSession::messagesReceived, [&](const QJsonArray& m, bool g, bool old) { return "messages " + flag(g) + flag(old) + " " + json(m); });
+        on(&ZaloSession::messagesReceived, [&](const QJsonArray& m, bool g, bool old, bool) { return "messages " + flag(g) + flag(old) + " " + json(m); });
         on(&ZaloSession::reactionsReceived, [&](const QJsonArray& r, bool g, bool live) { return "reactions " + flag(g) + flag(live) + " " + json(r); });
         on(&ZaloSession::typingReceived, [&](const QString& t, const QString& u, bool g) { return "typing " + t + " " + u + " " + flag(g); });
         on(&ZaloSession::seenReceived, [&](const QString& t, const QString& m, const QString& u, bool g) { return "seen " + t + " " + m + " " + u + " " + flag(g); });
@@ -774,13 +852,13 @@ private slots:
     }
 
     void testCameraSenderEncodesFrames() {
+        using Zalos::Core::Media::ZVideoFrame;
         if (!OpenH264::instance().available())
             QSKIP(qPrintable("OpenH264 unavailable: " + OpenH264::instance().unavailableReason()));
         auto makeFrame = [](int w, int h, int shade) {
-            QVideoFrame frame(QVideoFrameFormat(QSize(w, h), QVideoFrameFormat::Format_BGRA8888));
-            if (!frame.map(QVideoFrame::WriteOnly)) return QVideoFrame();
+            QImage img(w, h, QImage::Format_ARGB32);
             for (int y = 0; y < h; ++y) {
-                uchar* row = frame.bits(0) + y * frame.bytesPerLine(0);
+                uchar* row = img.scanLine(y);
                 for (int x = 0; x < w; ++x) {
                     row[x * 4 + 0] = uchar((x + shade) & 0xff);
                     row[x * 4 + 1] = uchar((y * 2) & 0xff);
@@ -788,8 +866,7 @@ private slots:
                     row[x * 4 + 3] = 0xff;
                 }
             }
-            frame.unmap();
-            return frame;
+            return ZVideoFrame::fromImage(img);
         };
         const QByteArray i420 = frameToI420(makeFrame(640, 480, 10), QSize(320, 180));
         QCOMPARE(i420.size(), 320 * 180 * 3 / 2);
@@ -800,12 +877,11 @@ private slots:
             }
             return false;
         };
-        auto makeYuvFrame = [](int w, int h, QVideoFrameFormat::PixelFormat fmt) {
-            QVideoFrame frame(QVideoFrameFormat(QSize(w, h), fmt));
-            if (!frame.map(QVideoFrame::WriteOnly)) return QVideoFrame();
+        auto makeYuvFrame = [](int w, int h, ZVideoFrame::PixelFormat fmt) {
+            ZVideoFrame frame(QSize(w, h), fmt);
             for (int r = 0; r < h; ++r) {
-                uchar* line = frame.bits(0) + r * frame.bytesPerLine(0);
-                if (fmt == QVideoFrameFormat::Format_YUYV) {
+                uchar* line = frame.writableBits(0) + r * frame.bytesPerLine(0);
+                if (fmt == ZVideoFrame::PixelFormat::YUYV) {
                     for (int c = 0; c < w; c += 2) {
                         line[c * 2 + 0] = uchar((r + c + 16) & 0xff);
                         line[c * 2 + 1] = 90;
@@ -816,25 +892,24 @@ private slots:
                     std::memset(line, uchar(64 + (r & 0x3f)), size_t(w));
                 }
             }
-            if (fmt == QVideoFrameFormat::Format_YUV420P) {
+            if (fmt == ZVideoFrame::PixelFormat::YUV420P) {
                 for (int r = 0; r < h / 2; ++r) {
-                    std::memset(frame.bits(1) + r * frame.bytesPerLine(1), 96, size_t(w / 2));
-                    std::memset(frame.bits(2) + r * frame.bytesPerLine(2), 144, size_t(w / 2));
+                    std::memset(frame.writableBits(1) + r * frame.bytesPerLine(1), 96, size_t(w / 2));
+                    std::memset(frame.writableBits(2) + r * frame.bytesPerLine(2), 144, size_t(w / 2));
                 }
-            } else if (fmt == QVideoFrameFormat::Format_NV12) {
+            } else if (fmt == ZVideoFrame::PixelFormat::NV12) {
                 for (int r = 0; r < h / 2; ++r) {
-                    uchar* uv = frame.bits(1) + r * frame.bytesPerLine(1);
+                    uchar* uv = frame.writableBits(1) + r * frame.bytesPerLine(1);
                     for (int c = 0; c < w / 2; ++c) {
                         uv[c * 2] = 96;
                         uv[c * 2 + 1] = 144;
                     }
                 }
             }
-            frame.unmap();
             return frame;
         };
-        for (const auto fmt : {QVideoFrameFormat::Format_YUV420P, QVideoFrameFormat::Format_NV12,
-                                QVideoFrameFormat::Format_YUYV}) {
+        for (const auto fmt : {ZVideoFrame::PixelFormat::YUV420P, ZVideoFrame::PixelFormat::NV12,
+                                ZVideoFrame::PixelFormat::YUYV}) {
             const QByteArray exact = frameToI420(makeYuvFrame(320, 180, fmt), QSize(320, 180));
             QCOMPARE(exact.size(), 320 * 180 * 3 / 2);
             QVERIFY(nonZeroBytes(exact));
@@ -878,7 +953,7 @@ private slots:
         H264Decoder decoder;
         QVERIFY(decoder.isOpen());
         bool damaged = false;
-        const QVideoFrame decoded = decoder.decode(units.first(), &damaged);
+        const ZVideoFrame decoded = decoder.decode(units.first(), &damaged);
         QVERIFY(!damaged);
         QVERIFY(decoded.isValid());
         QCOMPARE(decoded.size(), QSize(320, 180));
@@ -950,6 +1025,93 @@ private slots:
         QCOMPARE(tiles().last(), qMakePair(7001, 1280));
     }
 
+    void testVideoFeedHandsTheSourceOverInAnyOrder() {
+        CallBridge bridge(nullptr);
+        Zalos::Core::Media::ZVideoSink stageSink;
+        Zalos::Core::Media::ZVideoSink miniSink;
+        for (const int source : {int(CallVideoFeed::Peer), int(CallVideoFeed::Local), 7001}) {
+            CallVideoFeed stage;
+            stage.setCalls(&bridge);
+            stage.setSource(source);
+            QVERIFY(!stage.feeding());
+            stage.setSink(&stageSink);
+            QVERIFY(stage.feeding());
+
+            auto mini = std::make_unique<CallVideoFeed>();
+            mini->setCalls(&bridge);
+            mini->setSink(&miniSink);
+            mini->setSource(source);
+            QVERIFY(mini->feeding());
+            QVERIFY(!stage.feeding());
+            stage.setSink(nullptr);
+            QVERIFY2(mini->feeding(), "a late detach of the old view must leave the new one alone");
+
+            stage.setSink(&stageSink);
+            QVERIFY(stage.feeding());
+            mini.reset();
+            QVERIFY(stage.feeding());
+
+            mini = std::make_unique<CallVideoFeed>();
+            mini->setCalls(&bridge);
+            mini->setSource(source);
+            mini->setSink(&miniSink);
+            QVERIFY(mini->feeding());
+            mini.reset();
+            QVERIFY2(stage.feeding(), "closing the newer view must hand the source back");
+
+            stage.setSource(CallVideoFeed::None);
+            QVERIFY(!stage.feeding());
+        }
+    }
+
+    void testVideoFeedSwapsSourcesBetweenTwoTiles() {
+        CallBridge bridge(nullptr);
+        Zalos::Core::Media::ZVideoSink firstSink;
+        Zalos::Core::Media::ZVideoSink secondSink;
+        CallVideoFeed first;
+        CallVideoFeed second;
+        first.setCalls(&bridge);
+        second.setCalls(&bridge);
+        first.setSource(7001);
+        second.setSource(7002);
+        first.setSink(&firstSink);
+        second.setSink(&secondSink);
+        first.setSource(7002);
+        second.setSource(7001);
+        QVERIFY(first.feeding());
+        QVERIFY(second.feeding());
+    }
+
+    void testVideoFeedDebouncesTheTileWidth() {
+        CallBridge bridge(nullptr);
+        bridge.recordUiActionsForTesting();
+        const auto widths = [&bridge]() {
+            QList<QPair<int, int>> out;
+            for (const QJsonObject& action : bridge.sentUiActionsForTesting())
+                if (action.value("action").toString() == QLatin1String("tile"))
+                    out.append({action.value("src").toInt(), action.value("width").toInt()});
+            return out;
+        };
+        Zalos::Core::Media::ZVideoSink sink;
+        Zalos::Core::Media::ZVideoSink peerSink;
+        CallVideoFeed peer;
+        peer.setCalls(&bridge);
+        peer.setSource(CallVideoFeed::Peer);
+        peer.setSink(&peerSink);
+        peer.setPixelWidth(900);
+        CallVideoFeed feed;
+        feed.setCalls(&bridge);
+        feed.setSource(7001);
+        feed.setSink(&sink);
+        for (int width = 300; width <= 640; width += 20) feed.setPixelWidth(width);
+        QVERIFY(widths().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(widths(), (QList<QPair<int, int>>{{7001, 640}}), 3000);
+        feed.setSink(nullptr);
+        feed.setPixelWidth(320);
+        QTest::qWait(400);
+        QCOMPARE(widths().size(), 1);
+    }
+
     void testPeerVideoDecodeToSink() {
         using namespace Zalos::Core::Call;
         if (!CallBridge::videoSupported())
@@ -976,18 +1138,18 @@ private slots:
             H264Decoder decoder;
             QVERIFY(decoder.isOpen());
             bool damaged = true;
-            const QVideoFrame frame = decoder.decode(units.first().second, &damaged);
+            const Zalos::Core::Media::ZVideoFrame frame = decoder.decode(units.first().second, &damaged);
             QVERIFY(!damaged);
             QVERIFY(frame.isValid());
             QCOMPARE(frame.size(), size);
-            QCOMPARE(frame.pixelFormat(), QVideoFrameFormat::Format_YUV420P);
+            QCOMPARE(frame.pixelFormat(), Zalos::Core::Media::ZVideoFrame::PixelFormat::YUV420P);
         }
 
         ZaloClient client;
         auto* calls = client.calls();
-        QVideoSink sink;
+        Zalos::Core::Media::ZVideoSink sink;
         calls->setPeerVideoSink(&sink);
-        QSignalSpy sinkSpy(&sink, &QVideoSink::videoFrameChanged);
+        QSignalSpy sinkSpy(&sink, &Zalos::Core::Media::ZVideoSink::videoFrameChanged);
         QSignalSpy activeSpy(calls, &CallBridge::peerVideoChanged);
         calls->injectUiLineForTesting(R"({"type":"state","phase":"connected","video":true,"name":"Fixture","since":1})");
 
@@ -1006,6 +1168,26 @@ private slots:
         QVERIFY(calls->peerVideoActive());
         QVERIFY(activeSpy.count() >= 1);
 
+        Zalos::Core::Media::ZVideoSink overlaySink;
+        Zalos::Core::Media::ZVideoSink nextSink;
+        CallVideoFeed overlayFeed;
+        overlayFeed.setCalls(calls);
+        overlayFeed.setSource(CallVideoFeed::Peer);
+        overlayFeed.setSink(&overlaySink);
+        CallVideoFeed nextFeed;
+        nextFeed.setCalls(calls);
+        nextFeed.setSource(CallVideoFeed::Peer);
+        nextFeed.setSink(&nextSink);
+        overlayFeed.setSink(nullptr);
+        QByteArray again;
+        for (const auto& u : units)
+            again += QByteArray(R"({"type":"video","key":)") + (u.first ? "true" : "false")
+                     + R"(,"codec":"avc1.42E01E","bin":)" + QByteArray::number(u.second.size()) + "}\n" + u.second;
+        calls->injectUiBytesForTesting(again);
+        QTRY_VERIFY_WITH_TIMEOUT(nextSink.videoFrame().isValid(), 5000);
+        QVERIFY(!overlaySink.videoFrame().isValid());
+        calls->setPeerVideoSink(&sink);
+
         calls->injectUiLineForTesting(R"({"type":"close"})");
         calls->hangup();
         QVERIFY(!calls->peerVideoActive());
@@ -1021,12 +1203,12 @@ private slots:
             QVERIFY(f.open(QIODevice::WriteOnly));
             f.write("{}");
         }
-        QCOMPARE(ZaloClient::forwardableLocalPath(QUrl::fromLocalFile(secretPath).toString()), QFileInfo(secretPath).absoluteFilePath());
-        QCOMPARE(ZaloClient::forwardableLocalPath(secretPath), QFileInfo(secretPath).absoluteFilePath());
-        QVERIFY(ZaloClient::forwardableLocalPath(QStringLiteral("fixture-secret.json")).isEmpty());
-        QVERIFY(ZaloClient::forwardableLocalPath(dir.path()).isEmpty());
-        QVERIFY(ZaloClient::forwardableLocalPath(dir.filePath(QStringLiteral("missing.json"))).isEmpty());
-        QVERIFY(ZaloClient::forwardableLocalPath(QStringLiteral("https://f.invalid/a.png")).isEmpty());
+        QCOMPARE(LinkOpener::forwardableLocalPath(QUrl::fromLocalFile(secretPath).toString()), QFileInfo(secretPath).absoluteFilePath());
+        QCOMPARE(LinkOpener::forwardableLocalPath(secretPath), QFileInfo(secretPath).absoluteFilePath());
+        QVERIFY(LinkOpener::forwardableLocalPath(QStringLiteral("fixture-secret.json")).isEmpty());
+        QVERIFY(LinkOpener::forwardableLocalPath(dir.path()).isEmpty());
+        QVERIFY(LinkOpener::forwardableLocalPath(dir.filePath(QStringLiteral("missing.json"))).isEmpty());
+        QVERIFY(LinkOpener::forwardableLocalPath(QStringLiteral("https://f.invalid/a.png")).isEmpty());
 
         TestSupport::LoopbackApi api([](const TestSupport::LoopbackApi::Request&) {
             return TestSupport::jsonEnvelope(0, QJsonObject{{"msgId", "9901"}});
@@ -1154,7 +1336,7 @@ private slots:
     }
 
     void testBankCardAndScreenShare() {
-        QCOMPARE(ZaloClient::bankShortNameForBin(970436), QStringLiteral("Vietcombank"));
+        QCOMPARE(BankCatalog::shortNameForBin(970436), QStringLiteral("Vietcombank"));
 
         ZaloClient client;
         client.setLoggedInForTesting(true);
@@ -1345,8 +1527,8 @@ private slots:
                 QVERIFY(QTest::qWaitForWindowExposed(&win));
 
                 Zalos::Core::Call::CameraSender liveSender;
-                QVideoSink previewSink;
-                QSignalSpy previewSpy(&previewSink, &QVideoSink::videoFrameChanged);
+                Zalos::Core::Media::ZVideoSink previewSink;
+                QSignalSpy previewSpy(&previewSink, &Zalos::Core::Media::ZVideoSink::videoFrameChanged);
                 QSignalSpy liveEncSpy(&liveSender, &Zalos::Core::Call::CameraSender::frameEncoded);
                 liveSender.setPreviewSink(&previewSink);
                 liveSender.setEncodingEnabled(true);
@@ -1354,13 +1536,13 @@ private slots:
                 QTRY_VERIFY_WITH_TIMEOUT(previewSpy.count() >= 1 && liveEncSpy.count() >= 1, 2000);
                 QCOMPARE(liveEncSpy.first().at(0).toBool(), true);
                 liveSender.stop();
-                QCOMPARE(previewSpy.last().at(0).value<QVideoFrame>().isValid(), false);
+                QCOMPARE(previewSpy.last().at(0).value<Zalos::Core::Media::ZVideoFrame>().isValid(), false);
                 const auto framesAfterStop = previewSpy.count();
                 QVERIFY(liveSender.startScreen());
                 liveSender.stop();
                 QTest::qWait(150);
                 for (auto i = framesAfterStop; i < previewSpy.count(); ++i)
-                    QVERIFY(!previewSpy.at(i).at(0).value<QVideoFrame>().isValid());
+                    QVERIFY(!previewSpy.at(i).at(0).value<Zalos::Core::Media::ZVideoFrame>().isValid());
             }
         }
 
@@ -1438,8 +1620,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(sentSpy.count(), 1, 1000);
         QCOMPARE(sentSpy.at(0).at(0).toString(), QStringLiteral("dang goi"));
 
-        auto* expandBtn = window->findChild<QQuickItem*>(QStringLiteral("callExpandBtn"));
-        QVERIFY(expandBtn != nullptr);
+        QQuickItem* expandBtn = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((expandBtn = window->findChild<QQuickItem*>(QStringLiteral("callExpandBtn"))) != nullptr, 1000);
         const QPoint expCenter = expandBtn->mapToScene(QPointF(expandBtn->width() / 2.0, expandBtn->height() / 2.0)).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, expCenter);
         QTRY_VERIFY_WITH_TIMEOUT(!overlay->property("minimized").toBool(), 1000);
@@ -1490,13 +1672,13 @@ private slots:
         QCOMPARE(calls->devices()->micVolume(), 82);
         QCOMPARE(calls->devices()->micLevel(), 6);
         auto* settingsBtn = window->findChild<QQuickItem*>(QStringLiteral("callSettingsBtn"));
-        auto* deviceMenu = window->findChild<QQuickItem*>(QStringLiteral("callDeviceMenu"));
-        QVERIFY(settingsBtn && deviceMenu);
+        QVERIFY(settingsBtn != nullptr);
+        QVERIFY(window->findChild<QQuickItem*>(QStringLiteral("callDeviceMenu")) == nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(settingsBtn->isVisible(), 1000);
-        QCOMPARE(deviceMenu->isVisible(), false);
         const QPoint settingsCenter = settingsBtn->mapToScene(QPointF(settingsBtn->width() / 2.0, settingsBtn->height() / 2.0)).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, settingsCenter);
-        QTRY_VERIFY_WITH_TIMEOUT(deviceMenu->isVisible(), 1000);
+        QQuickItem* deviceMenu = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((deviceMenu = window->findChild<QQuickItem*>(QStringLiteral("callDeviceMenu"))) != nullptr && deviceMenu->isVisible(), 1000);
         calls->devices()->setMicVolume(65);
         QCOMPARE(calls->devices()->micVolume(), 65);
         calls->devices()->selectAudioDevice(QStringLiteral("mic"), QStringLiteral("test_mic_id"));
@@ -1909,6 +2091,23 @@ private slots:
         QCOMPARE(callNoticeText(QStringLiteral("connected"), {}, false), QString());
     }
 
+    void testRingingStopsOnceTheCallHasFailed() {
+        CallBridge bridge(nullptr);
+        QCOMPARE(bridge.ringKind(), QString());
+        bridge.injectUiLineForTesting(R"({"type":"state","phase":"incoming","name":"Peer"})");
+        QCOMPARE(bridge.ringKind(), QStringLiteral("ringtone"));
+        for (const char* ringing : {"", "ringing", "groupRinging"}) {
+            bridge.injectUiLineForTesting(QByteArray(R"({"type":"state","phase":"outgoing","group":true,"statusCode":")") + ringing + "\"}");
+            QCOMPARE(bridge.ringKind(), QStringLiteral("ringback"));
+        }
+        for (const char* failed : {"groupCallFailed", "groupCallFailedReason", "groupJoinRejected", "callFailed", "serverUnreachable"}) {
+            bridge.injectUiLineForTesting(QByteArray(R"({"type":"state","phase":"outgoing","group":true,"statusCode":")") + failed + "\"}");
+            QVERIFY2(bridge.ringKind().isEmpty(), failed);
+        }
+        bridge.injectUiLineForTesting(R"({"type":"state","phase":"connected","name":"Peer"})");
+        QCOMPARE(bridge.ringKind(), QString());
+    }
+
     void testCallTextsFollowStateAndLanguage() {
         CallBridge bridge(nullptr);
         bridge.injectUiLineForTesting(R"({"type":"state","phase":"outgoing","name":"Peer"})");
@@ -1948,6 +2147,51 @@ private slots:
         QCOMPARE(texts.phaseText(), QStringLiteral("Call ended · 01:05"));
         texts.setCalls(nullptr);
         QCOMPARE(texts.phaseText(), QString());
+    }
+
+    void testCallVideoNoteNamesTheFirstTrouble() {
+        const auto note = [](const char* error, bool codecMissing, bool video, bool noCamera, bool sharing) {
+            return callVideoNoteText({QString::fromLatin1(error), codecMissing, video, noCamera, sharing}, true);
+        };
+        QCOMPARE(note("", false, true, false, false), QString());
+        QCOMPARE(note("", true, false, false, false), QString());
+        QVERIFY(note("", true, true, true, false).startsWith(QStringLiteral("OpenH264 is not installed")));
+        QVERIFY(note("", true, false, false, true).startsWith(QStringLiteral("OpenH264 is not installed")));
+        QCOMPARE(note("no_screen", false, true, true, false), QStringLiteral("No screen found to share."));
+        const QString noCamera = QStringLiteral("No camera found: the other person only hears you.");
+        QCOMPARE(note("", false, true, true, false), noCamera);
+        QCOMPARE(note("no_camera", false, true, false, false), noCamera);
+        QCOMPARE(note("no_camera", false, false, false, false), QString());
+        QCOMPARE(note("screen_capture_unavailable", false, false, false, false),
+                 QStringLiteral("Screen sharing isn't available on this computer, so nothing is shared."));
+        QCOMPARE(note("no_encoder", false, true, false, false), QString());
+        QCOMPARE(note("camera_busy", false, true, false, false), QStringLiteral("Couldn't open the camera. Another app may be using it."));
+        QCOMPARE(callVideoNoteText({QStringLiteral("no_screen"), false, true, false, false}, false),
+                 QStringLiteral("Không tìm thấy màn hình để chia sẻ."));
+    }
+
+    void testCallDurationRunsOnlyWhileConnected() {
+        CallBridge bridge(nullptr);
+        CallTexts texts;
+        texts.setCalls(&bridge);
+        const auto state = [&bridge](const char* phase, qint64 since) {
+            const QJsonObject line{{"type", "state"}, {"name", "Peer"}, {"phase", phase}, {"since", since}};
+            bridge.injectUiLineForTesting(QJsonDocument(line).toJson(QJsonDocument::Compact));
+        };
+        state("outgoing", 0);
+        QCOMPARE(texts.durationText(), QString());
+        state("connected", QDateTime::currentMSecsSinceEpoch() - 65200);
+        QCOMPARE(texts.durationText(), QStringLiteral("01:05"));
+        QTRY_COMPARE_WITH_TIMEOUT(texts.durationText(), QStringLiteral("01:06"), 3000);
+
+        texts.setTicking(false);
+        const QString paused = texts.durationText();
+        QTest::qWait(1200);
+        QCOMPARE(texts.durationText(), paused);
+        texts.setTicking(true);
+        QVERIFY(texts.durationText() != paused);
+        bridge.injectUiLineForTesting(R"({"type":"close"})");
+        QCOMPARE(texts.durationText(), QString());
     }
 
     void testCallAndShortcutTextsSwitchLanguageAtOnce() {
@@ -2070,15 +2314,28 @@ private slots:
     }
 
     void testVideoFramesConvertTheSameWay() {
-        const auto frameOf = [](QSize size, QVideoFrameFormat::PixelFormat format) {
-            QVideoFrame frame(QVideoFrameFormat(size, format));
-            if (!frame.map(QVideoFrame::WriteOnly)) return QVideoFrame();
-            for (int plane = 0; plane < frame.planeCount(); ++plane) {
-                uchar* bits = frame.bits(plane);
-                for (int i = 0; i < frame.mappedBytes(plane); ++i) bits[i] = uchar((i * 31 + (i >> 7) * 17 + plane * 53) & 0xff);
+        using Zalos::Core::Media::ZVideoFrame;
+        const auto frameOf = [](QSize size, ZVideoFrame::PixelFormat format) {
+            ZVideoFrame frame(size, format);
+            const int planes = format == ZVideoFrame::PixelFormat::YUV420P ? 3
+                             : format == ZVideoFrame::PixelFormat::NV12 ? 2 : 1;
+            for (int plane = 0; plane < planes; ++plane) {
+                uchar* bits = frame.writableBits(plane);
+                const int rows = (plane == 0 || (format != ZVideoFrame::PixelFormat::YUV420P && format != ZVideoFrame::PixelFormat::NV12))
+                                     ? size.height() : (size.height() + 1) / 2;
+                const int bytes = frame.bytesPerLine(plane) * rows;
+                for (int i = 0; i < bytes; ++i) bits[i] = uchar((i * 31 + (i >> 7) * 17 + plane * 53) & 0xff);
             }
-            frame.unmap();
             return frame;
+        };
+        const auto fmtName = [](ZVideoFrame::PixelFormat format) {
+            switch (format) {
+            case ZVideoFrame::PixelFormat::YUV420P: return QStringLiteral("YUV420P");
+            case ZVideoFrame::PixelFormat::NV12: return QStringLiteral("NV12");
+            case ZVideoFrame::PixelFormat::YUYV: return QStringLiteral("YUYV");
+            case ZVideoFrame::PixelFormat::UYVY: return QStringLiteral("UYVY");
+            default: return QStringLiteral("Invalid");
+            }
         };
         QStringList lines;
         const auto note = [&lines](const QString& name, QSize from, const QByteArray& out) {
@@ -2090,12 +2347,12 @@ private slots:
             for (int row = 0; row < from.height(); ++row)
                 for (int col = 0; col < from.width(); ++col) image.setPixel(col, row, qRgb((col * 7 + row) & 255, (row * 5) & 255, (col ^ row) & 255));
             note(QStringLiteral("rgb"), from, imageToI420(image, QSize(320, 180)));
-            for (const auto format : {QVideoFrameFormat::Format_YUV420P, QVideoFrameFormat::Format_NV12, QVideoFrameFormat::Format_YUYV,
-                                      QVideoFrameFormat::Format_UYVY})
-                note(QVideoFrameFormat::pixelFormatToString(format), from, frameToI420(frameOf(from, format), QSize(320, 180)));
+            for (const auto format : {ZVideoFrame::PixelFormat::YUV420P, ZVideoFrame::PixelFormat::NV12,
+                                      ZVideoFrame::PixelFormat::YUYV, ZVideoFrame::PixelFormat::UYVY})
+                note(fmtName(format), from, frameToI420(frameOf(from, format), QSize(320, 180)));
         }
-        QVERIFY(frameToI420(QVideoFrame(), QSize(320, 180)).isEmpty());
-        QVERIFY(frameToI420(frameOf(QSize(320, 180), QVideoFrameFormat::Format_NV12), QSize(0, 180)).isEmpty());
+        QVERIFY(frameToI420(ZVideoFrame(), QSize(320, 180)).isEmpty());
+        QVERIFY(frameToI420(frameOf(QSize(320, 180), ZVideoFrame::PixelFormat::NV12), QSize(0, 180)).isEmpty());
         QFile expected(QStringLiteral(ZALOS_SOURCE_DIR "/tests/data/video_frames.txt"));
         QVERIFY(expected.open(QIODevice::ReadOnly));
         const QStringList recorded = QString::fromUtf8(expected.readAll()).trimmed().split(QLatin1Char('\n'));
@@ -2254,6 +2511,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT((secondCard = findVisual(picker, QStringLiteral("screenSourceCard_screen:1"))) != nullptr
                                      && secondCard->x() > 100.0 && secondCard->width() > 0.0,
                                  1000);
+        QCOMPARE(calls->capture()->findChildren<CallScreenSourceView*>().size(), multi.size());
         auto* shareBtn = window->findChild<QQuickItem*>(QStringLiteral("callScreenPickerShareBtn"));
         QVERIFY(secondCard && shareBtn);
         const QPoint cardCenter = secondCard->mapToScene(QPointF(secondCard->width() / 2.0, secondCard->height() / 2.0)).toPoint();
@@ -2263,6 +2521,7 @@ private slots:
         const QPoint shareCenter = shareBtn->mapToScene(QPointF(shareBtn->width() / 2.0, shareBtn->height() / 2.0)).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, shareCenter);
         QTRY_VERIFY_WITH_TIMEOUT(!calls->capture()->screenPickerOpen(), 1000);
+        QTRY_VERIFY2(calls->capture()->findChildren<CallScreenSourceView*>().isEmpty(), "closing the picker must free its previews");
         calls->hangup();
     }
 
@@ -2304,6 +2563,23 @@ private slots:
         QCOMPARE(args.at(1).toBool(), true);
         QCOMPARE(args.at(2).toInt(), 0);
         QCOMPARE(args.at(4).toBool(), true);
+    }
+
+    void testCallBridgeShutdownCleansVideoThread() {
+        CallBridge bridge(nullptr);
+        QVERIFY(bridge.findChild<QThread*>() == nullptr);
+        if (!CallBridge::videoSupported()) {
+            bridge.shutdown();
+            QVERIFY(!bridge.peerVideoActive());
+            return;
+        }
+        QByteArray frame(R"({"type":"video","key":true,"codec":"avc1.42E01E","bin":4})");
+        frame.append("\n\x00\x00\x00\x01", 5);
+        bridge.injectUiBytesForTesting(frame);
+        QVERIFY(bridge.findChild<QThread*>() != nullptr);
+        bridge.shutdown();
+        QVERIFY(bridge.findChild<QThread*>() == nullptr);
+        QVERIFY(!bridge.peerVideoActive());
     }
 
 };

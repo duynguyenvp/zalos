@@ -139,6 +139,7 @@ void PressableItem::itemChange(ItemChange change, const ItemChangeData& value) {
         break;
     case ItemActiveFocusHasChanged:
         stateChanged();
+        repaintBack();
         break;
     default:
         break;
@@ -146,6 +147,8 @@ void PressableItem::itemChange(ItemChange change, const ItemChangeData& value) {
 }
 
 void PressableItem::paintBack(QSGNode*, qreal) const {}
+
+void PressableItem::patchBack(QSGNode*) const {}
 
 void PressableItem::paintFront(QSGNode*, qreal) const {}
 
@@ -164,10 +167,12 @@ QSGNode* PressableItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) 
     }
     const qreal dpr = ScenePaint::pixelRatio(this);
     if (m_backDirty) {
-        auto* layer = new QSGNode;
+        auto* layer = new QSGTransformNode;
         paintBack(layer, dpr);
         replaceLayer(root, root->back, layer, true);
         m_backDirty = false;
+    } else if (root->back) {
+        patchBack(root->back);
     }
     if (m_frontDirty) {
         auto* layer = new QSGNode;

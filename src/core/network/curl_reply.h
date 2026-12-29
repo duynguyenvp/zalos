@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QUrl>
 
+#include <deque>
 #include <functional>
 #include <memory>
 
@@ -39,6 +40,7 @@ protected:
     qint64 writeData(const char*, qint64) override { return -1; }
 
 private:
+    friend struct CurlReplyShared;
     friend struct CurlReplyWorker;
 
     struct Head {
@@ -50,6 +52,7 @@ private:
     void startHop(const QUrl& url);
     void handleHead(int hop, const Head& head);
     void handleData(int hop, const QByteArray& chunk);
+    void handleDataBatch(int hop, const QList<QByteArray>& chunks);
     void handleDone(int hop, const Curl::Result& result);
     void followRedirect();
     void continueApprovedRedirect();
@@ -62,7 +65,9 @@ private:
     std::shared_ptr<CurlReplyShared> m_shared;
     QPointer<QNetworkCookieJar> m_jar;
     UrlCheck m_allowUrl;
-    QByteArray m_buffer;
+    std::deque<QByteArray> m_chunks;
+    qsizetype m_chunkOffset{0};
+    qint64 m_bufferedBytes{0};
     QUrl m_pendingRedirect;
     int m_hop{0};
     int m_redirectsLeft{50};

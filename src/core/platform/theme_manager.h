@@ -17,7 +17,9 @@ class QJSEngine;
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#ifdef ZALOS_PLATFORM_LINUX
 #include <QDBusVariant>
+#endif
 #include <QFileSystemWatcher>
 #include <QTimer>
 
@@ -70,7 +72,6 @@ class ThemeManager : public QObject {
     Q_PROPERTY(QColor railHoverClearColor READ railHoverClearColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor selectedColor READ selectedColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor pinnedColor READ pinnedColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor pinnedHoverColor READ pinnedHoverColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor pinBarColor READ pinBarColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor inputFillColor READ inputFillColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor inputFillHoverColor READ inputFillHoverColor NOTIFY themeColorsChanged FINAL)
@@ -87,15 +88,6 @@ class ThemeManager : public QObject {
     Q_PROPERTY(QColor buttonTextColor READ buttonTextColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor selectionTextColor READ selectionTextColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(bool systemButtonStyle READ hasSystemButtonColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor disabledButtonFillColor READ disabledButtonFillColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor disabledButtonTextColor READ disabledButtonTextColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor secondaryButtonFillColor READ secondaryButtonFillColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor secondaryButtonHoverColor READ secondaryButtonHoverColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor secondaryButtonBorderColor READ secondaryButtonBorderColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor secondaryButtonTextColor READ secondaryButtonTextColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor tonalButtonFillColor READ tonalButtonFillColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor tonalButtonHoverColor READ tonalButtonHoverColor NOTIFY themeColorsChanged FINAL)
-    Q_PROPERTY(QColor tonalButtonTextColor READ tonalButtonTextColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor linkColor READ linkColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor focusRingColor READ focusRingColor NOTIFY themeColorsChanged FINAL)
     Q_PROPERTY(QColor badgeColor READ badgeColor NOTIFY themeColorsChanged FINAL)
@@ -399,7 +391,9 @@ public slots:
     void detectGnomeOrPortalTheme();
     void detectSystemAccentColor();
     void onPortalSettingChanged(const QString& ns, const QString& key);
+#ifdef ZALOS_PLATFORM_LINUX
     void onPortalSettingChanged(const QString& ns, const QString& key, const QDBusVariant& value);
+#endif
 
 private:
     void initSystemThemeDetection();

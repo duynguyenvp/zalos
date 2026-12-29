@@ -5,7 +5,6 @@ import Zalos
 
 RowLayout {
     id: profileFooter
-    required property bool isEditing
     signal reportRequested()
     signal blockRequested()
     signal unfriendRequested()
@@ -70,8 +69,6 @@ RowLayout {
         }
     }
 
-    visible: !profileFooter.isEditing && !ZaloClient.profile.isSelf
-    Layout.fillWidth: true
     spacing: Theme.dp(6)
 
     ProfileFooterButton {

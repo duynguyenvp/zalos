@@ -10,7 +10,6 @@
 
 #include "call_views.h"
 
-class QMediaDevices;
 class QTimer;
 
 namespace Zalos::Core::Call {
@@ -79,7 +78,6 @@ private:
     bool m_scanning{false};
     bool m_cached{false};
     int m_revision{0};
-    QMediaDevices* m_mediaDevices{nullptr};
     QString m_selectedMicId;
     QString m_selectedSpeakerId;
     QString m_selectedCameraId;

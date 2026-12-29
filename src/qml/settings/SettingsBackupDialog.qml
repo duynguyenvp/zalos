@@ -1,16 +1,15 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZDialog {
     id: root
     objectName: "backupDialog"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     x: root.parent ? Math.round((root.parent.width - root.width) / 2) : 0
     y: Math.round((root.overlayHeight - root.height) / 2)
-    width: Math.round(Math.min(Theme.dp(564), T.Overlay.overlay.width - Theme.dp(32)))
+    width: Math.round(Math.min(Theme.dp(564), ZOverlay.overlay.width - Theme.dp(32)))
     title: I18n.t("Sao lưu dữ liệu", "Back up data")
     contentSpacing: Theme.dp(12)
 
@@ -224,7 +223,7 @@ ZDialog {
                 contentHeight: stepColumn.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+                ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
 
                 ColumnLayout {
                     id: stepColumn

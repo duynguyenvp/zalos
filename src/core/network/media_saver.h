@@ -19,6 +19,7 @@ class MediaSaver : public SessionService {
 public:
     struct Hooks : ServiceHooks {
         std::function<QStringList(const QString& msgId)> albumUrls;
+        std::function<QVariantList(const QStringList& msgIds)> messageItems;
         std::function<QString()> conversationName;
     };
     struct PhotoExport {
@@ -34,7 +35,8 @@ public:
     Q_INVOKABLE void saveMedia(const QString& url, const QString& destinationFileUrl);
     Q_INVOKABLE void savePhoto(const QString& url, const QString& destinationFileUrl);
     Q_INVOKABLE void saveAlbum(const QString& msgId);
-    Q_INVOKABLE void saveBatch(const QVariantList& items);
+    Q_INVOKABLE bool saveMessages(const QStringList& msgIds);
+    Q_INVOKABLE bool saveBatch(const QVariantList& items);
     Q_INVOKABLE void copyImage(const QString& url);
     Q_INVOKABLE QString mediaSaveUrl(const QString& url) const;
     Q_INVOKABLE QString photoSaveUrl(const QString& url) const;

@@ -42,14 +42,14 @@ struct ConversationMenuStateForeign {
     Q_GADGET
     QML_FOREIGN(Zalos::Core::Views::ConversationMenuState)
     QML_NAMED_ELEMENT(ConversationMenuState)
-    QML_UNCREATABLE("Read it from ZaloClient.menuStateOf")
+    QML_UNCREATABLE("Read it from ZaloClient.conversationActions.menuStateOf")
 };
 
 struct ConversationBulkStateForeign {
     Q_GADGET
     QML_FOREIGN(Zalos::Core::Views::ConversationBulkState)
     QML_NAMED_ELEMENT(ConversationBulkState)
-    QML_UNCREATABLE("Read it from ZaloClient.bulkStateOf")
+    QML_UNCREATABLE("Read it from ZaloClient.conversationActions.bulkStateOf")
 };
 
 struct ShortcutKeysViewForeign {
@@ -106,6 +106,12 @@ struct BankHintsViewForeign {
     Q_GADGET
     QML_FOREIGN(Zalos::Core::Views::BankHintsView)
     QML_NAMED_ELEMENT(BankHintsView)
+};
+
+struct BankAccountDraftForeign {
+    Q_GADGET
+    QML_FOREIGN(Zalos::Core::Views::BankAccountDraft)
+    QML_NAMED_ELEMENT(BankAccountDraft)
 };
 
 struct BankSearchViewForeign {
@@ -258,19 +264,6 @@ struct ImageViewerEntryForeign {
     QML_FOREIGN(Zalos::Core::Views::ImageViewerEntry)
     QML_NAMED_ELEMENT(ImageViewerEntry)
     QML_UNCREATABLE("Read it from ImageViewerEntries.items")
-};
-
-struct AnnotationStrokesForeign {
-    Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::AnnotationStrokes)
-    QML_NAMED_ELEMENT(AnnotationStrokes)
-};
-
-struct AnnotationStrokeForeign {
-    Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::AnnotationStroke)
-    QML_NAMED_ELEMENT(AnnotationStroke)
-    QML_UNCREATABLE("Read it from AnnotationStrokes.at()")
 };
 
 struct PinImageViewForeign {
@@ -443,6 +436,12 @@ struct FormatStateViewForeign {
     QML_NAMED_ELEMENT(FormatStateView)
 };
 
+struct SharedPreviewModelForeign {
+    Q_GADGET
+    QML_FOREIGN(Zalos::Core::Views::SharedPreviewModel)
+    QML_ANONYMOUS
+};
+
 struct ConversationInfoViewForeign {
     Q_GADGET
     QML_FOREIGN(Zalos::Core::Views::ConversationInfoView)
@@ -455,28 +454,10 @@ struct MemberViewForeign {
     QML_NAMED_ELEMENT(MemberView)
 };
 
-struct SharedMediaViewForeign {
-    Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::SharedMediaView)
-    QML_NAMED_ELEMENT(SharedMediaView)
-};
-
-struct SharedLinkViewForeign {
-    Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::SharedLinkView)
-    QML_NAMED_ELEMENT(SharedLinkView)
-};
-
 struct CloudSummaryViewForeign {
     Q_GADGET
     QML_FOREIGN(Zalos::Core::Views::CloudSummaryView)
     QML_NAMED_ELEMENT(CloudSummaryView)
-};
-
-struct CloudItemViewForeign {
-    Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::CloudItemView)
-    QML_NAMED_ELEMENT(CloudItemView)
 };
 
 struct PollRefViewForeign {
@@ -491,16 +472,10 @@ struct ChatControllerForeign {
     QML_ANONYMOUS
 };
 
-struct MediaRunCellForeign {
+struct MediaRunCellModelForeign {
     Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::MediaRunCell)
-    QML_VALUE_TYPE(mediaRunCell)
-};
-
-struct MediaRunLayoutForeign {
-    Q_GADGET
-    QML_FOREIGN(Zalos::Core::Views::MediaRunLayout)
-    QML_VALUE_TYPE(mediaRunLayout)
+    QML_FOREIGN(Zalos::Core::Views::MediaRunCellModel)
+    QML_ANONYMOUS
 };
 
 struct ConversationSelectionForeign {

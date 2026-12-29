@@ -1,0 +1,14 @@
+gssapi_krb5_2_MIT {
+    global:
+        GSS_C_NT_HOSTBASED_SERVICE;
+        gss_acquire_cred;
+        gss_delete_sec_context;
+        gss_display_status;
+        gss_import_name;
+        gss_init_sec_context;
+        gss_release_buffer;
+        gss_release_cred;
+        gss_release_name;
+    local:
+        *;
+};

@@ -25,6 +25,7 @@ protected:
 
     void refresh();
     void run(Tween& tween, qreal target, int duration);
+    virtual void markThemeDirty() {}
 
     template <typename Owner, typename T, typename V>
     bool assign(T& field, const V& value, void (Owner::*changed)()) {
@@ -41,7 +42,10 @@ protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private:
+    void onThemeChanged();
+
     QBasicTimer m_frameTimer;
+    bool m_themeDirty{false};
 };
 
 }

@@ -212,6 +212,7 @@ private:
     void incomingGroupNotice(const QJsonObject& d);
     void camMic(std::optional<bool> camOn = std::nullopt);
     void micState(bool micOn);
+    void applyMicMute(const Call& c);
     void onControl(const QJsonValue& act, const QJsonObject& data);
     void rememberEndedCall(const QJsonValue& callId);
     void pruneEndedCalls();

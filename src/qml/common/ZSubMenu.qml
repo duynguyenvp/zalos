@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import Zalos
 
 ZHoverMenu {
@@ -9,7 +8,7 @@ ZHoverMenu {
     property ZPopupMenu owner: null
 
     function place(): void {
-        const overlay = T.Overlay.overlay;
+        const overlay = ZOverlay.overlay;
         if (overlay === null || subMenu.row === null || subMenu.owner === null) return;
         const overlap = -Theme.dp(4);
         PopupPlacement.placeSubMenuAt(subMenu, subMenu.owner.background, subMenu.row, overlay, overlap);
@@ -21,7 +20,7 @@ ZHoverMenu {
         subMenu.place();
     }
 
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     triggerHovered: subMenu.row !== null && subMenu.row.hovered
     onWidthChanged: if (subMenu.opened) subMenu.place()
     onHeightChanged: if (subMenu.opened) subMenu.place()

@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import Zalos
 
@@ -251,7 +250,7 @@ Item {
                     clip: true
                     model: friendRoster.shown
                     spacing: 4
-                    T.ScrollBar.vertical: ZScrollBar { active: true; width: 6 }
+                    ZScroll.vertical: ZScrollBar { active: true; width: 6 }
                     delegate: TargetRow {
                         id: friendRow
                         required property SocialMemberView modelData

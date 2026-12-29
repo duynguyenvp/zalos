@@ -24,8 +24,17 @@ public:
     Q_INVOKABLE void search(const QString& keyword);
     Q_INVOKABLE void loadCategories();
     void reset();
+    void trimMemory() {
+        if (m_results.isEmpty()) return;
+        m_results.clear();
+        emit resultsChanged();
+    }
 
     static QVariantList resultsFromJson(const QJsonObject& data);
+    void setResultsForTesting(const QVariantList& results) {
+        m_results = results;
+        emit resultsChanged();
+    }
     static QVariantList categoriesFromJson(const QJsonObject& data);
 
 signals:

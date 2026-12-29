@@ -82,6 +82,23 @@ struct ParsedSyncV2Conversation {
 
 bool splitFrames(const QByteArray& data, QVector<QByteArrayView>* frames);
 
+bool readProtoField(QByteArrayView data, qsizetype* pos, ProtoField* out);
+
+template <typename Fn>
+bool visitProto(QByteArrayView data, Fn&& fn) {
+    constexpr qsizetype kMaxProtoFields = 1 << 20;
+    qsizetype pos = 0;
+    qsizetype count = 0;
+    ProtoField field;
+    while (pos < data.size()) {
+        if (count >= kMaxProtoFields) return false;
+        if (!readProtoField(data, &pos, &field)) return false;
+        if (!fn(field)) return false;
+        ++count;
+    }
+    return true;
+}
+
 std::optional<QVector<ProtoField>> parseProto(QByteArrayView data);
 
 bool splitSyncV2Chunk(QByteArrayView data, QVector<SyncV2PartitionView>* partitions);

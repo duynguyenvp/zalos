@@ -10,11 +10,17 @@ Rectangle {
     required property int strokeCount
     required property string undoShortcut
     required property real maxBarWidth
+    property bool screenshotMode: false
+    property bool styledFrame: false
+    property bool canUndo: false
+    property bool canReset: false
 
     signal toolSelected(string tool)
     signal colorSelected(string hex)
     signal undoRequested()
     signal clearRequested()
+    signal styledFrameToggled()
+    signal resetRequested()
     signal doneRequested()
 
     height: Theme.dp(44)
@@ -72,10 +78,32 @@ Rectangle {
             height: Theme.dp(32)
             spacing: Theme.dp(8)
 
-            AnnotateToolBtn { tool: "pen"; iconName: "edit"; tooltip: I18n.t("Bút vẽ tự do", "Freehand pen") }
-            AnnotateToolBtn { tool: "rect"; iconName: "window_maximize"; tooltip: I18n.t("Vẽ khung chữ nhật", "Rectangle frame") }
-            AnnotateToolBtn { tool: "arrow"; iconName: "call_made"; tooltip: I18n.t("Vẽ mũi tên", "Arrow") }
-            AnnotateToolBtn { tool: "text"; iconName: "format_text"; tooltip: I18n.t("Chèn chữ", "Text note") }
+            AnnotateToolBtn { objectName: "screenshotMosaicButton"; visible: bar.screenshotMode; tool: "mosaic"; iconName: "eye_off"; tooltip: I18n.t("Che mờ vùng nhạy cảm", "Blur sensitive area") }
+            AnnotateToolBtn { objectName: "screenshotCropButton"; visible: bar.screenshotMode; tool: "crop"; iconName: "crop"; tooltip: I18n.t("Cắt ảnh", "Crop") }
+            BarActionBtn {
+                objectName: "screenshotFrameButton"
+                visible: bar.screenshotMode
+                width: Theme.dp(32)
+                height: Theme.dp(32)
+                iconName: "palette"
+                color: bar.styledFrame ? Theme.zaloBlue : ThemeManager.hoverClearColor
+                hoverMuted: bar.styledFrame
+                tooltip: I18n.t("Khung đẹp", "Styled frame")
+                onClicked: bar.styledFrameToggled()
+            }
+
+            Rectangle {
+                visible: bar.screenshotMode
+                y: Math.round((annotateRow.height - height) / 2)
+                width: 1
+                height: Theme.dp(24)
+                color: "#33FFFFFF"
+            }
+
+            AnnotateToolBtn { objectName: "screenshotPenButton"; tool: "pen"; iconName: "edit"; tooltip: I18n.t("Bút vẽ tự do", "Freehand pen") }
+            AnnotateToolBtn { objectName: "screenshotRectButton"; tool: "rect"; iconName: "window_maximize"; tooltip: I18n.t("Vẽ khung chữ nhật", "Rectangle frame") }
+            AnnotateToolBtn { objectName: "screenshotArrowButton"; tool: "arrow"; iconName: "call_made"; tooltip: I18n.t("Vẽ mũi tên", "Arrow") }
+            AnnotateToolBtn { objectName: "screenshotTextButton"; tool: "text"; iconName: "format_text"; tooltip: I18n.t("Chèn chữ", "Text note") }
 
             Rectangle {
                 y: Math.round((annotateRow.height - height) / 2)
@@ -122,14 +150,28 @@ Rectangle {
             }
 
             BarActionBtn {
-                enabled: bar.strokeCount > 0
+                id: undoBtn
+                objectName: "screenshotUndoButton"
+                readonly property bool available: bar.screenshotMode ? bar.canUndo : bar.strokeCount > 0
+                enabled: undoBtn.available
                 iconName: "undo"
-                iconColor: bar.strokeCount > 0 ? "#FFFFFF" : "#777777"
+                iconColor: undoBtn.available ? "#FFFFFF" : "#777777"
                 tooltip: I18n.t("Hoàn tác (" + bar.undoShortcut + ")", "Undo (" + bar.undoShortcut + ")")
                 onClicked: bar.undoRequested()
             }
 
             BarActionBtn {
+                objectName: "screenshotResetButton"
+                visible: bar.screenshotMode
+                enabled: bar.canReset
+                iconName: "refresh"
+                iconColor: bar.canReset ? "#FFFFFF" : "#777777"
+                tooltip: I18n.t("Đặt lại tất cả chỉnh sửa", "Reset all edits")
+                onClicked: bar.resetRequested()
+            }
+
+            BarActionBtn {
+                visible: !bar.screenshotMode
                 enabled: bar.strokeCount > 0
                 iconName: "trash"
                 iconColor: bar.strokeCount > 0 ? "#FFFFFF" : "#777777"

@@ -10,7 +10,9 @@
 
 #include <memory>
 
+#ifdef Q_OS_UNIX
 #include <unistd.h>
+#endif
 
 namespace Zalos::Core::Platform {
 
@@ -24,7 +26,11 @@ constexpr qint64 kMaxLineBytes = 8192;
 
 SingleInstance::SingleInstance(const QString& id, const QString& runtimeDir, QObject* parent) : QObject(parent) {
     const QByteArray hash = QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+#ifdef Q_OS_UNIX
     m_serverName = QStringLiteral("zalos-%1-%2").arg(getuid()).arg(QString::fromLatin1(hash));
+#else
+    m_serverName = QStringLiteral("zalos-%1").arg(QString::fromLatin1(hash));
+#endif
     QString dir = runtimeDir;
     if (dir.isEmpty()) dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (dir.isEmpty()) dir = QDir::tempPath();

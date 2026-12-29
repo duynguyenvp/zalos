@@ -32,12 +32,16 @@ mkdir -p "${STAGE_DIR}" "${RPMBUILD_DIR}/"{BUILD,BUILDROOT,RPMS,SPECS} "${OUTPUT
 cp -a "${PKG_DIR}/." "${STAGE_DIR}/"
 rm -rf "${STAGE_DIR}/DEBIAN"
 
+zalos_build_jobs
+zalos_pack_threads
+
 echo "==> rpmbuild ${VERSION}-1${RPM_DIST} (${RPM_ARCH})..."
 rpmbuild -bb \
     --define "_topdir ${RPMBUILD_DIR}" \
     --define "zalos_version ${VERSION}" \
     --define "zalos_stage ${STAGE_DIR}" \
     --define "dist ${RPM_DIST}" \
+    --define "_binary_payload w9T${PACK_THREADS}.xzdio" \
     --target "${RPM_ARCH}" \
     "${WORKSPACE_DIR}/packaging/rpm/zalos-prebuilt.spec"
 

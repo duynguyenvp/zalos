@@ -1,5 +1,7 @@
 #pragma once
 
+#include "base/dense_hash.h"
+
 #include <QAbstractListModel>
 #include <QHash>
 #include <QString>
@@ -73,6 +75,7 @@ private:
     QVector<Entry> m_entries;
     QVector<int> m_shown;
     QStringList m_seenKeys;
+    StringSet m_seenSet;
     qint64 m_missedSeenUntilMs{0};
     QString m_filter;
 };

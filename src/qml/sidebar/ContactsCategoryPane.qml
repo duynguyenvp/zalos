@@ -117,6 +117,8 @@ Item {
                 spacing: Theme.dp(4)
 
                 ZSearchField {
+                    id: contactsSearch
+                    objectName: "contactsSearch"
                     Layout.fillWidth: true
                     Layout.preferredHeight: Theme.dp(36)
                     cornerRadius: Theme.dp(8)
@@ -130,6 +132,7 @@ Item {
                     placeholderTextColor: ThemeManager.secondaryTextColor
                     placeholderOnFocus: false
                     onSearchRequested: function(query: string): void { ZaloClient.contactModel.setSearchFilter(query); }
+                    Component.onCompleted: contactsSearch.text = ZaloClient.contactModel.searchQuery
                 }
 
                 ZIconButton {

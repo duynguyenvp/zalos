@@ -26,10 +26,15 @@ MessageFooterItem {
                 width: root.timeWidth
                 height: extras.height
                 active: root.timeHovered
-                sourceComponent: ZTip {
-                    shown: true
-                    openDelay: 300
-                    text: TextUtils.fullTimestamp(root.ts, root.time)
+                sourceComponent: Item {
+                    id: timeTipArea
+
+                    ZLazyTip {
+                        host: timeTipArea
+                        shown: true
+                        openDelay: 300
+                        text: TextUtils.fullTimestamp(root.ts, root.time)
+                    }
                 }
             }
 

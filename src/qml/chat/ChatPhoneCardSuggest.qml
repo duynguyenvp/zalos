@@ -16,12 +16,12 @@ Rectangle {
         spacing: Theme.dp(8)
         ZAvatar {
             size: 32
-            avatarUrl: ZaloClient.phoneCardAvatar
-            name: ZaloClient.phoneCardName
+            avatarUrl: ZaloClient.suggestions.phoneCardAvatar
+            name: ZaloClient.suggestions.phoneCardName
         }
         ZText {
             Layout.fillWidth: true
-            text: I18n.t("Gửi danh thiếp của ", "Send the contact card of ") + ZaloClient.phoneCardName
+            text: I18n.t("Gửi danh thiếp của ", "Send the contact card of ") + ZaloClient.suggestions.phoneCardName
             elide: Text.ElideRight
         }
         ZButton {
@@ -35,7 +35,7 @@ Rectangle {
             objectName: "phoneCardDismiss"
             iconName: "close"
             tooltip: I18n.t("Bỏ qua", "Dismiss")
-            onClicked: ZaloClient.dismissPhoneCardSuggestion()
+            onClicked: ZaloClient.suggestions.dismissPhoneCard()
         }
     }
 }

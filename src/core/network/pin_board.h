@@ -44,7 +44,7 @@ public:
     int pinLimit() const { return m_boards.value(m_current).limit; }
 
     void setCurrent(const QString& convId);
-    void reset();
+    void reset() override;
     bool handleControl(const QString& act, const QJsonValue& data);
 
     Q_INVOKABLE void reload();
@@ -58,6 +58,14 @@ public:
     Q_INVOKABLE QVariantMap detail(const QString& topicId) const;
     Q_INVOKABLE QString detailText(const QString& topicId) const;
     QStringList previewUrls(const QString& topicId) const;
+
+    void forget(const QString& convId) { m_boards.remove(convId); }
+    void trimMemory() {
+        for (auto it = m_boards.begin(); it != m_boards.end();) {
+            if (it.key() != m_current) it = m_boards.erase(it);
+            else ++it;
+        }
+    }
 
     static QVariantMap normalizeTopic(const QJsonValue& raw);
     static QStringList mediaCandidates(const QVariantMap& topic, const QJsonObject& rawMessage, bool preferLarge);
@@ -87,7 +95,6 @@ private:
 
     Hooks m_hooks;
     QHash<QString, Board> m_boards;
-    quint64 m_generation{0};
     QString m_current;
 };
 

@@ -8,7 +8,6 @@
 #include <QThread>
 #include <QWaitCondition>
 
-#include <unordered_map>
 #include <utility>
 
 namespace Zalos::Core::Db {
@@ -17,7 +16,6 @@ struct Database::Shared {
     sqlite3* handle{nullptr};
     QString path;
     QThread* owner{nullptr};
-    std::unordered_map<sqlite3_stmt*, int> bindCursor;
 
     ~Shared()
     {
@@ -54,6 +52,15 @@ QString trailingSqlError(sqlite3* db, const char* tail, const char* end)
 {
     if (!tail) return {};
     while (tail < end) {
+        while (tail < end) {
+            const unsigned char ch = static_cast<unsigned char>(*tail);
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v' || ch == ';') {
+                ++tail;
+            } else {
+                break;
+            }
+        }
+        if (tail >= end) break;
         sqlite3_stmt* extra = nullptr;
         const char* next = nullptr;
         const int rc = sqlite3_prepare_v3(db, tail, static_cast<int>(end - tail), 0, &extra, &next);
@@ -67,10 +74,9 @@ QString trailingSqlError(sqlite3* db, const char* tail, const char* end)
     return {};
 }
 
-void releaseStatement(sqlite3_stmt*& stmt, auto* shared)
+void releaseStatement(sqlite3_stmt*& stmt)
 {
     if (!stmt) return;
-    if (shared) shared->bindCursor.erase(stmt);
     sqlite3_finalize(stmt);
     stmt = nullptr;
 }
@@ -144,11 +150,13 @@ int bindVariantAt(sqlite3_stmt* stmt, int index, const QVariant& value)
     }
 }
 
-void rewindForBind(sqlite3_stmt* stmt, bool& active, bool& hasRow)
+void rewindForBind(sqlite3_stmt* stmt, bool& active, bool& hasRow, bool& needsReset)
 {
+    if (!active && !hasRow && !needsReset) return;
     sqlite3_reset(stmt);
     active = false;
     hasRow = false;
+    needsReset = false;
 }
 
 int namedParameterIndex(sqlite3_stmt* stmt, const QByteArray& name)
@@ -211,6 +219,20 @@ Database Database::open(const QString& path, OpenMode mode, int busyTimeoutMs)
     result.m_shared->path = path;
     result.m_shared->owner = QThread::currentThread();
     return result;
+}
+
+bool Database::applyOptions(const OpenOptions& options)
+{
+    if (!isOpen()) return false;
+    if (options.busyTimeoutMs >= 0) sqlite3_busy_timeout(m_shared->handle, options.busyTimeoutMs);
+    bool ok = true;
+    if (options.cacheSizeKiB != 0) {
+        const int cacheValue = options.cacheSizeKiB > 0 ? -options.cacheSizeKiB : options.cacheSizeKiB;
+        ok = exec(QStringLiteral("PRAGMA cache_size=%1;").arg(cacheValue)) && ok;
+    }
+    if (options.mmapSize >= 0) ok = exec(QStringLiteral("PRAGMA mmap_size=%1;").arg(options.mmapSize)) && ok;
+    if (options.tempStoreMemory) ok = exec(QStringLiteral("PRAGMA temp_store=MEMORY;")) && ok;
+    return ok;
 }
 
 void Database::pollWhenBusy(int timeoutMs)
@@ -344,14 +366,16 @@ Query::Query(const Database& db)
 
 Query::~Query()
 {
-    releaseStatement(m_stmt, m_db.get());
+    releaseStatement(m_stmt);
 }
 
 Query::Query(Query&& other) noexcept
     : m_db(std::move(other.m_db))
     , m_stmt(std::exchange(other.m_stmt, nullptr))
+    , m_bindCursor(std::exchange(other.m_bindCursor, 0))
     , m_active(std::exchange(other.m_active, false))
     , m_hasRow(std::exchange(other.m_hasRow, false))
+    , m_needsReset(std::exchange(other.m_needsReset, false))
     , m_persistence(other.m_persistence)
     , m_lastError(std::move(other.m_lastError))
 {
@@ -360,11 +384,13 @@ Query::Query(Query&& other) noexcept
 Query& Query::operator=(Query&& other) noexcept
 {
     if (this != &other) {
-        releaseStatement(m_stmt, m_db.get());
+        releaseStatement(m_stmt);
         m_db = std::move(other.m_db);
         m_stmt = std::exchange(other.m_stmt, nullptr);
+        m_bindCursor = std::exchange(other.m_bindCursor, 0);
         m_active = std::exchange(other.m_active, false);
         m_hasRow = std::exchange(other.m_hasRow, false);
+        m_needsReset = std::exchange(other.m_needsReset, false);
         m_persistence = other.m_persistence;
         m_lastError = std::move(other.m_lastError);
     }
@@ -374,9 +400,11 @@ Query& Query::operator=(Query&& other) noexcept
 bool Query::prepare(QStringView sql, Persistence persistence)
 {
     Q_ASSERT(!m_db || ownedByCurrentThread(m_db->owner));
-    releaseStatement(m_stmt, m_db.get());
+    releaseStatement(m_stmt);
+    m_bindCursor = 0;
     m_active = false;
     m_hasRow = false;
+    m_needsReset = false;
     m_persistence = persistence;
     m_lastError.clear();
 
@@ -404,7 +432,7 @@ bool Query::prepare(QStringView sql, Persistence persistence)
 
     m_lastError = trailingSqlError(handle, tail, end);
     if (!m_lastError.isEmpty()) {
-        releaseStatement(m_stmt, m_db.get());
+        releaseStatement(m_stmt);
         qWarning() << "sqlite prepare failed:" << m_lastError;
         return false;
     }
@@ -415,7 +443,7 @@ void Query::bindValue(QStringView name, const QVariant& value)
 {
     Q_ASSERT(!m_db || ownedByCurrentThread(m_db->owner));
     if (!m_stmt) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
     const QByteArray key = name.toUtf8();
     const int index = namedParameterIndex(m_stmt, key);
     if (index == 0) {
@@ -429,43 +457,43 @@ void Query::addBindValue(const QVariant& value)
 {
     Q_ASSERT(!m_db || ownedByCurrentThread(m_db->owner));
     if (!m_stmt || !m_db) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
-    const int index = ++m_db->bindCursor[m_stmt];
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
+    const int index = ++m_bindCursor;
     if (bindVariantAt(m_stmt, index, value) != SQLITE_OK) m_lastError = sqliteErrorText(sqlite3_db_handle(m_stmt));
 }
 
 void Query::bindInt64(int index, qint64 value)
 {
     if (!m_stmt) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
     if (sqlite3_bind_int64(m_stmt, index, value) != SQLITE_OK) m_lastError = sqliteErrorText(sqlite3_db_handle(m_stmt));
 }
 
 void Query::bindDouble(int index, double value)
 {
     if (!m_stmt) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
     if (sqlite3_bind_double(m_stmt, index, value) != SQLITE_OK) m_lastError = sqliteErrorText(sqlite3_db_handle(m_stmt));
 }
 
 void Query::bindText(int index, QStringView value)
 {
     if (!m_stmt) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
     if (bindTextAt(m_stmt, index, value) != SQLITE_OK) m_lastError = sqliteErrorText(sqlite3_db_handle(m_stmt));
 }
 
 void Query::bindBlob(int index, QByteArrayView value)
 {
     if (!m_stmt) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
     if (bindBlobAt(m_stmt, index, value) != SQLITE_OK) m_lastError = sqliteErrorText(sqlite3_db_handle(m_stmt));
 }
 
 void Query::bindNull(int index)
 {
     if (!m_stmt) return;
-    rewindForBind(m_stmt, m_active, m_hasRow);
+    rewindForBind(m_stmt, m_active, m_hasRow, m_needsReset);
     if (sqlite3_bind_null(m_stmt, index) != SQLITE_OK) m_lastError = sqliteErrorText(sqlite3_db_handle(m_stmt));
 }
 
@@ -478,10 +506,12 @@ bool Query::exec()
     }
     m_active = false;
     m_hasRow = false;
-    m_db->bindCursor.erase(m_stmt);
+    m_needsReset = false;
+    m_bindCursor = 0;
     sqlite3_reset(m_stmt);
 
     const int rc = sqlite3_step(m_stmt);
+    m_needsReset = true;
     if (rc == SQLITE_ROW) {
         m_active = true;
         m_lastError.clear();
@@ -581,9 +611,10 @@ void Query::finish()
     if (!m_stmt) return;
     sqlite3_reset(m_stmt);
     sqlite3_clear_bindings(m_stmt);
-    m_db->bindCursor.erase(m_stmt);
+    m_bindCursor = 0;
     m_active = false;
     m_hasRow = false;
+    m_needsReset = false;
 }
 
 bool Query::isActive() const

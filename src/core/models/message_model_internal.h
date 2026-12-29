@@ -26,6 +26,50 @@ inline QString displayText(const MessageItem& item) {
     return caption;
 }
 
+inline bool earlier(const MessageItem& a, const MessageItem& b) {
+    return a.ts < b.ts;
+}
+
+inline QString displayMessageType(const MessageItem& item) {
+    if (item.messageType != QLatin1String("text") && item.messageType != QLatin1String("call")) return item.messageType;
+    const QString text = item.text.trimmed();
+    const bool groupEnded = text == QStringLiteral("Cuộc gọi nhóm đã kết thúc")
+        || text.compare(QStringLiteral("Group call ended"), Qt::CaseInsensitive) == 0
+        || text.compare(QStringLiteral("Group call end"), Qt::CaseInsensitive) == 0;
+    if (groupEnded && (item.messageType == QLatin1String("text")
+                       || (item.messageType == QLatin1String("call") && item.extra.value(QStringLiteral("group")).toBool())))
+        return QStringLiteral("system");
+    return item.messageType;
+}
+
+template <typename Fn>
+void updateItem(QHash<QString, QVector<MessageItem>>& store, QVector<MessageItem>& visible,
+                const StringMap<int>& activeRowById, const QString& currentConv,
+                const QString& convId, const QString& msgId, Fn fn, MessageModel* model, const QList<int>& roles) {
+    if (currentConv != convId) {
+        auto it = store.find(convId);
+        if (it == store.end()) return;
+        for (auto& m : *it) {
+            if (m.id == msgId) {
+                fn(m);
+                m.invalidateDerived();
+                break;
+            }
+        }
+        return;
+    }
+    const int row = denseValue(activeRowById, msgId, -1);
+    if (row >= 0 && row < visible.size()) {
+        fn(visible[row]);
+        visible[row].invalidateDerived();
+        model->resetRunStarts(row);
+        emit model->dataChanged(model->index(row), model->index(row), roles);
+        if (roles.contains(MessageModel::TextRole) || roles.contains(MessageModel::MessageTypeRole)
+            || roles.contains(MessageModel::MediaUrlRole) || roles.contains(MessageModel::IsRecalledRole))
+            model->refreshRunsAround(row);
+    }
+}
+
 int itemJumboEmojiSize(const MessageItem& item);
 
 }

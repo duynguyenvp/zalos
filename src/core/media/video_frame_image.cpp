@@ -1,14 +1,11 @@
 #include "video_frame_image.h"
 
-#include <QVideoFrameFormat>
-
 #include <algorithm>
+#include <cstring>
 
 namespace Zalos::Core::Media {
 
 namespace {
-
-using Format = QVideoFrameFormat;
 
 constexpr int kShift = 16;
 constexpr int kHalf = 1 << (kShift - 1);
@@ -32,13 +29,9 @@ constexpr Matrix matrixOf(double kr, double kb, bool full) {
             fixed(2.0 * (1.0 - kr) * kr / kg * cScale), fixed(2.0 * (1.0 - kb) * cScale)};
 }
 
-Matrix matrixFor(const Format& format) {
-    const bool full = format.colorRange() == Format::ColorRange_Full;
-    return format.colorSpace() == Format::ColorSpace_BT709 ? matrixOf(0.2126, 0.0722, full) : matrixOf(0.299, 0.114, full);
-}
-
-bool isPlainYuvSpace(Format::ColorSpace space) {
-    return space == Format::ColorSpace_Undefined || space == Format::ColorSpace_BT601 || space == Format::ColorSpace_BT709;
+Matrix matrixFor(ZVideoFrame::ColorSpace space, ZVideoFrame::ColorRange range) {
+    const bool full = range == ZVideoFrame::ColorRange::Full;
+    return space == ZVideoFrame::ColorSpace::BT709 ? matrixOf(0.2126, 0.0722, full) : matrixOf(0.299, 0.114, full);
 }
 
 struct Chroma {
@@ -70,16 +63,16 @@ void convertRow(const Matrix& m, QRgb* out, int width, const uchar* luma, const 
     if (width % 2 != 0) out[width - 1] = pixel(m, luma[(width - 1) * LumaStep], chromaAt(pairs));
 }
 
-bool isYuv(Format::PixelFormat format) {
-    return format == Format::Format_YUV420P || format == Format::Format_NV12 || format == Format::Format_YUYV
-           || format == Format::Format_UYVY;
+bool isYuv(ZVideoFrame::PixelFormat format) {
+    return format == ZVideoFrame::PixelFormat::YUV420P || format == ZVideoFrame::PixelFormat::NV12
+           || format == ZVideoFrame::PixelFormat::YUYV || format == ZVideoFrame::PixelFormat::UYVY;
 }
 
-bool convertYuv(const QVideoFrame& frame, QImage& image) {
-    const Matrix m = matrixFor(frame.surfaceFormat());
+bool convertYuv(const ZVideoFrame& frame, QImage& image) {
+    const Matrix m = matrixFor(frame.colorSpace(), frame.colorRange());
     const auto format = frame.pixelFormat();
-    const bool planar = format == Format::Format_YUV420P;
-    const bool packed = format == Format::Format_YUYV || format == Format::Format_UYVY;
+    const bool planar = format == ZVideoFrame::PixelFormat::YUV420P;
+    const bool packed = format == ZVideoFrame::PixelFormat::YUYV || format == ZVideoFrame::PixelFormat::UYVY;
     const uchar* base = frame.bits(0);
     if (!base || (!packed && !frame.bits(1)) || (planar && !frame.bits(2))) return false;
     const int width = image.width();
@@ -89,11 +82,11 @@ bool convertYuv(const QVideoFrame& frame, QImage& image) {
         const qsizetype half = row / 2;
         if (planar) {
             convertRow<1, 1>(m, out, width, line, frame.bits(1) + half * frame.bytesPerLine(1),
-                       frame.bits(2) + half * frame.bytesPerLine(2));
+                             frame.bits(2) + half * frame.bytesPerLine(2));
         } else if (!packed) {
             const uchar* chroma = frame.bits(1) + half * frame.bytesPerLine(1);
             convertRow<1, 2>(m, out, width, line, chroma, chroma + 1);
-        } else if (format == Format::Format_YUYV) {
+        } else if (format == ZVideoFrame::PixelFormat::YUYV) {
             convertRow<2, 4>(m, out, width, line, line + 1, line + 3);
         } else {
             convertRow<2, 4>(m, out, width, line + 1, line, line + 2);
@@ -102,36 +95,49 @@ bool convertYuv(const QVideoFrame& frame, QImage& image) {
     return true;
 }
 
-bool isUpright(const QVideoFrame& frame) {
-    const Format format = frame.surfaceFormat();
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    const bool rotated = frame.rotation() != QtVideo::Rotation::None || format.rotation() != QtVideo::Rotation::None;
-#else
-    const bool rotated = frame.rotationAngle() != QVideoFrame::Rotation0;
-#endif
-    return !rotated && !frame.mirrored() && !format.isMirrored() && format.scanLineDirection() == Format::TopToBottom;
-}
-
-}
-
-bool canConvertVideoFrame(const QVideoFrame& frame) {
-    if (!frame.isValid() || frame.handleType() != QVideoFrame::NoHandle || !isUpright(frame)) return false;
-    if (isYuv(frame.pixelFormat())) return isPlainYuvSpace(frame.surfaceFormat().colorSpace());
-    return Format::imageFormatFromPixelFormat(frame.pixelFormat()) != QImage::Format_Invalid;
-}
-
-QImage convertVideoFrame(QVideoFrame frame) {
-    if (!frame.map(QVideoFrame::ReadOnly)) return {};
-    QImage image;
-    if (isYuv(frame.pixelFormat())) {
-        image = QImage(frame.size(), QImage::Format_RGB32);
-        if (!image.isNull() && !convertYuv(frame, image)) image = QImage();
-    } else {
-        image = QImage(frame.bits(0), frame.width(), frame.height(), frame.bytesPerLine(0),
-                       Format::imageFormatFromPixelFormat(frame.pixelFormat())).copy();
+QImage::Format imageFormatOf(ZVideoFrame::PixelFormat format) {
+    switch (format) {
+    case ZVideoFrame::PixelFormat::RGB32: return QImage::Format_RGB32;
+    case ZVideoFrame::PixelFormat::ARGB32: return QImage::Format_ARGB32;
+    default: return QImage::Format_Invalid;
     }
-    frame.unmap();
-    return image;
+}
+
+}
+
+bool canConvertVideoFrame(const ZVideoFrame& frame) {
+    if (!frame.isValid()) return false;
+    return isYuv(frame.pixelFormat()) || imageFormatOf(frame.pixelFormat()) != QImage::Format_Invalid;
+}
+
+QImage convertVideoFrame(ZVideoFrame frame) {
+    QImage backing;
+    return convertVideoFrame(std::move(frame), backing);
+}
+
+QImage convertVideoFrame(ZVideoFrame frame, QImage& backing) {
+    if (!frame.isValid()) return {};
+    if (isYuv(frame.pixelFormat())) {
+        if (backing.size() != frame.size() || backing.format() != QImage::Format_RGB32 || !backing.isDetached()) {
+            backing = QImage(frame.size(), QImage::Format_RGB32);
+        }
+        return (!backing.isNull() && convertYuv(frame, backing)) ? backing : QImage();
+    }
+    const QImage::Format imgFormat = imageFormatOf(frame.pixelFormat());
+    if (imgFormat == QImage::Format_Invalid) return {};
+    if (backing.size() != frame.size() || backing.format() != imgFormat || !backing.isDetached()) {
+        backing = QImage(frame.size(), imgFormat);
+    }
+    if (backing.isNull()) return {};
+    const int srcStride = frame.bytesPerLine(0);
+    const int dstStride = int(backing.bytesPerLine());
+    const int copyBytes = std::min(srcStride, dstStride);
+    const uchar* src = frame.bits(0);
+    if (!src || copyBytes <= 0) return {};
+    for (int row = 0; row < frame.height(); ++row) {
+        std::memcpy(backing.scanLine(row), src + qsizetype(row) * srcStride, size_t(copyBytes));
+    }
+    return backing;
 }
 
 }

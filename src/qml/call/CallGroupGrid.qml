@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 Item {
@@ -21,71 +20,44 @@ Item {
     readonly property real cellHeight: (groupVideoGrid.height - groupVideoGrid.spacing * (groupVideoGrid.rowsCount - 1)) / groupVideoGrid.rowsCount
     readonly property int stripCount: Math.max(1, ZaloClient.calls.groupTiles.count - 1)
     readonly property real stripCellHeight: (groupVideoGrid.height - groupVideoGrid.spacing * (groupVideoGrid.stripCount - 1)) / groupVideoGrid.stripCount
-    readonly property string viewMode: ZaloClient.calls.groupTiles.viewMode
-    readonly property int pinnedSid: ZaloClient.calls.groupTiles.pinnedSid
-    readonly property int presenterSid: ZaloClient.calls.groupTiles.presenterSid
-    readonly property int featuredIndex: ZaloClient.calls.groupTiles.featuredIndex
-    readonly property int featuredSid: ZaloClient.calls.groupTiles.featuredSid
-    readonly property bool featuredHasVideo: ZaloClient.calls.groupTiles.featuredHasVideo
-
-    function pinTile(sid: int): void {
-        ZaloClient.calls.groupTiles.pinTile(sid);
-    }
-
-    function showAll(): void {
-        ZaloClient.calls.groupTiles.showAll();
-    }
-
-    function setLayout(mode: string): void {
-        ZaloClient.calls.groupTiles.setLayoutMode(mode);
-    }
 
     function openLayoutMenu(anchor: Item): void {
-        PopupPlacement.placeDropdownMenu(layoutMenu, anchor, T.Overlay.overlay, true, Theme.menuGap);
+        PopupPlacement.placeDropdownMenu(layoutMenu, anchor, ZOverlay.overlay, true, Theme.menuGap);
         layoutMenu.open();
+    }
+
+    component LayoutModeRow: ZMenuRow {
+        id: modeRow
+        required property string mode
+        checkable: true
+        checked: ZaloClient.calls.groupTiles.viewMode === modeRow.mode
+        onTriggered: {
+            ZaloClient.calls.groupTiles.setLayoutMode(modeRow.mode);
+            layoutMenu.close();
+        }
     }
 
     ZPopupMenu {
         id: layoutMenu
         objectName: "callLayoutMenu"
-        parent: T.Overlay.overlay
+        parent: ZOverlay.overlay
         contentItem: ColumnLayout {
             spacing: 0
 
-            ZMenuRow {
+            LayoutModeRow {
                 objectName: "callLayoutAuto"
-                Layout.fillWidth: true
+                mode: "auto"
                 label: I18n.t("Tự động", "Auto")
-                checkable: true
-                checked: groupVideoGrid.viewMode === "auto"
-                onTriggered: {
-                    groupVideoGrid.setLayout("auto");
-                    layoutMenu.close();
-                }
             }
-
-            ZMenuRow {
+            LayoutModeRow {
                 objectName: "callLayoutSpeaker"
-                Layout.fillWidth: true
+                mode: "speaker"
                 label: I18n.t("Người nói", "Speaker")
-                checkable: true
-                checked: groupVideoGrid.viewMode === "speaker"
-                onTriggered: {
-                    groupVideoGrid.setLayout("speaker");
-                    layoutMenu.close();
-                }
             }
-
-            ZMenuRow {
+            LayoutModeRow {
                 objectName: "callLayoutGrid"
-                Layout.fillWidth: true
+                mode: "grid"
                 label: I18n.t("Lưới", "Grid")
-                checkable: true
-                checked: groupVideoGrid.viewMode === "grid"
-                onTriggered: {
-                    groupVideoGrid.setLayout("grid");
-                    layoutMenu.close();
-                }
             }
         }
     }
@@ -106,34 +78,6 @@ Item {
             required property int stripIndex
             required property bool speaking
             readonly property bool isPinned: groupVideoGrid.spotlight && memberTile.sid === groupVideoGrid.focusSid
-            readonly property int src: memberTile.sid
-            property int boundSid: 0
-            function bindVideoSink(): void {
-                if (!memberTile.memberVideoView) return;
-                if (memberTile.boundSid !== 0 && memberTile.boundSid !== memberTile.sid) {
-                    if (memberTile.boundSid === -1) ZaloClient.calls.capture.setLocalVideoSink(null);
-                    else ZaloClient.calls.setMemberVideoSink(memberTile.boundSid, null);
-                }
-                memberTile.boundSid = memberTile.sid;
-                if (memberTile.sid === -1) ZaloClient.calls.capture.setLocalVideoSink(memberTile.memberVideoView.videoSink);
-                else ZaloClient.calls.setMemberVideoSink(memberTile.src, memberTile.memberVideoView.videoSink);
-            }
-            function unbindVideoSink(): void {
-                if (memberTile.boundSid === 0) return;
-                if (memberTile.boundSid === -1) ZaloClient.calls.capture.setLocalVideoSink(null);
-                else ZaloClient.calls.setMemberVideoSink(memberTile.boundSid, null);
-                memberTile.boundSid = 0;
-            }
-            function reportTileWidth(): void {
-                if (!memberVideo.active || memberTile.sid <= 0) return;
-                ZaloClient.calls.reportTileWidth(memberTile.sid, Math.round(memberTile.width * Screen.devicePixelRatio));
-            }
-            onSidChanged: {
-                if (memberVideo.active && memberTile.memberVideoView) bindTileSinkTimer.restart();
-                tileWidthTimer.restart();
-            }
-            onWidthChanged: tileWidthTimer.restart()
-            readonly property ZVideoView memberVideoView: memberVideo.item as ZVideoView
             width: groupVideoGrid.spotlight ? (memberTile.isPinned ? groupVideoGrid.mainWidth : groupVideoGrid.stripWidth) : groupVideoGrid.cellWidth
             height: groupVideoGrid.spotlight ? (memberTile.isPinned ? groupVideoGrid.height : groupVideoGrid.stripCellHeight) : groupVideoGrid.cellHeight
             x: groupVideoGrid.spotlight ? (memberTile.isPinned ? 0 : groupVideoGrid.mainWidth + groupVideoGrid.spacing) : (memberTile.index % groupVideoGrid.columns) * (groupVideoGrid.cellWidth + groupVideoGrid.spacing)
@@ -154,34 +98,11 @@ Item {
                 }
             }
 
-            Timer {
-                id: bindTileSinkTimer
-                interval: 0
-                onTriggered: memberTile.bindVideoSink()
-            }
-            Timer {
-                id: tileWidthTimer
-                interval: 300
-                onTriggered: memberTile.reportTileWidth()
-            }
-            Loader {
-                id: memberVideo
+            CallVideoSlot {
                 anchors.fill: memberTile
-                active: memberTile.hasVideo && !groupVideoGrid.minimized
-                source: "../common/ZVideoView.qml"
-                onLoaded: bindTileSinkTimer.restart()
-                onActiveChanged: {
-                    if (!memberVideo.active) memberTile.unbindVideoSink();
-                    else tileWidthTimer.restart();
-                }
+                feedSource: memberTile.sid
+                shown: memberTile.hasVideo && !groupVideoGrid.minimized
             }
-            Connections {
-                target: memberVideo.item
-                function onVideoSinkChanged(): void {
-                    memberTile.bindVideoSink();
-                }
-            }
-            Component.onDestruction: memberTile.unbindVideoSink()
 
             Rectangle {
                 anchors.fill: memberTile
@@ -194,7 +115,7 @@ Item {
             MouseArea {
                 anchors.fill: memberTile
                 cursorShape: Qt.PointingHandCursor
-                onClicked: groupVideoGrid.pinTile(memberTile.sid)
+                onClicked: ZaloClient.calls.groupTiles.pinTile(memberTile.sid)
             }
 
             ZText {

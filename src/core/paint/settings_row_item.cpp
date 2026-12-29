@@ -15,8 +15,8 @@ namespace {
 
 constexpr int kLeft = 16;
 constexpr int kRight = 12;
-constexpr int kGap = 12;
-constexpr int kLineGap = 2;
+constexpr int kSettingsRowGap = 12;
+constexpr int kSettingsRowLineGap = 2;
 constexpr int kControlHeight = 24;
 constexpr int kCardRadius = 10;
 constexpr int kMinimumText = 150;
@@ -35,16 +35,16 @@ QRectF SettingsRowItem::badgeRect() const {
 }
 
 qreal SettingsRowItem::textHeight() const {
-    return m_heading.height() + (m_subtitle.isEmpty() ? 0.0 : ScenePaint::dp(kLineGap) + m_details.height());
+    return m_heading.height() + (m_subtitle.isEmpty() ? 0.0 : ScenePaint::dp(kSettingsRowLineGap) + m_details.height());
 }
 
 qreal SettingsRowItem::textLeft() const {
-    return ScenePaint::dp(kLeft) + (m_iconName.isEmpty() ? 0 : ScenePaint::dp(kBadge) + ScenePaint::dp(kGap));
+    return ScenePaint::dp(kLeft) + (m_iconName.isEmpty() ? 0 : ScenePaint::dp(kBadge) + ScenePaint::dp(kSettingsRowGap));
 }
 
 void SettingsRowItem::measure() {
     const bool strong = !m_subtitle.isEmpty() && !m_grouped;
-    const qreal gap = ScenePaint::dp(kGap);
+    const qreal gap = ScenePaint::dp(kSettingsRowGap);
     const qreal minimumText = ScenePaint::dp(kMinimumText);
     const qreal line = width() - textLeft() - ScenePaint::dp(kRight);
     const qreal room = width() > 0.0 ? line - gap - m_trailingWidth : minimumText;
@@ -109,7 +109,7 @@ void SettingsRowItem::paintFront(QSGNode* parent, qreal dpr) const {
     const qreal top = ScenePaint::centered(m_head, QSizeF(0.0, textHeight())).y();
     m_heading.paint(parent, window(), QPointF(left, top), theme->textColor(), theme->uiLinkColor());
     if (m_subtitle.isEmpty()) return;
-    m_details.paint(parent, window(), QPointF(left, top + m_heading.height() + ScenePaint::dp(kLineGap)), theme->secondaryTextColor(), theme->uiLinkColor());
+    m_details.paint(parent, window(), QPointF(left, top + m_heading.height() + ScenePaint::dp(kSettingsRowLineGap)), theme->secondaryTextColor(), theme->uiLinkColor());
 }
 
 }

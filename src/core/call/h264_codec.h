@@ -1,9 +1,9 @@
 #pragma once
 
+#include "core/media/z_video_frame.h"
 #include <QByteArray>
 #include <QSize>
 #include <QString>
-#include <QVideoFrame>
 
 class ISVCDecoder;
 class ISVCEncoder;
@@ -46,7 +46,7 @@ public:
     H264Decoder& operator=(const H264Decoder&) = delete;
 
     bool isOpen() const { return m_decoder != nullptr; }
-    QVideoFrame decode(const QByteArray& accessUnit, bool* damaged = nullptr);
+    Media::ZVideoFrame decode(const QByteArray& accessUnit, bool* damaged = nullptr);
 
 private:
     ISVCDecoder* m_decoder{nullptr};
@@ -76,8 +76,8 @@ private:
 };
 
 bool imageToI420Into(const QImage& source, QSize size, QByteArray& out);
-bool frameToI420Into(const QVideoFrame& frame, QSize size, QByteArray& out);
+bool frameToI420Into(const Media::ZVideoFrame& frame, QSize size, QByteArray& out);
 QByteArray imageToI420(const QImage& source, QSize size);
-QByteArray frameToI420(const QVideoFrame& frame, QSize size);
+QByteArray frameToI420(const Media::ZVideoFrame& frame, QSize size);
 
 }

@@ -8,7 +8,7 @@
 #include "base/memory_tuning.h"
 #include "platform/storage_manager.h"
 #include "base/url_policy.h"
-#include "zalo_client_internal.h"
+#include "message_parse_helpers.h"
 
 #include <QClipboard>
 #include <QColor>
@@ -47,14 +47,16 @@ QString mediaSaveDirectory() {
 struct MediaSaver::Batch {
     struct Item {
         QString url;
+        QString name;
         bool isVideo{false};
+        bool isFile{false};
     };
     QList<Item> items;
     QString dir;
     int next{0};
     int saved{0};
     int keptOriginal{0};
-    bool hasVideo{false};
+    bool mixed{false};
     QString lastError;
 };
 
@@ -223,20 +225,29 @@ void MediaSaver::saveAlbum(const QString& msgId) {
     saveBatch(items);
 }
 
-void MediaSaver::saveBatch(const QVariantList& items) {
+bool MediaSaver::saveMessages(const QStringList& msgIds) {
+    const QVariantList items = m_hooks.messageItems(msgIds);
+    if (!items.isEmpty()) return saveBatch(items);
+    notice(t("Các tin nhắn đã chọn không có ảnh, video hay tệp để lưu",
+             "The selected messages have no pictures, videos or files to save"));
+    return false;
+}
+
+bool MediaSaver::saveBatch(const QVariantList& items) {
     auto batch = std::make_shared<Batch>();
     for (const QVariant& entry : items) {
         const QVariantMap map = entry.toMap();
         const QString url = map.value(QStringLiteral("url")).toString();
         if (url.isEmpty()) continue;
         const bool isVideo = map.value(QStringLiteral("isVideo")).toBool();
-        batch->items.append({url, isVideo});
-        batch->hasVideo = batch->hasVideo || isVideo;
+        const bool isFile = map.value(QStringLiteral("isFile")).toBool();
+        batch->items.append({url, map.value(QStringLiteral("name")).toString(), isVideo, isFile});
+        batch->mixed = batch->mixed || isVideo || isFile;
     }
-    if (batch->items.isEmpty()) return;
+    if (batch->items.isEmpty()) return false;
     if (m_batchActive) {
-        notice(t("Đang lưu ảnh, vui lòng chờ...", "Pictures are still being saved..."));
-        return;
+        notice(t("Đang lưu các mục trước, vui lòng chờ...", "Earlier items are still being saved..."));
+        return false;
     }
     QString label = FileNamePolicy::sanitize(leftWhole(m_hooks.conversationName(), 60));
     while (label.startsWith(QLatin1Char('.'))) label.remove(0, 1);
@@ -246,14 +257,15 @@ void MediaSaver::saveBatch(const QVariantList& items) {
     QString dir = QDir(root).filePath(name);
     for (int n = 2; QFileInfo::exists(dir); ++n) dir = QDir(root).filePath(QStringLiteral("%1 (%2)").arg(name, QString::number(n)));
     if (!QDir().mkpath(dir)) {
-        notice(t("Không tạo được thư mục lưu ảnh", "Couldn't create a folder for the pictures"));
-        return;
+        notice(t("Không tạo được thư mục để lưu", "Couldn't create a folder to save into"));
+        return false;
     }
     batch->dir = dir;
     m_batchActive = true;
     notice(t("Đang lưu ", "Saving ") + QString::number(batch->items.size())
-                + (batch->hasVideo ? t(" mục...", " items...") : t(" ảnh...", " pictures...")));
+                + (batch->mixed ? t(" mục...", " items...") : t(" ảnh...", " pictures...")));
     runBatch(batch);
+    return true;
 }
 
 void MediaSaver::runBatch(const std::shared_ptr<Batch>& batch) {
@@ -264,11 +276,6 @@ void MediaSaver::runBatch(const std::shared_ptr<Batch>& batch) {
     }
     const Batch::Item item = batch->items.at(batch->next++);
     const int digits = qMax(2, int(QString::number(batch->items.size()).size()));
-    QString suffix = QFileInfo(item.isVideo ? FileTransfers::mediaFileName(item.url) : photoFileName(item.url)).suffix().toLower();
-    if (item.isVideo && !FileNamePolicy::isVideoExt(suffix)) suffix = QStringLiteral("mp4");
-    if (!item.isVideo && !FileNamePolicy::isImageExt(suffix)) suffix = QStringLiteral("jpg");
-    const QString path = QDir(batch->dir).filePath(
-        QStringLiteral("%1.%2").arg(QString::number(batch->next).rightJustified(digits, QLatin1Char('0')), suffix));
     const QPointer<MediaSaver> guard(this);
     const auto finished = [guard, batch](const PhotoExport& result) {
         if (!guard) return;
@@ -282,18 +289,31 @@ void MediaSaver::runBatch(const std::shared_ptr<Batch>& batch) {
             if (guard) guard->runBatch(batch);
         });
     };
+    const auto fetch = [this, &item, &finished](const QString& path) {
+        m_files->download(item.url, path, FileTransfers::Origin::Message,
+                          [path, finished](const QString& error) { finished(PhotoExport{error, path, false}); });
+    };
+    if (item.isFile) {
+        const QString given = FileNamePolicy::sanitize(item.name);
+        fetch(Fs::FileUtils::uniqueFilePath(batch->dir, given.isEmpty() ? FileTransfers::mediaFileName(item.url) : given));
+        return;
+    }
+    QString suffix = QFileInfo(item.isVideo ? FileTransfers::mediaFileName(item.url) : photoFileName(item.url)).suffix().toLower();
+    if (item.isVideo && !FileNamePolicy::isVideoExt(suffix)) suffix = QStringLiteral("mp4");
+    if (!item.isVideo && !FileNamePolicy::isImageExt(suffix)) suffix = QStringLiteral("jpg");
+    const QString path = QDir(batch->dir).filePath(
+        QStringLiteral("%1.%2").arg(QString::number(batch->next).rightJustified(digits, QLatin1Char('0')), suffix));
     if (!item.isVideo) {
         exportPhoto(item.url, path, finished);
         return;
     }
-    m_files->download(item.url, path, FileTransfers::Origin::Message,
-                   [path, finished](const QString& error) { finished(PhotoExport{error, path, false}); });
+    fetch(path);
 }
 
 void MediaSaver::finishBatch(const Batch& batch) {
     if (batch.saved == 0) {
         QDir().rmdir(batch.dir);
-        notice((batch.hasVideo ? t("Không lưu được mục nào", "Couldn't save any item")
+        notice((batch.mixed ? t("Không lưu được mục nào", "Couldn't save any item")
                                     : t("Không lưu được ảnh nào", "Couldn't save any picture"))
                     + QStringLiteral(" (%1)").arg(err(batch.lastError, 0)));
         return;
@@ -302,7 +322,7 @@ void MediaSaver::finishBatch(const Batch& batch) {
     const QString count = batch.saved == total ? QString::number(total)
                                                : QStringLiteral("%1/%2").arg(QString::number(batch.saved), QString::number(total));
     QString text = t("Đã lưu ", "Saved ") + count
-                   + (batch.hasVideo ? t(" mục vào ", total == 1 ? " item to " : " items to ")
+                   + (batch.mixed ? t(" mục vào ", total == 1 ? " item to " : " items to ")
                                      : t(" ảnh vào ", total == 1 ? " picture to " : " pictures to "))
                    + batch.dir;
     if (batch.keptOriginal > 0) {

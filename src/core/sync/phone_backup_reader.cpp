@@ -8,8 +8,6 @@ namespace Zalos::Core::Sync::PhoneBackup {
 
 namespace {
 
-constexpr int kScanPage = 500;
-
 int columnIndexOf(const Db::Query& q, QLatin1String name) {
     for (int c = 0; c < q.columnCount(); ++c) {
         if (q.columnName(c).compare(name, Qt::CaseInsensitive) == 0) return c;
@@ -55,14 +53,6 @@ QString nameShape(const QString& base) {
     return kind + QString::number(base.size());
 }
 
-void collectUsers(const Row& row, QSet<QString>* users) {
-    if (isDigits(row.senderId) && row.senderId != QLatin1String("0")) users->insert(row.senderId);
-    if (row.parsedBin.quote.ownerId > 0) users->insert(QString::number(row.parsedBin.quote.ownerId));
-    for (const auto& mention : row.parsedBin.mentions) {
-        if (mention.uid > 0) users->insert(QString::number(mention.uid));
-    }
-}
-
 }
 
 bool isDigits(const QString& s) {
@@ -87,7 +77,7 @@ struct Reader::Private {
     int bin{-1};
 };
 
-Reader::Reader(const QString& path) : d(std::make_unique<Private>()) {
+Reader::Reader(const QString& path, bool byTime) : d(std::make_unique<Private>()) {
     d->db = Db::Database::open(path, Db::OpenMode::ReadOnly);
     if (!d->db.isOpen() || !hasChatContentTable(d->db)) return;
     {
@@ -96,7 +86,8 @@ Reader::Reader(const QString& path) : d(std::make_unique<Private>()) {
     }
     d->rows = std::make_unique<Db::Query>(d->db);
     Db::Query& q = *d->rows;
-    if (!q.exec(QStringLiteral("SELECT * FROM ChatContent WHERE MsgStatus > 0 AND CliMsgId NOT NULL ORDER BY TimeStamp ASC"))) {
+    const QString sql = QStringLiteral("SELECT * FROM ChatContent WHERE MsgStatus > 0 AND CliMsgId NOT NULL");
+    if (!q.exec(byTime ? sql + QStringLiteral(" ORDER BY TimeStamp ASC") : sql)) {
         q.exec(QStringLiteral("SELECT * FROM ChatContent"));
     }
     d->globalMsgId = resolveColumns(q, {"GlbMsgId", "GlobalMsgId", "MsgId"});
@@ -145,6 +136,28 @@ QVector<Row> Reader::next(int maxRows) {
     return out;
 }
 
+int Reader::countRows(QSet<QString>* users) {
+    if (!d->rows) return 0;
+    d->db.adoptCurrentThread();
+    Db::Query& q = *d->rows;
+    int rows = 0;
+    while (q.next()) {
+        if (firstColumn(q, d->globalMsgId).isEmpty() && firstColumn(q, d->cliMsgId).isEmpty()) continue;
+        ++rows;
+        const QString sender = firstColumn(q, d->sender);
+        if (isDigits(sender) && sender != QLatin1String("0")) users->insert(sender);
+        const QByteArray bin = d->bin >= 0 ? q.blobAt(d->bin) : QByteArray();
+        if (bin.isEmpty()) continue;
+        const auto ids = Crypto::DbCross::parseBinNet(reinterpret_cast<const uint8_t*>(bin.constData()), size_t(bin.size()), true);
+        if (ids.quote.ownerId > 0) users->insert(QString::number(ids.quote.ownerId));
+        for (const auto& mention : ids.mentions) {
+            if (mention.uid > 0) users->insert(QString::number(mention.uid));
+        }
+    }
+    d->rows.reset();
+    return rows;
+}
+
 Scan scan(const QString& dir, const QString& ownPlainUid) {
     Scan out;
     const QStringList files = QDir(dir).entryList({QStringLiteral("*.db")}, QDir::Files, QDir::Name);
@@ -158,13 +171,10 @@ Scan scan(const QString& dir, const QString& ownPlainUid) {
             continue;
         }
         conv.sourceFile = QDir(dir).filePath(file);
-        Reader reader(conv.sourceFile);
+        Reader reader(conv.sourceFile, false);
         if (!reader.isOpen() && out.error.isEmpty()) out.error = reader.error();
         conv.sourceRows = reader.sourceRows();
-        for (QVector<Row> page = reader.next(kScanPage); !page.isEmpty(); page = reader.next(kScanPage)) {
-            conv.rowCount += int(page.size());
-            for (const Row& row : std::as_const(page)) collectUsers(row, &out.users);
-        }
+        conv.rowCount = reader.countRows(&out.users);
         if (conv.rowCount == 0) {
             ++out.noRows;
             continue;

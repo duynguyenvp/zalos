@@ -11,6 +11,10 @@
 #include "network/bank_catalog.h"
 #include "network/bank_directory.h"
 
+Q_MOC_INCLUDE("network/bank_accounts.h")
+
+namespace Zalos::Core::Network { class BankAccounts; }
+
 namespace Zalos::Core::Views {
 
 class QrCodeView : public QObject {
@@ -209,6 +213,88 @@ signals:
 
 private:
     PooledList<BankAccountView> m_accounts;
+};
+
+class BankAccountDraft : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(Zalos::Core::Network::BankAccounts* accounts READ accounts WRITE setAccounts NOTIFY changed FINAL)
+    Q_PROPERTY(Zalos::Core::Network::BankDirectory* directory READ directory WRITE setDirectory NOTIFY changed FINAL)
+    Q_PROPERTY(QString pasteText READ pasteText WRITE setPasteText NOTIFY changed FINAL)
+    Q_PROPERTY(QString bankQuery READ bankQuery WRITE setBankQuery NOTIFY changed FINAL)
+    Q_PROPERTY(QString number READ number WRITE setNumber NOTIFY changed FINAL)
+    Q_PROPERTY(QString holder READ holder WRITE setHolder NOTIFY changed FINAL)
+    Q_PROPERTY(int bin READ bin NOTIFY changed FINAL)
+    Q_PROPERTY(int qrBin READ qrBin NOTIFY changed FINAL)
+    Q_PROPERTY(QString bankName READ bankName NOTIFY changed FINAL)
+    Q_PROPERTY(bool editing READ editing NOTIFY changed FINAL)
+    Q_PROPERTY(bool hintFound READ hintFound NOTIFY changed FINAL)
+    Q_PROPERTY(bool hintMissed READ hintMissed NOTIFY changed FINAL)
+    Q_PROPERTY(QString hintBank READ hintBank NOTIFY changed FINAL)
+    Q_PROPERTY(QString hintNumber READ hintNumber NOTIFY changed FINAL)
+    Q_PROPERTY(bool duplicate READ duplicate NOTIFY changed FINAL)
+    Q_PROPERTY(bool canSave READ canSave NOTIFY changed FINAL)
+
+public:
+    explicit BankAccountDraft(QObject* parent = nullptr);
+    Network::BankAccounts* accounts() const { return m_accounts; }
+    void setAccounts(Network::BankAccounts* accounts);
+    Network::BankDirectory* directory() const { return m_directory; }
+    void setDirectory(Network::BankDirectory* directory);
+    QString pasteText() const { return m_fields.pasteText; }
+    void setPasteText(const QString& text);
+    QString bankQuery() const { return m_fields.bankQuery; }
+    void setBankQuery(const QString& query);
+    QString number() const { return m_fields.number; }
+    void setNumber(const QString& number);
+    QString holder() const { return m_fields.holder; }
+    void setHolder(const QString& holder);
+    int bin() const { return m_fields.bin; }
+    int qrBin() const;
+    QString bankName() const { return m_fields.bankName; }
+    bool editing() const { return m_fields.accountId > 0; }
+    bool hintFound() const { return m_fields.hintFound; }
+    bool hintMissed() const { return m_fields.hintMissed; }
+    QString hintBank() const { return m_fields.hintBank; }
+    QString hintNumber() const { return m_fields.hintNumber; }
+    bool duplicate() const;
+    bool canSave() const;
+
+    Q_INVOKABLE void clear();
+    Q_INVOKABLE void prefill(const QString& text);
+    Q_INVOKABLE void edit(Zalos::Core::Views::BankAccountView* account);
+    Q_INVOKABLE void selectBank(int bin, const QString& name);
+    Q_INVOKABLE void clearBank();
+    Q_INVOKABLE bool submit();
+
+signals:
+    void changed();
+    void refilled();
+
+private:
+    struct Fields {
+        int accountId{0};
+        int bin{0};
+        QString bankName;
+        QString number;
+        QString holder;
+        QString pasteText;
+        QString hintText;
+        QString bankQuery;
+        QString hintBank;
+        QString hintNumber;
+        bool hintFound{false};
+        bool hintMissed{false};
+    };
+
+    QList<Network::BankCatalog::BankHint> hintsIn(const QString& text) const;
+    void applyHint(const Network::BankCatalog::BankHint& hint);
+    void readHints();
+    void onDirectoryChanged();
+    void publishRefill();
+
+    Network::BankAccounts* m_accounts{nullptr};
+    Network::BankDirectory* m_directory{nullptr};
+    Fields m_fields;
 };
 
 }

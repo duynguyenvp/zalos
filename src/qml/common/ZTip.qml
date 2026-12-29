@@ -1,19 +1,19 @@
+pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Templates as T
 import Zalos
 
-T.ToolTip {
+ZPopupBase {
     id: pop
-    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding)
-    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding)
+    property string text: ""
     property bool shown: false
     property int openDelay: 0
     readonly property bool wantsOpen: pop.shown && pop.text !== "" && !InputActivity.touchActive
 
-    x: Math.round(((parent ? parent.width : 0) - width) / 2)
+    x: Math.round(((pop.parent ? pop.parent.width : 0) - pop.width) / 2)
     y: -height - Theme.dp(6)
-    closePolicy: T.Popup.NoAutoClose
+    closePolicy: ZPopupBase.NoAutoClose
     padding: Theme.dp(8)
+    z: 99999
     background: ZSurface {
         border.color: ThemeManager.popupBorderColor
         radius: Theme.dp(6)
@@ -25,7 +25,7 @@ T.ToolTip {
     }
 
     function show(ms: int): void {
-        open();
+        pop.open();
         hideTimer.interval = ms;
         hideTimer.restart();
     }
@@ -33,7 +33,7 @@ T.ToolTip {
     onWantsOpenChanged: {
         openTimer.stop();
         if (pop.wantsOpen) openTimer.restart();
-        else close();
+        else pop.close();
     }
 
     Component.onCompleted: {

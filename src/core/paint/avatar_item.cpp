@@ -16,6 +16,8 @@
 #include <QTimerEvent>
 #include <QUrl>
 
+#include <memory>
+
 namespace Zalos::Core::Paint {
 
 using Platform::ThemeManager;
@@ -25,10 +27,14 @@ using Platform::TextUtils;
 namespace {
 
 constexpr int kSlowLoadMs = 120;
-constexpr int kFadeMs = 150;
+constexpr int kAvatarFadeMs = 150;
 constexpr int kMaxRetries = 5;
 constexpr int kRetriesBeforeFallback = 2;
 constexpr std::array<int, 4> kRetryDelaysMs{2000, 5000, 15000, 30000};
+
+struct AvatarNode : QSGTransformNode {
+    QSGOpacityNode* fade{nullptr};
+};
 
 QQmlEngine* engineOf(const QQuickItem* item) {
     for (const QQuickItem* at = item; at; at = at->parentItem()) {
@@ -60,11 +66,22 @@ AvatarItem::AvatarItem(QQuickItem* parent) : DrawnItem(parent) {
 
 AvatarItem::~AvatarItem() {
     drop(m_picture);
-    for (Picture& member : m_members) drop(member);
+    if (m_members) {
+        for (Picture& member : *m_members) drop(member);
+    }
+}
+
+void AvatarItem::markContentDirty() {
+    m_contentDirty = true;
+    update();
 }
 
 void AvatarItem::touch() {
     emit appearanceChanged();
+    markContentDirty();
+}
+
+void AvatarItem::frame() {
     update();
 }
 
@@ -81,7 +98,7 @@ void AvatarItem::setAvatarUrl(const QString& url) {
     load(m_picture, m_scaledSize);
     rebuildMembers();
     emit avatarUrlChanged();
-    update();
+    markContentDirty();
 }
 
 void AvatarItem::setName(const QString& name) {
@@ -192,8 +209,9 @@ QColor AvatarItem::statusDotColor() const {
 }
 
 int AvatarItem::readyMembers() const {
+    if (!m_members) return 0;
     int ready = 0;
-    for (int i = 0; i < m_shownMembers; ++i) ready += m_members[size_t(i)].state == PictureState::Ready ? 1 : 0;
+    for (int i = 0; i < m_shownMembers; ++i) ready += (*m_members)[size_t(i)].state == PictureState::Ready ? 1 : 0;
     return ready;
 }
 
@@ -225,8 +243,16 @@ void AvatarItem::rebuildMembers() {
     const int wanted = isGroup() && m_picture.url.isEmpty() ? qMin(m_memberCount > kMaxMembers ? kMaxMembers - 1 : kMaxMembers, total) : 0;
     const bool resized = wanted != m_shownMembers;
     m_shownMembers = wanted;
+    if (wanted == 0) {
+        if (m_members) {
+            for (Picture& member : *m_members) drop(member);
+            m_members.reset();
+        }
+        return;
+    }
+    if (!m_members) m_members = std::make_unique<std::array<Picture, kMaxMembers>>();
     for (int i = 0; i < kMaxMembers; ++i) {
-        Picture& member = m_members[size_t(i)];
+        Picture& member = (*m_members)[size_t(i)];
         const QVariantMap map = i < wanted ? memberMap(m_memberAvatars.at(i)) : QVariantMap();
         member.name = map.value(QStringLiteral("name")).toString();
         const QString url = map.value(QStringLiteral("avatar")).toString();
@@ -238,7 +264,8 @@ void AvatarItem::rebuildMembers() {
 
 void AvatarItem::loadAll() {
     load(m_picture, m_scaledSize);
-    for (int i = 0; i < m_shownMembers; ++i) load(m_members[size_t(i)], cellSize());
+    if (!m_members) return;
+    for (int i = 0; i < m_shownMembers; ++i) load((*m_members)[size_t(i)], cellSize());
 }
 
 void AvatarItem::drop(Picture& picture) {
@@ -294,7 +321,7 @@ void AvatarItem::finish(Picture& picture, const QImage& image) {
     picture.image = image;
     picture.state = image.isNull() ? PictureState::Failed : PictureState::Ready;
     pictureSettled(picture);
-    update();
+    markContentDirty();
 }
 
 void AvatarItem::pictureSettled(Picture& picture) {
@@ -307,7 +334,7 @@ void AvatarItem::pictureSettled(Picture& picture) {
         m_retryAttempt = 0;
         if (m_loadSlow) {
             m_fade.jump(0.0);
-            run(m_fade, 1.0, kFadeMs);
+            run(m_fade, 1.0, kAvatarFadeMs);
         }
         return;
     }
@@ -335,11 +362,13 @@ void AvatarItem::scheduleRetry() {
 void AvatarItem::reload() {
     m_retryTimer.stop();
     if (!m_picture.url.isEmpty()) load(m_picture, m_scaledSize);
-    for (int i = 0; i < m_shownMembers; ++i) {
-        Picture& member = m_members[size_t(i)];
-        if (member.retryable) load(member, cellSize());
+    if (m_members) {
+        for (int i = 0; i < m_shownMembers; ++i) {
+            Picture& member = (*m_members)[size_t(i)];
+            if (member.retryable) load(member, cellSize());
+        }
     }
-    update();
+    markContentDirty();
 }
 
 void AvatarItem::componentComplete() {
@@ -352,7 +381,7 @@ void AvatarItem::timerEvent(QTimerEvent* event) {
     if (event->timerId() == m_slowTimer.timerId()) {
         m_slowTimer.stop();
         if (imagePending()) m_loadSlow = true;
-        update();
+        markContentDirty();
         return;
     }
     if (event->timerId() == m_retryTimer.timerId()) {
@@ -367,13 +396,32 @@ void AvatarItem::timerEvent(QTimerEvent* event) {
 
 void AvatarItem::itemChange(ItemChange change, const ItemChangeData& value) {
     DrawnItem::itemChange(change, value);
+    if (change == ItemVisibleHasChanged && value.boolValue) {
+        const bool mainWaiting = m_picture.state == PictureState::None && !m_picture.url.isEmpty();
+        bool memberWaiting = false;
+        if (m_members) {
+            for (int i = 0; i < m_shownMembers; ++i) {
+                const Picture& m = (*m_members)[size_t(i)];
+                if (m.state == PictureState::None && !m.url.isEmpty()) {
+                    memberWaiting = true;
+                    break;
+                }
+            }
+        }
+        if (mainWaiting || memberWaiting) loadAll();
+        return;
+    }
     if (change != ItemDevicePixelRatioHasChanged && change != ItemSceneChange) return;
-    if (change == ItemSceneChange && !value.window) return;
+    if (change == ItemSceneChange && !value.window) {
+        m_contentDirty = true;
+        return;
+    }
+    m_contentDirty = true;
     const int pixels = qMax(1, qRound(m_scaledSize * ScenePaint::pixelRatio(this)));
     const bool stale = m_picture.state != PictureState::None && m_picture.pixels != pixels;
     const bool waiting = m_picture.state == PictureState::None && !m_picture.url.isEmpty();
     const int cellPixels = qMax(1, qRound(cellSize() * ScenePaint::pixelRatio(this)));
-    const bool membersStale = m_shownMembers > 0 && m_members[0].pixels != cellPixels;
+    const bool membersStale = m_members && m_shownMembers > 0 && (*m_members)[0].pixels != cellPixels;
     if (stale || waiting || membersStale) loadAll();
 }
 
@@ -405,13 +453,14 @@ void AvatarItem::paintDisc(QSGNode* root, qreal dpr) const {
 }
 
 void AvatarItem::paintMembers(QSGNode* root, qreal dpr) const {
+    if (!m_members) return;
     const auto* theme = ThemeManager::s_instance;
     const QColor surface = theme ? theme->surfaceColor() : QColor(Qt::white);
     const QColor card = theme ? theme->cardBackgroundColor() : QColor(Qt::lightGray);
     const int cell = cellSize();
     const QSizeF cellBox(cell, cell);
     for (int i = 0; i < m_shownMembers; ++i) {
-        const Picture& member = m_members[size_t(i)];
+        const Picture& member = (*m_members)[size_t(i)];
         const QRectF box(cellPosition(i), cellBox);
         const bool unnamed = member.name.isEmpty();
         const bool pending = !member.url.isEmpty() && member.state != PictureState::Ready && !member.retryable
@@ -466,20 +515,31 @@ void AvatarItem::paintBadges(QSGNode* root, qreal dpr) const {
 }
 
 QSGNode* AvatarItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
-    delete oldNode;
-    if (width() <= 0.0 || height() <= 0.0 || !window()) return nullptr;
-    auto* root = new QSGNode;
-    const qreal dpr = ScenePaint::pixelRatio(this);
-    if (placeholderShown()) paintDisc(root, dpr);
-    if (hasImage()) {
-        auto* fade = new QSGOpacityNode;
-        fade->setOpacity(m_fade.value());
-        root->appendChildNode(fade);
-        const QSizeF fitted = QSizeF(m_picture.image.size()).scaled(size(), Qt::KeepAspectRatio);
-        ScenePaint::addImage(fade, window(), m_picture.image, QRectF(ScenePaint::centered(boundingRect(), fitted), fitted));
+    if (width() <= 0.0 || height() <= 0.0 || !window()) {
+        delete oldNode;
+        m_contentDirty = true;
+        return nullptr;
     }
-    if (isComposite()) paintMembers(root, dpr);
-    paintBadges(root, dpr);
+    auto* root = static_cast<AvatarNode*>(oldNode);
+    if (!root || m_contentDirty) {
+        const std::unique_ptr<QSGNode> replaced(root);
+        root = new AvatarNode;
+        const qreal dpr = ScenePaint::pixelRatio(this);
+        if (placeholderShown()) paintDisc(root, dpr);
+        if (hasImage()) {
+            auto* fade = new QSGOpacityNode;
+            fade->setOpacity(m_fade.value());
+            root->appendChildNode(fade);
+            root->fade = fade;
+            const QSizeF fitted = QSizeF(m_picture.image.size()).scaled(size(), Qt::KeepAspectRatio);
+            ScenePaint::addImage(fade, window(), m_picture.image, QRectF(ScenePaint::centered(boundingRect(), fitted), fitted));
+        }
+        if (isComposite()) paintMembers(root, dpr);
+        paintBadges(root, dpr);
+        m_contentDirty = false;
+        return root;
+    }
+    if (root->fade) root->fade->setOpacity(m_fade.value());
     return root;
 }
 

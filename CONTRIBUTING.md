@@ -107,7 +107,7 @@ to the same branch.
 
 ## 📐 Coding guidelines
 
-The source layout and the reason behind the main design decisions are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The source layout and the reason behind the main design decisions are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For porting to macOS, Windows, or Android, see [docs/PORTING.md](docs/PORTING.md).
 
 - **C++:** C++20 (`CMAKE_CXX_STANDARD 20`), Qt 6.8 or newer. Use RAII for resource management. Keep logic out of the
   presentation layer and expose data to QML through `Q_PROPERTY` and item models. Move heavy work off the UI thread.

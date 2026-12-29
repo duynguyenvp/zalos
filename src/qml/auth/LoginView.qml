@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 Rectangle {
@@ -59,7 +58,7 @@ Rectangle {
         clip: true
         implicitWidth: root.width
         contentWidth: availableWidth
-        T.ScrollBar.horizontal.policy: T.ScrollBar.AlwaysOff
+        ZScroll.horizontal.policy: ZScroll.AlwaysOff
 
         Item {
             id: scrollContent
@@ -214,6 +213,7 @@ Rectangle {
                                                     anchors.fill: parent
                                                     visible: !qrServerImage.visible
                                                     source: ZaloClient.qrLogin.renderedUrl
+                                                    asynchronous: true
                                                     smooth: false
                                                     fillMode: Image.PreserveAspectFit
                                                 }

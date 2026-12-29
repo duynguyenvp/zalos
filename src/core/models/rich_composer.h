@@ -37,13 +37,15 @@ public:
 
     Q_INVOKABLE void flushPreedit();
     Q_INVOKABLE void resetPreedit();
-    Q_INVOKABLE bool apply(const QString& st, int start, int end);
-    Q_INVOKABLE void toggleList(const QString& st, int start, int end);
-    Q_INVOKABLE void changeIndent(int delta, int start, int end);
+    Q_INVOKABLE bool perform(const QString& action, int start, int end);
+    bool apply(const QString& st, int start, int end);
+    void toggleList(const QString& st, int start, int end);
+    void changeIndent(int delta, int start, int end);
     Q_INVOKABLE void clearFormatting(int start, int end);
     Q_INVOKABLE void refresh(int start, int end);
     QVariantList styles() const;
     Q_INVOKABLE bool sendsOnKey(int key, int modifiers) const;
+    Q_INVOKABLE QString actionForKey(int key, int modifiers) const;
     void setCtrlEnterSends(bool enabled);
 
     bool insertMention(const QString& uid, const QString& name, int start, int end);

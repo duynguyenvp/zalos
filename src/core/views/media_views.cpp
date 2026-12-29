@@ -44,6 +44,7 @@ StickerCategoryList::StickerCategoryList(QObject* parent) : QObject(parent) {}
 void StickerCategoryList::setSource(const QVariantList& value) {
     m_source = value;
     m_categories.resize(this, value.size());
+    m_categories.shrink(8);
     for (qsizetype i = 0; i < value.size(); ++i) m_categories[i]->apply(value.at(i).toMap());
     emit changed();
 }
@@ -127,7 +128,8 @@ void ImageViewerEntries::assignDrawing(const QString& url) {
 }
 
 void ImageViewerEntries::clear() {
-    m_items.resize(this, 0);
+    m_items.clear();
+    m_items.shrink(8);
     emit changed();
 }
 
@@ -395,95 +397,6 @@ void ImageViewerState::setCurrentIsAnimated(bool value) {
     emit currentIsAnimatedChanged();
 }
 
-AnnotationStroke::AnnotationStroke(QObject* parent) : QObject(parent) {}
-
-void AnnotationStroke::start(const QString& type, const QString& color, qreal posX, qreal posY) {
-    m_type = type;
-    m_color = color;
-    if (type == QStringLiteral("pen")) {
-        m_points.clear();
-        m_points.append(QPointF(posX, posY));
-    } else if (type == QStringLiteral("rect")) {
-        m_startX = posX;
-        m_startY = posY;
-        m_x = posX;
-        m_y = posY;
-    } else if (type == QStringLiteral("arrow")) {
-        m_x1 = posX;
-        m_y1 = posY;
-        m_x2 = posX;
-        m_y2 = posY;
-    }
-}
-
-void AnnotationStroke::startText(const QString& color, const QString& text, qreal posX, qreal posY) {
-    m_type = QStringLiteral("text");
-    m_color = color;
-    m_text = text;
-    m_x = posX;
-    m_y = posY;
-}
-
-void AnnotationStroke::addPoint(qreal posX, qreal posY) {
-    if (!m_points.isEmpty()) {
-        const QPointF last = m_points.constLast();
-        if (qAbs(last.x() - posX) + qAbs(last.y() - posY) < 2) return;
-    }
-    m_points.append(QPointF(posX, posY));
-    emit changed();
-}
-
-void AnnotationStroke::dragRect(qreal posX, qreal posY) {
-    m_x = qMin(m_startX, posX);
-    m_y = qMin(m_startY, posY);
-    m_w = qAbs(posX - m_startX);
-    m_h = qAbs(posY - m_startY);
-    emit changed();
-}
-
-void AnnotationStroke::dragArrow(qreal posX, qreal posY) {
-    m_x2 = posX;
-    m_y2 = posY;
-    emit changed();
-}
-
-AnnotationStrokes::AnnotationStrokes(QObject* parent) : QObject(parent) {}
-
-AnnotationStroke* AnnotationStrokes::at(int index) const {
-    if (index < 0 || index >= m_strokes.size()) return nullptr;
-    return m_strokes.at(index);
-}
-
-AnnotationStroke* AnnotationStrokes::startStroke(const QString& type, const QString& color, qreal posX, qreal posY) {
-    auto* stroke = m_strokes.acquire(this);
-    stroke->start(type, color, posX, posY);
-    return stroke;
-}
-
-void AnnotationStrokes::appendText(const QString& color, const QString& text, qreal posX, qreal posY) {
-    auto* stroke = m_strokes.acquire(this);
-    stroke->startText(color, text, posX, posY);
-    m_strokes.append(stroke);
-    emit changed();
-}
-
-void AnnotationStrokes::append(AnnotationStroke* stroke) {
-    if (!stroke) return;
-    m_strokes.append(stroke);
-    emit changed();
-}
-
-void AnnotationStrokes::removeLast() {
-    if (m_strokes.isEmpty()) return;
-    m_strokes.popLast();
-    emit changed();
-}
-
-void AnnotationStrokes::clear() {
-    m_strokes.clear();
-    emit changed();
-}
-
 GifGridModel::GifGridModel(QObject* parent) : RowListModel(parent) {}
 
 std::span<const Models::RowColumn> GifGridModel::columns() const {
@@ -497,15 +410,27 @@ std::span<const Models::RowColumn> GifGridModel::columns() const {
     return kColumns;
 }
 
+QVariantList GifGridModel::source() const {
+    QVariantList out;
+    out.reserve(m_items.size());
+    for (const Entry& e : m_items) {
+        out.append(QVariantMap{
+            {QStringLiteral("id"), e.gifId},
+            {QStringLiteral("preview"), e.preview},
+            {QStringLiteral("url"), e.url},
+            {QStringLiteral("width"), e.width},
+            {QStringLiteral("height"), e.height},
+        });
+    }
+    return out;
+}
+
 void GifGridModel::setSource(const QVariantList& value) {
-    if (m_source == value) return;
-    if (m_active) beginResetModel();
-    m_source = value;
-    m_items.clear();
-    m_items.reserve(value.size());
+    QList<Entry> next;
+    next.reserve(value.size());
     for (const QVariant& item : value) {
         const QVariantMap map = item.toMap();
-        m_items.append(Entry{
+        next.append(Entry{
             textOf(map, QStringLiteral("id")),
             textOf(map, QStringLiteral("preview")),
             textOf(map, QStringLiteral("url")),
@@ -513,6 +438,9 @@ void GifGridModel::setSource(const QVariantList& value) {
             intOr(map, QStringLiteral("height"), 0),
         });
     }
+    if (m_items == next) return;
+    if (m_active) beginResetModel();
+    m_items = std::move(next);
     if (m_active) endResetModel();
     emit sourceChanged();
     if (m_active) emit countChanged();
@@ -546,15 +474,19 @@ std::span<const Models::RowColumn> StickerGridModel::columns() const {
     return kColumns;
 }
 
+QVariantList StickerGridModel::source() const {
+    QVariantList out;
+    out.reserve(m_items.size());
+    for (const Entry& e : m_items) out.append(e.raw);
+    return out;
+}
+
 void StickerGridModel::setSource(const QVariantList& value) {
-    if (m_source == value) return;
-    if (m_active) beginResetModel();
-    m_source = value;
-    m_items.clear();
-    m_items.reserve(value.size());
+    QList<Entry> next;
+    next.reserve(value.size());
     for (const QVariant& item : value) {
         const QVariantMap map = item.toMap();
-        m_items.append(Entry{
+        next.append(Entry{
             textOf(map, QStringLiteral("id")),
             intOr(map, QStringLiteral("cateId"), 0),
             intOr(map, QStringLiteral("type"), 0),
@@ -567,6 +499,9 @@ void StickerGridModel::setSource(const QVariantList& value) {
             map,
         });
     }
+    if (m_items == next) return;
+    if (m_active) beginResetModel();
+    m_items = std::move(next);
     if (m_active) endResetModel();
     emit sourceChanged();
     if (m_active) emit countChanged();

@@ -6,60 +6,52 @@ import Zalos
 ZPopupMenu {
     id: messageMenu
     required property ZTextArea input
-    property string messageId: ""
-    property string messageText: ""
-    property bool messageIsMine: false
-    readonly property int bankHintCount: TextUtils.hasSixDigits(messageText) ? ZaloClient.bankAccounts.hintCount(messageText) : 0
-    property string messageType: ""
-    property string messageUrl: ""
-    property int albumCount: 0
-    property bool messageHasCoords: false
-    property real messageLat: 0
-    property real messageLng: 0
-    property int messageBankBin: 0
-    property string messageBankName: ""
-    property string messageBankAccount: ""
-    property string messageBankHolder: ""
+    property bool canModerate: false
+    readonly property MessageMenuMessageView message: MessageMenuMessageView {}
+    readonly property MessageMenuInfoView info: MessageMenuInfoView {}
+    readonly property int bankHintCount: TextUtils.hasSixDigits(messageMenu.message.text) ? ZaloClient.bankAccounts.hintCount(messageMenu.message.text) : 0
     signal viewerRequested(string msgId)
     signal selectionRequested(string msgId)
     signal quickMessageRequested(string text)
     signal translateRequested(string msgId, string text)
-    signal saveImageRequested()
-    signal saveFileRequested()
+    signal saveImageRequested(string url)
+    signal saveFileRequested(string url, string name)
     signal deleteForEveryoneRequested(string msgId)
-    property bool canModerate: false
-    property bool canReact: false
-    property bool canReply: false
-    property bool canForward: false
-    property bool canCopy: false
 
-    readonly property string msgId: messageMenu.messageId
+    readonly property string msgId: messageMenu.message.messageId
     readonly property bool isServerMessage: ZaloClient.isServerMessageId(msgId)
     readonly property bool inMyDocs: ZaloClient.currentConversationId === ZaloClient.myCloudId
-    readonly property bool isBankCardSavable: messageMenu.messageType === "bankcard"
-                                              && (messageMenu.messageBankAccount !== "" || messageMenu.messageBankBin > 0)
-    readonly property bool canTranslate: ZaloClient.translator.enabled && messageMenu.canCopy
-                                         && (messageMenu.messageType === "text" || messageMenu.messageType === "image"
-                                             || messageMenu.messageType === "video" || messageMenu.messageType === "link")
-                                         && messageMenu.messageText !== ""
+    readonly property bool isBankCardSavable: messageMenu.message.messageType === "bankcard"
+                                              && (messageMenu.info.bankAccount !== "" || messageMenu.info.bankBin > 0)
+    readonly property bool canTranslate: ZaloClient.translator.enabled && messageMenu.info.canCopy
+                                         && (messageMenu.message.messageType === "text" || messageMenu.message.messageType === "image"
+                                             || messageMenu.message.messageType === "video" || messageMenu.message.messageType === "link")
+                                         && messageMenu.message.text !== ""
     readonly property bool isTranslated: ZaloClient.translator.revision >= 0
                                          && ZaloClient.translator.stateOf(messageMenu.msgId) === "done"
-    readonly property bool hasMapSubmenu: messageMenu.messageType === "location" && messageMenu.messageHasCoords
+    readonly property bool canTranscribe: messageMenu.message.messageType === "voice" && ZaloClient.voiceTranscriber.available
+                                          && ZaloClient.voiceTranscriber.acceptsUrl(messageMenu.message.url)
+    readonly property bool isTranscribed: ZaloClient.voiceTranscriber.revision >= 0
+                                          && ZaloClient.voiceTranscriber.stateOf(messageMenu.msgId) !== ""
+    readonly property bool hasMapSubmenu: messageMenu.message.messageType === "location" && messageMenu.info.hasCoords
 
-    function buildBankPrefill(): string {
-        if (!messageMenu.isBankCardSavable) return messageMenu.messageText;
-        const bankLabel = messageMenu.messageBankBin > 0
-                          ? ZaloClient.bankDirectory.shortName(messageMenu.messageBankBin)
-                          : "";
-        const bank = bankLabel !== "" ? bankLabel : messageMenu.messageBankName;
-        let out = bank;
-        if (messageMenu.messageBankAccount !== "") {
-            out = out !== "" ? (out + " " + messageMenu.messageBankAccount) : messageMenu.messageBankAccount;
-        }
-        if (messageMenu.messageBankHolder !== "") {
-            out = out !== "" ? (out + " " + messageMenu.messageBankHolder) : messageMenu.messageBankHolder;
-        }
-        return out !== "" ? out : messageMenu.messageText;
+    function load(msg: var): bool {
+        messageMenu.message.source = msg;
+        messageMenu.info.source = ZaloClient.chatController.menuInfoFor(messageMenu.message.messageId);
+        messageMenu.canModerate = ZaloClient.canModerateCurrent();
+        return messageMenu.info.hasMenu;
+    }
+
+    function openBankAccounts(): void {
+        const prefill = messageMenu.isBankCardSavable
+                        ? ZaloClient.chatController.bankPrefill(messageMenu.message.text, Math.round(messageMenu.info.bankBin), messageMenu.info.bankName,
+                                                                messageMenu.info.bankAccount, messageMenu.info.bankHolder)
+                        : messageMenu.message.text;
+        ZaloClient.ui.openBankAccounts(prefill);
+    }
+
+    function openReport(): void {
+        reportDialogLazy.open();
     }
 
     contentItem: ColumnLayout {
@@ -74,66 +66,70 @@ ZPopupMenu {
         }
 
         ZMenuRow {
-            visible: messageMenu.messageType === "image" && messageMenu.messageUrl !== ""
+            visible: messageMenu.message.messageType === "image" && messageMenu.message.url !== ""
             icon: "zoom_in"
             label: I18n.t("Xem ảnh", "View picture")
             onTriggered: { messageMenu.viewerRequested(messageMenu.msgId); messageMenu.close(); }
         }
         ZMenuRow {
-            visible: (messageMenu.messageType === "video"
-                      || (messageMenu.messageType === "file"
-                          && ZaloClient.files.isVideoName(messageMenu.messageText || messageMenu.messageUrl)))
-                     && messageMenu.messageUrl !== ""
+            visible: (messageMenu.message.messageType === "video"
+                      || (messageMenu.message.messageType === "file"
+                          && ZaloClient.files.isVideoName(messageMenu.message.text || messageMenu.message.url)))
+                     && messageMenu.message.url !== ""
             icon: "play"
             label: I18n.t("Xem video", "Watch video")
             onTriggered: { messageMenu.viewerRequested(messageMenu.msgId); messageMenu.close(); }
         }
         ZMenuRow {
-            visible: messageMenu.messageType === "image" && messageMenu.messageUrl !== ""
+            visible: messageMenu.message.messageType === "image" && messageMenu.message.url !== ""
             icon: "copy"
             label: I18n.t("Sao chép ảnh", "Copy picture")
-            onTriggered: { ZaloClient.mediaSaver.copyImage(messageMenu.messageUrl); messageMenu.close(); }
+            onTriggered: { ZaloClient.mediaSaver.copyImage(messageMenu.message.url); messageMenu.close(); }
         }
         ZMenuRow {
-            visible: messageMenu.messageType === "image" && messageMenu.messageUrl !== ""
+            visible: messageMenu.message.messageType === "image" && messageMenu.message.url !== ""
             icon: "download"
             label: I18n.t("Lưu ảnh về máy", "Save picture")
-            onTriggered: { messageMenu.saveImageRequested(); messageMenu.close(); }
+            onTriggered: { messageMenu.saveImageRequested(messageMenu.message.url); messageMenu.close(); }
         }
         ZMenuRow {
             objectName: "saveAlbumRow"
-            visible: messageMenu.messageType === "image" && messageMenu.albumCount > 1
+            visible: messageMenu.message.messageType === "image" && messageMenu.info.albumCount > 1
             icon: "download"
-            label: I18n.t("Lưu tất cả " + messageMenu.albumCount + " ảnh", "Save all " + messageMenu.albumCount + " pictures")
+            label: I18n.t("Lưu tất cả " + messageMenu.info.albumCount + " ảnh", "Save all " + messageMenu.info.albumCount + " pictures")
             onTriggered: { ZaloClient.mediaSaver.saveAlbum(messageMenu.msgId); messageMenu.close(); }
         }
         ZMenuRow {
             objectName: "menuQuickMessageRow"
-            visible: messageMenu.messageType === "text" && messageMenu.messageText !== ""
+            visible: messageMenu.message.messageType === "text" && messageMenu.message.text !== ""
             icon: "quick_message"
             label: I18n.t("Tạo tin nhắn nhanh", "Create quick message")
-            onTriggered: { messageMenu.quickMessageRequested(messageMenu.messageText); messageMenu.close(); }
+            onTriggered: { messageMenu.quickMessageRequested(messageMenu.message.text); messageMenu.close(); }
         }
         ZMenuRow {
             objectName: "saveFileAsRow"
-            visible: (messageMenu.messageType === "file" || messageMenu.messageType === "video")
-                     && messageMenu.messageUrl !== ""
+            visible: (messageMenu.message.messageType === "file" || messageMenu.message.messageType === "video")
+                     && messageMenu.message.url !== ""
             icon: "download"
             label: I18n.t("Lưu thành…", "Save as…")
-            onTriggered: { messageMenu.saveFileRequested(); messageMenu.close(); }
+            onTriggered: { messageMenu.saveFileRequested(messageMenu.message.url, messageMenu.message.messageType === "file" ? messageMenu.message.text : ""); messageMenu.close(); }
         }
         ZMenuRow {
             objectName: "menuReplyRow"
-            visible: messageMenu.canReply
+            visible: messageMenu.info.canReply
             icon: "reply"
             label: I18n.t("Trả lời", "Reply")
             onTriggered: { ZaloClient.setReplyTarget(messageMenu.msgId); messageMenu.close(); messageMenu.input.forceActiveFocus(); }
         }
         ZMenuRow {
-            visible: messageMenu.canCopy && messageMenu.messageText !== ""
+            objectName: "menuCopyRow"
+            visible: messageMenu.info.canCopy && messageMenu.message.text !== ""
             icon: "copy"
-            label: I18n.t("Sao chép", "Copy")
-            onTriggered: { ZaloClient.copyText(messageMenu.messageText); messageMenu.close(); }
+            label: messageMenu.message.selection !== "" ? I18n.t("Sao chép đoạn chọn", "Copy selection") : I18n.t("Sao chép", "Copy")
+            onTriggered: {
+                ZaloClient.copyText(messageMenu.message.selection !== "" ? messageMenu.message.selection : messageMenu.message.text);
+                messageMenu.close();
+            }
         }
         ZMenuRow {
             objectName: "menuTranslateRow"
@@ -142,7 +138,18 @@ ZPopupMenu {
             label: messageMenu.isTranslated ? I18n.t("Ẩn bản dịch", "Hide translation") : I18n.t("Dịch", "Translate")
             onTriggered: {
                 if (messageMenu.isTranslated) ZaloClient.translator.hide(messageMenu.msgId);
-                else messageMenu.translateRequested(messageMenu.msgId, messageMenu.messageText);
+                else messageMenu.translateRequested(messageMenu.msgId, messageMenu.message.text);
+                messageMenu.close();
+            }
+        }
+        ZMenuRow {
+            objectName: "menuTranscribeRow"
+            visible: messageMenu.canTranscribe
+            icon: "format_text"
+            label: messageMenu.isTranscribed ? I18n.t("Ẩn văn bản", "Hide text") : I18n.t("Chuyển thành văn bản", "Convert to text")
+            onTriggered: {
+                if (messageMenu.isTranscribed) ZaloClient.voiceTranscriber.hide(messageMenu.msgId);
+                else ZaloClient.voiceTranscriber.transcribe(messageMenu.msgId, messageMenu.message.url);
                 messageMenu.close();
             }
         }
@@ -153,7 +160,7 @@ ZPopupMenu {
             label: messageMenu.isBankCardSavable
                    ? I18n.t("Lưu tài khoản ngân hàng", "Save bank account")
                    : I18n.t("Lưu tài khoản ngân hàng trong tin nhắn", "Save bank account from message")
-            onTriggered: { ZaloClient.ui.openBankAccounts(messageMenu.buildBankPrefill()); messageMenu.close(); }
+            onTriggered: { messageMenu.openBankAccounts(); messageMenu.close(); }
         }
         ZSubMenuRow {
             objectName: "menuChooseMapRow"
@@ -177,9 +184,9 @@ ZPopupMenu {
                         icon: mapRow.iconName
                         label: mapRow.title
                         onTriggered: {
-                            ZaloClient.openLocationInMap(mapRow.provider, messageMenu.messageLat,
-                                                         messageMenu.messageLng, messageMenu.messageText,
-                                                         messageMenu.messageUrl);
+                            ZaloClient.links.openLocationInMap(mapRow.provider, messageMenu.info.lat,
+                                                         messageMenu.info.lng, messageMenu.message.text,
+                                                         messageMenu.message.url);
                             messageMenu.close();
                         }
                     }
@@ -188,21 +195,21 @@ ZPopupMenu {
         }
         ZMenuRow {
             objectName: "menuForwardRow"
-            visible: messageMenu.canForward
+            visible: messageMenu.info.canForward
             icon: "forward"
             label: I18n.t("Chuyển tiếp", "Forward")
-            onTriggered: { ZaloClient.openForwardModal(messageMenu.msgId, messageMenu.messageText); messageMenu.close(); }
+            onTriggered: { ZaloClient.openForwardModal(messageMenu.msgId, messageMenu.message.text); messageMenu.close(); }
         }
         ZMenuRow {
             objectName: "menuForwardAlbumRow"
-            visible: messageMenu.canForward && messageMenu.messageType === "image" && messageMenu.albumCount > 1
+            visible: messageMenu.info.canForward && messageMenu.message.messageType === "image" && messageMenu.info.albumCount > 1
             icon: "forward"
-            label: I18n.t("Chuyển tiếp tất cả " + messageMenu.albumCount + " ảnh", "Forward all " + messageMenu.albumCount + " pictures")
-            onTriggered: { ZaloClient.openForwardAlbum(messageMenu.msgId, messageMenu.messageText); messageMenu.close(); }
+            label: I18n.t("Chuyển tiếp tất cả " + messageMenu.info.albumCount + " ảnh", "Forward all " + messageMenu.info.albumCount + " pictures")
+            onTriggered: { ZaloClient.openForwardAlbum(messageMenu.msgId, messageMenu.message.text); messageMenu.close(); }
         }
         ZMenuRow {
             objectName: "menuSaveToDocsRow"
-            visible: messageMenu.canForward && ZaloClient.myCloudId !== ""
+            visible: messageMenu.info.canForward && ZaloClient.myCloudId !== ""
                      && ZaloClient.currentConversationId !== ZaloClient.myCloudId
             icon: "my_docs"
             label: I18n.t("Lưu vào Tài liệu của tôi", "Save to My Documents")
@@ -210,15 +217,15 @@ ZPopupMenu {
         }
         ZMenuRow {
             objectName: "menuShareRow"
-            visible: messageMenu.canForward && messageMenu.isServerMessage
+            visible: messageMenu.info.canForward && messageMenu.isServerMessage
             icon: "share"
             label: I18n.t("Chia sẻ", "Share")
-            onTriggered: { ZaloClient.openShareModal(messageMenu.msgId, messageMenu.messageText); messageMenu.close(); }
+            onTriggered: { ZaloClient.openShareModal(messageMenu.msgId, messageMenu.message.text); messageMenu.close(); }
         }
         ZMenuRow {
             id: pinMenuRow
             readonly property bool pinned: ZaloClient.pins.pins.length >= 0 && ZaloClient.pins.isPinned(messageMenu.msgId)
-            visible: !ZaloClient.currentConversationIsCloud && (messageMenu.canReply || pinMenuRow.pinned)
+            visible: !ZaloClient.currentConversationIsCloud && (messageMenu.info.canReply || pinMenuRow.pinned)
             icon: "pin"
             label: pinMenuRow.pinned ? I18n.t("Bỏ ghim tin nhắn", "Unpin message") : I18n.t("Ghim tin nhắn", "Pin message")
             onTriggered: {
@@ -231,7 +238,7 @@ ZPopupMenu {
             objectName: "menuRemindRow"
             owner: messageMenu
             hoverOpens: messageMenu.opened
-            visible: messageMenu.messageType === "text" && messageMenu.messageText !== ""
+            visible: messageMenu.message.messageType === "text" && messageMenu.message.text !== ""
             icon: "reminder"
             label: I18n.t("Nhắc tôi", "Remind me")
             submenu: ZSubMenu {
@@ -265,27 +272,27 @@ ZPopupMenu {
             }
         }
         ZMenuRow {
-            visible: messageMenu.isServerMessage && messageMenu.messageIsMine === true && !messageMenu.inMyDocs
-                     && messageMenu.messageType !== "call" && ZaloClient.removal.canRecall(messageMenu.msgId)
+            visible: messageMenu.isServerMessage && messageMenu.message.isMine === true && !messageMenu.inMyDocs
+                     && messageMenu.message.messageType !== "call" && ZaloClient.removal.canRecall(messageMenu.msgId)
             icon: "undo"
             danger: true
             label: I18n.t("Thu hồi", "Recall")
             onTriggered: { ZaloClient.removal.recallMessage(messageMenu.msgId); messageMenu.close(); }
         }
         ZMenuRow {
-            visible: messageMenu.isServerMessage && messageMenu.messageIsMine !== true
-                     && messageMenu.messageType !== "call"
+            visible: messageMenu.isServerMessage && messageMenu.message.isMine !== true
+                     && messageMenu.message.messageType !== "call"
             icon: "flag"
             danger: true
             label: I18n.t("Báo cáo vi phạm", "Report abuse")
             onTriggered: {
                 messageMenu.close();
-                reportMessageConfirm.open();
+                messageMenu.openReport();
             }
         }
         ZMenuRow {
             objectName: "deleteForEveryoneRow"
-            visible: messageMenu.isServerMessage && messageMenu.canModerate && messageMenu.messageIsMine !== true
+            visible: messageMenu.isServerMessage && messageMenu.canModerate && messageMenu.message.isMine !== true
             icon: "trash"
             danger: true
             label: I18n.t("Xóa với mọi người", "Delete for everyone")
@@ -297,7 +304,7 @@ ZPopupMenu {
             danger: true
             objectName: "deleteForMeRow"
             label: !messageMenu.inMyDocs ? I18n.t("Xóa chỉ ở phía tôi", "Delete for me")
-                   : (messageMenu.messageType === "file" ? I18n.t("Xóa tệp", "Delete file")
+                   : (messageMenu.message.messageType === "file" ? I18n.t("Xóa tệp", "Delete file")
                                                          : I18n.t("Xóa tin nhắn", "Delete message"))
             onTriggered: { ZaloClient.removal.deleteMessageForMe(messageMenu.msgId); messageMenu.close(); }
         }
@@ -312,14 +319,17 @@ ZPopupMenu {
         ListElement { provider: "vietmap"; title: "Vietmap"; iconName: "map_vietmap" }
     }
 
-    ZConfirmDialog {
-        id: reportMessageConfirm
-        objectName: "reportMessageConfirmDialog"
-        maxWidth: 340
-        danger: true
-        title: I18n.t("Báo cáo tin nhắn này?", "Report this message?")
-        message: I18n.t("Tin nhắn sẽ được gửi tới Zalo để xem xét.", "The message will be sent to Zalo for review.")
-        okText: I18n.t("Báo cáo", "Report")
-        onAccepted: ZaloClient.reportAbuse(ZaloClient.currentConversationId, ZaloClient.currentConversationIsGroup, 0, messageMenu.messageText)
+    LazyPopup {
+        id: reportDialogLazy
+        ZConfirmDialog {
+            objectName: "reportMessageConfirmDialog"
+            parent: messageMenu.parent
+            maxWidth: 340
+            danger: true
+            title: I18n.t("Báo cáo tin nhắn này?", "Report this message?")
+            message: I18n.t("Tin nhắn sẽ được gửi tới Zalo để xem xét.", "The message will be sent to Zalo for review.")
+            okText: I18n.t("Báo cáo", "Report")
+            onAccepted: ZaloClient.reportAbuse(ZaloClient.currentConversationId, ZaloClient.currentConversationIsGroup, 0, messageMenu.message.text)
+        }
     }
 }

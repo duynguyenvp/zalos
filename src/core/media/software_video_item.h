@@ -1,13 +1,13 @@
 #pragma once
 
+#include "z_video_frame.h"
+
 #include <QImage>
 #include <QMutex>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSize>
-#include <QVideoFrame>
-#include <QVideoSink>
 #include <QtQml/qqmlregistration.h>
 
 namespace Zalos::Core::Media {
@@ -16,7 +16,7 @@ class SoftwareVideoItem : public QQuickItem {
     Q_OBJECT
     QML_NAMED_ELEMENT(ZSoftwareVideoItem)
     Q_PROPERTY(int fillMode READ fillMode WRITE setFillMode NOTIFY fillModeChanged FINAL)
-    Q_PROPERTY(QVideoSink* videoSink READ videoSink CONSTANT FINAL)
+    Q_PROPERTY(Zalos::Core::Media::ZVideoSink* videoSink READ videoSink CONSTANT FINAL)
 
 public:
     explicit SoftwareVideoItem(QQuickItem* parent = nullptr);
@@ -24,7 +24,7 @@ public:
 
     int fillMode() const;
     void setFillMode(int mode);
-    Q_INVOKABLE QVideoSink* videoSink() const { return m_sink; }
+    Q_INVOKABLE Zalos::Core::Media::ZVideoSink* videoSink() const { return m_sink; }
     bool hasFrame() const;
     QSize frameSize() const;
     quint64 conversionCount() const { return m_conversionCount; }
@@ -42,7 +42,7 @@ protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private slots:
-    void onVideoFrameChanged(const QVideoFrame& frame);
+    void onVideoFrameChanged(const Zalos::Core::Media::ZVideoFrame& frame);
 
 private:
     void watchWindow(QQuickWindow* next);
@@ -50,10 +50,11 @@ private:
     void convertPendingFrame();
     void showImage(const QImage& image);
 
-    QVideoSink* m_sink{nullptr};
+    ZVideoSink* m_sink{nullptr};
     mutable QMutex m_mutex;
     QImage m_image;
-    QVideoFrame m_pendingFrame;
+    QImage m_spareImage;
+    ZVideoFrame m_pendingFrame;
     bool m_hasPendingFrame{false};
     bool m_converting{false};
     quint64 m_generation{0};

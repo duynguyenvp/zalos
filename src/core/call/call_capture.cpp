@@ -121,7 +121,7 @@ bool CallCapture::screenShareAvailable() const {
     return CameraSender::encoderAvailable() && CameraSender::screenAvailable();
 }
 
-void CallCapture::setLocalVideoSink(QVideoSink* sink) {
+void CallCapture::setLocalVideoSink(Media::ZVideoSink* sink) {
     m_localSink = sink;
     if (m_sender) m_sender->setPreviewSink(sink);
 }
@@ -294,9 +294,11 @@ void CallCapture::startScreenShareTarget(const QString& targetId) {
 }
 
 void CallCapture::closeScreenPicker() {
-    if (!m_screenPickerOpen) return;
+    if (!m_screenPickerOpen && m_screenSources.isEmpty()) return;
     m_screenPickerOpen = false;
+    m_screenSources.clear();
     emit screenPickerChanged();
+    emit screenSourcesChanged();
 }
 
 void CallCapture::applyScreenShareTarget(const QString& targetId) {

@@ -29,7 +29,9 @@
 #include <sys/prctl.h>
 #endif
 #include <thread>
+#if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
+#endif
 
 using namespace zcall::audio;
 
@@ -342,11 +344,13 @@ int main(int argc, char** argv) {
     if (!playout.flush(kMixJoinSec)) {
         sink->abort();
         if (!playout.flush(kMixJoinSec)) {
+            Recorder::instance().setEnabled(false);
             std::fflush(stderr);
             ::_exit(0);
         }
     }
     sink->close();
+    Recorder::instance().setEnabled(false);
     std::vector<std::pair<std::string, int64_t>> stats;
     const auto snap = playout.stats().snapshot();
     for (size_t i = 0; i < snap.size(); ++i)

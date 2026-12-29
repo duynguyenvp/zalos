@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QMetaObject>
+#include <QPointer>
 #include <QSaveFile>
 #include <QThreadPool>
 #include <QUrl>
@@ -70,7 +71,7 @@ QString NotificationIcon::resolve(const QString& avatarUrl, const QString& cache
 }
 
 void NotificationIcon::resolveAsync(const QString& avatarUrl, QObject* context, const std::function<void(const QString&)>& done) {
-    if (avatarUrl.isEmpty()) {
+    if (!context || avatarUrl.isEmpty()) {
         done(QString());
         return;
     }
@@ -85,9 +86,13 @@ void NotificationIcon::resolveAsync(const QString& avatarUrl, QObject* context, 
         done(fresh);
         return;
     }
-    QThreadPool::globalInstance()->start([avatarUrl, cacheDir, context, done]() {
+    QPointer<QObject> guard(context);
+    QThreadPool::globalInstance()->start([avatarUrl, cacheDir, guard, done]() {
         const QString path = resolve(avatarUrl, cacheDir);
-        QMetaObject::invokeMethod(context, [done, path]() { done(path); });
+        if (!guard) return;
+        QMetaObject::invokeMethod(guard.data(), [guard, done, path]() {
+            if (guard) done(path);
+        });
     });
 }
 

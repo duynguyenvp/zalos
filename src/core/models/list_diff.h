@@ -10,6 +10,20 @@
 
 namespace Zalos::Core::Models {
 
+template <typename Marked, typename OnRun>
+void forEachMarkedRun(int rows, Marked marked, OnRun onRun) {
+    int first = -1;
+    for (int row = 0; row < rows; ++row) {
+        if (marked(row)) {
+            if (first < 0) first = row;
+        } else if (first >= 0) {
+            onRun(first, row - 1);
+            first = -1;
+        }
+    }
+    if (first >= 0) onRun(first, rows - 1);
+}
+
 template <typename Item>
 struct ListDiffOps {
     std::function<void(QVector<Item>&&)> reset;

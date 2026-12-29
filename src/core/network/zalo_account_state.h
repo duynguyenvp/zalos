@@ -9,7 +9,9 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <algorithm>
 #include <functional>
+#include <utility>
 
 #include "base/bounded_hash.h"
 #include "network/in_flight_keys.h"
@@ -45,8 +47,20 @@ struct AccountState {
 
     struct GroupRoster {
         QStringList members;
+        QVector<size_t> memberKeys;
         QSet<QString> admins;
         QString creator;
+
+        void indexMembers() {
+            memberKeys.clear();
+            memberKeys.reserve(members.size());
+            for (const QString& id : std::as_const(members)) memberKeys.append(qHash(id));
+            std::sort(memberKeys.begin(), memberKeys.end());
+        }
+        bool hasMember(const QString& id) const {
+            return std::binary_search(memberKeys.cbegin(), memberKeys.cend(), qHash(id));
+        }
+        bool isManagedBy(const QString& id) const { return creator == id || admins.contains(id); }
     };
 
     struct CloudPageState {
@@ -65,21 +79,9 @@ struct AccountState {
     QHash<QString, QString> m_messageThread;
     QHash<QString, int> m_ingestDrops;
     BoundedSet<QString> m_brokenMedia;
-    QSet<QString> m_onlineIds;
     QSet<QString> m_officialIds;
     QSet<QString> m_inactiveIds;
-    QVariantList m_stickerSuggestions;
-    QString m_stickerSuggestDraft;
-    QVariantMap m_phoneCard;
-    QString m_phoneCardDraftPhone;
-    BoundedHash<QString, QVariantMap> m_phoneCardCache;
-    QSet<QString> m_phoneCardDismissed;
-    bool m_phoneCardLimited{false};
-    QHash<QString, qint64> m_typingUntil;
-    QHash<QString, QString> m_typingUser;
     bool m_userLookupInFlight{false};
-    qint64 m_currentLastOnline{0};
-    qint64 m_lastTypingSent{0};
     QHash<QString, Profile> m_users;
     QHash<QString, QString> m_userCovers;
     QHash<QString, FullAvatar> m_fullAvatars;
@@ -91,14 +93,10 @@ struct AccountState {
     QSet<QString> m_friendIds;
     QSet<QString> m_groupIds;
     QSet<QString> m_pendingUserLookups;
-    QSet<QString> m_mutedIds;
     QHash<QString, QString> m_readOnlyThreads;
     BoundedHash<QString, StrangerRank> m_strangerRanks;
     bool m_friendsKnown{false};
     bool m_friendsIngested{false};
-    QSet<QString> m_archivedThreads;
-    QHash<QString, quint64> m_archiveOpGen;
-    QHash<QString, qint64> m_autoDeleteTtl;
     QSet<QString> m_historyLoaded;
     QString m_myUid;
     bool m_restoringSession{false};
@@ -110,10 +108,8 @@ struct AccountState {
     QHash<QString, CachePagingKey> m_cachePagingInFlight;
     QHash<QString, QVector<std::function<void()>>> m_cacheMergeWaiters;
     QStringList m_residentThreads;
-    QSet<QString> m_recentIds;
+    BoundedSet<QString> m_recentIds;
     QSet<QString> m_preloadPendingIds;
-    QStringList m_recentIdOrder;
-    QHash<QString, qint64> m_muteUntil;
     QHash<QString, GroupRoster> m_groupRosters;
     QHash<QString, QVariantList> m_draftMentions;
     QHash<QString, QString> m_groupVersions;
@@ -123,7 +119,6 @@ struct AccountState {
     QHash<QString, int> m_compositeRetries;
     BoundedSet<QString> m_compositeAsked;
     BoundedSet<QString> m_unresolvedMembers;
-    QHash<QString, int> m_serverSettings;
     QHash<QString, QString> m_aliases;
     bool m_realtimeWasUp{false};
     QSet<QString> m_historyExhausted;
@@ -133,9 +128,9 @@ struct AccountState {
     QStringList m_currentMentionIds;
     int m_composerUrgency{0};
     QHash<QString, int> m_pendingUrgency;
-    QHash<QString, QString> m_scrollAnchors;
-    QStringList m_scrollAnchorOrder;
+    BoundedHash<QString, QString> m_scrollAnchors;
     QVariantList m_pendingDraftAttachments;
+    QHash<QString, QVariantList> m_parkedAttachments;
     bool m_showSyncPrompt{false};
     bool m_syncPromptDismissedThisSession{false};
     QString m_voiceTarget;
@@ -157,8 +152,9 @@ struct AccountState {
     bool m_isConnected{false};
     QString m_kikiState{QStringLiteral("idle")};
     QHash<QString, LastGroupSender> m_lastGroupSender;
-    QSet<QString> m_bankCardFetching;
-    BoundedSet<QString> m_bankCardResolved;
+    BoundedSet<QString> m_reminderEvents;
+    BoundedSet<QString> m_reminderCards;
+    BoundedHash<QString, QString> m_reminderNotices;
 };
 
 }

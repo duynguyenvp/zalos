@@ -36,8 +36,20 @@ if [ "${WANT_ARCH}" != "$(uname -m)" ]; then
 fi
 echo "==> Target arch ${WANT_ARCH} on host $(uname -m): emulated=${EMULATED}"
 
+DOCKER_MEM_ARGS=()
+HOST_MEM_KIB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+if [[ "${HOST_MEM_KIB}" =~ ^[0-9]+$ ]] && [ "${HOST_MEM_KIB}" -ge 2097152 ]; then
+    HOST_MEM_MIB=$(( HOST_MEM_KIB / 1024 ))
+    CONT_MEM_MIB=$(( HOST_MEM_MIB * 80 / 100 ))
+    DOCKER_MEM_ARGS=(--memory="${CONT_MEM_MIB}m")
+    if [ "$("${DOCKER}" info --format '{{.SwapLimit}}' 2>/dev/null || true)" = "true" ]; then
+        DOCKER_MEM_ARGS+=(--memory-swap="$(( CONT_MEM_MIB + 1024 ))m")
+    fi
+    echo "==> Container memory cap: ${CONT_MEM_MIB}m (host ${HOST_MEM_MIB}m)"
+fi
+
 echo "==> Running ${BUILD_SCRIPT}..."
-"${DOCKER}" create --name "${CONTAINER}" --platform "${PLATFORM}" -u 0:0 -e HOME=/tmp -e ZALOS_EMULATED="${EMULATED}" "${IMAGE}" \
+"${DOCKER}" create --name "${CONTAINER}" --platform "${PLATFORM}" "${DOCKER_MEM_ARGS[@]}" -u 0:0 -e HOME=/tmp -e ZALOS_EMULATED="${EMULATED}" "${IMAGE}" \
     bash -eo pipefail -c "cd /workspace && ${BUILD_SCRIPT}" >/dev/null
 "${DOCKER}" start -a "${CONTAINER}"
 

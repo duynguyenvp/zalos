@@ -218,7 +218,7 @@ void ScreenshotAnnotationModel::discardDraft() {
     emit stateChanged();
 }
 
-void ScreenshotAnnotationModel::beginShape(const QString& kind, qreal nx, qreal ny) {
+void ScreenshotAnnotationModel::beginShape(const QString& kind, qreal nx, qreal ny, const QString& colorHex) {
     Kind parsed = Kind::Pen;
     if (!parseKind(kind, parsed)) return;
     if (m_drafting) endShape(QString());
@@ -226,7 +226,8 @@ void ScreenshotAnnotationModel::beginShape(const QString& kind, qreal nx, qreal 
     const QPointF p = toBase(QPointF(nx, ny));
     Shape shape;
     shape.kind = parsed;
-    shape.color = annotationAccent();
+    const QColor chosen(colorHex);
+    shape.color = chosen.isValid() ? chosen : annotationAccent();
     if (parsed == Kind::Rect || parsed == Kind::Arrow) {
         shape.points = {p, p};
     } else {
@@ -314,13 +315,13 @@ void ScreenshotAnnotationModel::reset() {
     emit stateChanged();
 }
 
-void ScreenshotAnnotationModel::paintOnto(QPainter& painter) const {
+void ScreenshotAnnotationModel::paintOnto(QPainter& painter, bool includeDraft) const {
     const qreal width = strokeWidth();
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setBrush(Qt::NoBrush);
-    const int committed = committedCount();
-    for (int i = 0; i < committed; ++i) {
+    const int limit = includeDraft ? count() : committedCount();
+    for (int i = 0; i < limit; ++i) {
         const Shape& shape = m_shapes.at(i);
         if (shape.kind == Kind::Text) {
             if (shape.text.isEmpty() || shape.points.isEmpty()) continue;

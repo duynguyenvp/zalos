@@ -1,19 +1,18 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZDialog {
     id: root
     objectName: "passcodePopup"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     anchors.centerIn: parent
     width: Math.min(Theme.dp(380), root.overlayItem ? root.overlayItem.width - Theme.dp(32) : Theme.dp(380))
     title: root.stepTitle()
     titleCentered: true
 
-    readonly property Item overlayItem: T.Overlay.overlay
+    readonly property Item overlayItem: ZOverlay.overlay
     property string action: "set"
     property string error: ""
 

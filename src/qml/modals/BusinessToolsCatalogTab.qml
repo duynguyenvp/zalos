@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 Item {
@@ -410,7 +409,8 @@ Item {
 
             ListView {
                 id: prodList
-                T.ScrollBar.vertical: ZScrollBar { policy: T.ScrollBar.AsNeeded }
+                reuseItems: true
+                ZScroll.vertical: ZScrollBar { policy: ZScroll.AsNeeded }
                 anchors.fill: parent
                 clip: true
                 spacing: 8

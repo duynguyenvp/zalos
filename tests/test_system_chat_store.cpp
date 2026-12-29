@@ -1,4 +1,8 @@
 #include "test_system_chat_support.h"
+#include "core/base/text_fold.h"
+#include "core/offline/offline_backfill.h"
+#include "core/network/zalo_api_client.h"
+#include <QRegularExpression>
 
 namespace {
 
@@ -177,6 +181,98 @@ private slots:
             QCOMPARE(upgraded.pragmaForTesting("auto_vacuum"), QString("2"));
             upgraded.clearCache();
         }
+    }
+
+    void testCachedReadsLeaveNoSnapshotBehind() {
+        using Zalos::Core::Models::MessageItem;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("offline.db"));
+        ZaloOfflineStore store(path);
+        QVERIFY(store.isDatabaseOpen());
+        const auto msg = [](const QString& id) {
+            MessageItem m;
+            m.id = id;
+            m.cliMsgId = QStringLiteral("9") + id;
+            m.text = QStringLiteral("Fixture snapshot %1").arg(id);
+            m.messageType = QStringLiteral("text");
+            m.ts = id.toLongLong();
+            return m;
+        };
+        QVERIFY(store.saveMessage(QStringLiteral("u-snap"), msg(QStringLiteral("500"))));
+        const QList<std::function<bool()>> reads{
+            [&store]() { return store.isMineMessage(QStringLiteral("500")) == 0; },
+            [&store]() { return store.resolveMessageIdByCliId(QStringLiteral("u-snap"), QStringLiteral("9500")) == QLatin1String("500"); },
+            [&store]() { return store.resolveMessageIdByCliId(QString(), QStringLiteral("9500")) == QLatin1String("500"); },
+            [&store]() { return store.messageText(QStringLiteral("500")) == QLatin1String("Fixture snapshot 500"); }};
+        for (int i = 0; i < reads.size(); ++i) {
+            const QString other = QString::number(600 + i);
+            QVERIFY(store.saveMessage(QStringLiteral("u-snap-other"), msg(other)));
+            QVERIFY(reads.at(i)());
+            QVERIFY(ZaloOfflineStore::deleteMessagesUpToAt(path, QStringLiteral("u-snap-other"), other, false));
+            QVERIFY2(store.saveMessage(QStringLiteral("u-snap"), msg(QString::number(700 + i))), qPrintable(QString::number(i)));
+        }
+        QCOMPARE(store.loadMessages(QStringLiteral("u-snap")).size(), 1 + int(reads.size()));
+    }
+
+    void testEditedTextReplacesItsSearchEntry() {
+        using Zalos::Core::Models::MessageItem;
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("sqlite")));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ZaloOfflineStore store(dir.filePath(QStringLiteral("offline.db")));
+        QVERIFY(store.ftsReady());
+        MessageItem m;
+        m.id = QStringLiteral("7201");
+        m.messageType = QStringLiteral("text");
+        m.ts = 1000;
+        m.text = QStringLiteral("fixture before");
+        QVERIFY(store.saveMessage(QStringLiteral("u-edit"), m));
+        QCOMPARE(store.searchMessages(QStringLiteral("before")).size(), 1);
+        m.text = QStringLiteral("fixture after");
+        QVERIFY(store.saveMessage(QStringLiteral("u-edit"), m));
+        QCOMPARE(store.searchMessages(QStringLiteral("after")).size(), 1);
+        QVERIFY(store.searchMessages(QStringLiteral("before")).isEmpty());
+        m.text.clear();
+        QVERIFY(store.saveMessage(QStringLiteral("u-edit"), m));
+        QVERIFY(store.searchMessages(QStringLiteral("fixture")).isEmpty());
+        QVERIFY(store.searchMessages(QStringLiteral("after")).isEmpty());
+    }
+
+    void testBoundedDeleteCoversPhoneRowsAndDropsOnlyEmptyChats() {
+        using Zalos::Core::Models::MessageItem;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("offline.db"));
+        ZaloOfflineStore store(path);
+        QVERIFY(store.isDatabaseOpen());
+        const QString conv = QStringLiteral("u-bound");
+        const auto save = [&store, &conv](const QString& id, qint64 ts) {
+            MessageItem m;
+            m.id = id;
+            m.text = QStringLiteral("Fixture bound");
+            m.messageType = QStringLiteral("text");
+            m.ts = ts;
+            return store.saveMessage(conv, m);
+        };
+        const auto ids = [&store, &conv]() {
+            QStringList out;
+            for (const MessageItem& m : store.loadMessages(conv)) out << m.id;
+            return out;
+        };
+        QVERIFY(save(QStringLiteral("1_1"), 1000));
+        QVERIFY(save(QStringLiteral("801"), 2000));
+        QVERIFY(save(QStringLiteral("sys-bound"), 2500));
+        QVERIFY(save(QStringLiteral("1_2"), 3000));
+        QVERIFY(save(QStringLiteral("802"), 4000));
+        QVERIFY(ZaloOfflineStore::deleteMessagesUpToAt(path, conv, QStringLiteral("801"), false));
+        QCOMPARE(ids(), (QStringList{"sys-bound", "1_2", "802"}));
+        QVERIFY(!store.dropEmptyConversation(conv));
+        QCOMPARE(ids().size(), 3);
+        QVERIFY(ZaloOfflineStore::deleteMessagesUpToAt(path, conv, QStringLiteral("802"), false));
+        QCOMPARE(ids(), QStringList{"sys-bound"});
+        QVERIFY(store.dropEmptyConversation(conv));
+        QVERIFY(ids().isEmpty());
     }
 
     void testChunkedDeleteAndRevealOnWorkerConnection() {

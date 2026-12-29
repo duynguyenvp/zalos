@@ -13,13 +13,13 @@ VERSION=""
 if [ -f "${WORKSPACE_DIR}/CMakeLists.txt" ]; then
     while IFS= read -r line; do
         if [[ "$line" =~ project\(zalos\ VERSION\ ([0-9.]+) ]]; then
-            VERSION="1.7.4"
+            VERSION="1.8.1"
             break
         fi
     done < "${WORKSPACE_DIR}/CMakeLists.txt"
 fi
 if [ -z "${VERSION}" ]; then
-    VERSION="1.7.4"
+    VERSION="1.8.1"
 fi
 mkdir -p "${OUTPUT_DIR}"
 
@@ -73,6 +73,9 @@ connect-timeout = 15
 stalled-download-timeout = 300
 EOF
 
+zalos_build_jobs
+zalos_unity_batch_size
+
 echo "==> Building Zalos package via default.nix (${NIX_SYSTEM})..."
 if command -v nix &>/dev/null; then
     NIXPKGS_REV=$(nix eval --raw --impure --expr '(builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked.rev')
@@ -96,7 +99,7 @@ if command -v nix &>/dev/null; then
             }
         ")
         nix-build --no-out-link -E "let pkgs = import (builtins.fetchTarball { url = \"${NIXPKGS_TARBALL}\"; sha256 = \"${NIXPKGS_HASH}\"; }) { system = \"x86_64-linux\"; }; in with pkgs; [ cmake ninja mold pkg-config qt6.qtbase qt6.qtdeclarative pkgsCross.aarch64-multiplatform.buildPackages.gcc makeWrapper ]" >/dev/null
-        TARGET_PATHS=$(nix-build --no-out-link -E "let pkgs = import (builtins.fetchTarball { url = \"${NIXPKGS_TARBALL}\"; sha256 = \"${NIXPKGS_HASH}\"; }) { system = \"aarch64-linux\"; }; drv = import ./default.nix { inherit pkgs; }; roots = drv.buildInputs ++ [ pkgs.pulseaudio pkgs.libpulseaudio ]; closure = builtins.genericClosure { startSet = map (p: { key = p.name; val = p; }) roots; operator = item: map (q: { key = q.name; val = q; }) (item.val.propagatedBuildInputs or []); }; in builtins.concatMap (item: [ item.val item.val.out ] ++ pkgs.lib.optional (item.val ? dev) item.val.dev) closure")
+        TARGET_PATHS=$(nix-build --no-out-link -E "let pkgs = import (builtins.fetchTarball { url = \"${NIXPKGS_TARBALL}\"; sha256 = \"${NIXPKGS_HASH}\"; }) { system = \"aarch64-linux\"; }; drv = import ./default.nix { inherit pkgs; }; roots = drv.buildInputs ++ [ pkgs.pulseaudio pkgs.libpulseaudio ]; closure = builtins.genericClosure { startSet = map (p: { key = p.name; val = p; }) roots; operator = item: map (q: { key = q.name; val = q; }) (item.val.propagatedBuildInputs or []); }; in builtins.concatMap (item: [ item.val item.val.out ] ++ pkgs.lib.optional (item.val ? dev) item.val.dev ++ pkgs.lib.optional (item.val ? lib) item.val.lib) closure ++ [ (pkgs.lib.getLib pkgs.curl) ]")
         TARGET_PATHS_ARR=()
         while IFS= read -r p; do [ -n "${p}" ] && TARGET_PATHS_ARR+=("${p}"); done <<< "${TARGET_PATHS}"
         HOST_TOOLS_FLAT="${HOST_TOOLS_JSON//\{/}"
@@ -114,8 +117,9 @@ if command -v nix &>/dev/null; then
         ROOT_PATHS=""
         PKG_DIRS=""
         OPENH264_LIB=""
+        FFMPEG_ROOT=""
         PULSE_BIN=""
-        PULSE_LIB=""
+        RUNTIME_LIBS=""
         QT_PLUGINS=""
         QML_IMPORTS=""
         INCLUDE_FLAGS=""
@@ -127,10 +131,11 @@ if command -v nix &>/dev/null; then
             [ -d "${p}/lib/pkgconfig" ] && PKG_DIRS="${PKG_DIRS:+${PKG_DIRS}:}${p}/lib/pkgconfig"
             [ -d "${p}/share/pkgconfig" ] && PKG_DIRS="${PKG_DIRS:+${PKG_DIRS}:}${p}/share/pkgconfig"
             [ -f "${p}/lib/libopenh264.so" ] && OPENH264_LIB="${p}/lib/libopenh264.so"
+            if [ -z "${FFMPEG_ROOT}" ] && [ -f "${p}/lib/libavcodec.so" ]; then FFMPEG_ROOT="${p}"; fi
             [ -d "${p}/lib/qt-6/plugins" ] && QT_PLUGINS="${QT_PLUGINS:+${QT_PLUGINS}:}${p}/lib/qt-6/plugins"
             [ -d "${p}/lib/qt-6/qml" ] && QML_IMPORTS="${QML_IMPORTS:+${QML_IMPORTS}:}${p}/lib/qt-6/qml"
             [ -x "${p}/bin/pactl" ] && PULSE_BIN="${PULSE_BIN:+${PULSE_BIN}:}${p}/bin"
-            [ -d "${p}/lib" ] && [[ "${p}" == *pulseaudio* ]] && PULSE_LIB="${PULSE_LIB:+${PULSE_LIB}:}${p}/lib"
+            [ -d "${p}/lib" ] && [[ "${p}" == *pulseaudio* || "${p}" == *ffmpeg* || "${p}" == *curl* ]] && RUNTIME_LIBS="${RUNTIME_LIBS:+${RUNTIME_LIBS}:}${p}/lib"
         done
         export PKG_CONFIG_LIBDIR="${PKG_DIRS}"
         TOOLCHAIN_FILE="/tmp/nix-aarch64-toolchain.cmake"
@@ -163,26 +168,28 @@ TCEOF
             -DCMAKE_INSTALL_PREFIX=/tmp/nix-result \
             -DBUILD_TESTING=OFF \
             -DZALOS_QML_AOT=ON \
+            -DZALOS_UNITY_BATCH_SIZE="${UNITY_BATCH_SIZE}" \
             -DZALOS_SYSTEM_OPUS=ON \
             -DZALOS_SYSTEM_YYJSON=ON
-        cmake --build /tmp/nix-cross-build -j "$(nproc)"
+        cmake --build /tmp/nix-cross-build -j "${BUILD_JOBS}"
         cmake --install /tmp/nix-cross-build
         if [ -x /tmp/nix-result/bin/zalos ]; then
             mv /tmp/nix-result/bin/zalos /tmp/nix-result/bin/.zalos-wrapped
             cat << WEOF > /tmp/nix-result/bin/zalos
 #!/bin/sh
 export ZALOS_OPENH264="\${ZALOS_OPENH264:-${OPENH264_LIB}}"
+${FFMPEG_ROOT:+export ZALOS_FFMPEG_ROOT="\${ZALOS_FFMPEG_ROOT:-${FFMPEG_ROOT}}"}
 export QT_PLUGIN_PATH="${QT_PLUGINS}\${QT_PLUGIN_PATH:+:\$QT_PLUGIN_PATH}"
 export QML2_IMPORT_PATH="${QML_IMPORTS}\${QML2_IMPORT_PATH:+:\$QML2_IMPORT_PATH}"
 export QML_IMPORT_PATH="${QML_IMPORTS}\${QML_IMPORT_PATH:+:\$QML_IMPORT_PATH}"
 ${PULSE_BIN:+export PATH="${PULSE_BIN}\${PATH:+:\$PATH}"}
-${PULSE_LIB:+export LD_LIBRARY_PATH="${PULSE_LIB}\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"}
+${RUNTIME_LIBS:+export LD_LIBRARY_PATH="${RUNTIME_LIBS}\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"}
 exec "\$(dirname "\$0")/.zalos-wrapped" "\$@"
 WEOF
             chmod +x /tmp/nix-result/bin/zalos
         fi
     else
-        nix-build -o /tmp/nix-result -E "import ./default.nix { pkgs = import (builtins.fetchTarball {
+        nix-build --cores "${BUILD_JOBS}" -o /tmp/nix-result -E "import ./default.nix { pkgs = import (builtins.fetchTarball {
             url = \"https://github.com/NixOS/nixpkgs/archive/${NIXPKGS_REV}.tar.gz\"; sha256 = \"${NIXPKGS_HASH}\"; }) { ${PKGS_ARGS} }; }"
     fi
     OUT_ARCH="${NIX_SYSTEM%-linux}"

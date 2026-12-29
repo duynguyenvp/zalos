@@ -111,11 +111,34 @@ SearchFilterSql buildSearchFilter(const Db::Database& db, const SearchQuery& par
         else addInClause(filter, QStringLiteral("m.conv_id"), ids);
     }
     if (!parsed.sender.isEmpty()) {
-        const QStringList names = valuesMatching(
-            db, QStringLiteral("SELECT sender_name, sender_name FROM messages WHERE sender_name <> '' GROUP BY sender_name;"),
-            parsed.sender);
-        if (names.isEmpty()) filter.impossible = true;
-        else addInClause(filter, QStringLiteral("m.sender_name"), names);
+        const QString folded = foldForSearch(parsed.sender);
+        if (!convId.isEmpty()) {
+            QStringList names;
+            Db::Query q(db);
+            if (q.prepare(QStringLiteral("SELECT DISTINCT sender_name FROM messages WHERE conv_id = :conv AND sender_name <> '';"))) {
+                q.bindValue(QStringLiteral(":conv"), convId);
+                if (q.exec()) {
+                    while (q.next()) {
+                        const QString name = q.textAt(0);
+                        if (foldForSearch(name).contains(folded)) names << name;
+                    }
+                }
+            }
+            if (names.isEmpty()) filter.impossible = true;
+            else addInClause(filter, QStringLiteral("m.sender_name"), names);
+        } else {
+            const QStringList profileIds = valuesMatching(
+                db, QStringLiteral("SELECT id, name FROM profiles WHERE name <> '';"), parsed.sender);
+            if (!profileIds.isEmpty()) {
+                addInClause(filter, QStringLiteral("m.sender_id"), profileIds);
+            } else {
+                const QStringList names = valuesMatching(
+                    db, QStringLiteral("SELECT sender_name, sender_name FROM messages WHERE sender_name <> '' GROUP BY sender_name;"),
+                    parsed.sender);
+                if (names.isEmpty()) filter.impossible = true;
+                else addInClause(filter, QStringLiteral("m.sender_name"), names);
+            }
+        }
     }
     if (parsed.kind == QLatin1String("link")) {
         filter.sql += QStringLiteral(" AND (m.message_type = 'link' OR m.text LIKE '%://%')");
@@ -132,6 +155,15 @@ SearchFilterSql buildSearchFilter(const Db::Database& db, const SearchQuery& par
         filter.binds.append({QStringLiteral(":beforeTs"), QDateTime(parsed.before, QTime(0, 0)).toMSecsSinceEpoch()});
     }
     return filter;
+}
+
+const QString kHitColumns = QStringLiteral("m.id, m.conv_id, m.sender_name, m.text, m.ts, m.sender_id, m.sender_avatar, m.is_mine, m.message_type");
+
+QString indexedSearchSql(const SearchFilterSql& filter) {
+    return QStringLiteral("SELECT %1 FROM messages_fts f CROSS JOIN messages m ON m.rowid = f.rowid "
+                          "WHERE messages_fts MATCH :match AND (m.expire_on = 0 OR m.expire_on > :now)%2 "
+                          "ORDER BY m.ts DESC LIMIT :limit;")
+        .arg(kHitColumns, filter.sql);
 }
 
 ZaloOfflineStore::SearchHit hitFrom(const Db::Query& q) {
@@ -177,13 +209,12 @@ QVector<ZaloOfflineStore::SearchHit> ZaloOfflineStore::searchMessagesOn(const Db
     const SearchFilterSql filter = buildSearchFilter(db, parsed, convId);
     if (filter.impossible) return hits;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const QString columns = QStringLiteral("m.id, m.conv_id, m.sender_name, m.text, m.ts, m.sender_id, m.sender_avatar, m.is_mine, m.message_type");
 
     if (match.isEmpty()) {
         Db::Query q(db);
         q.prepare(QStringLiteral("SELECT %1 FROM messages m WHERE m.is_recalled = 0 AND m.message_type <> 'system' "
                                  "AND (m.expire_on = 0 OR m.expire_on > :now)%2 ORDER BY m.ts DESC LIMIT :limit;")
-                      .arg(columns, filter.sql));
+                      .arg(kHitColumns, filter.sql));
         q.bindValue(QStringLiteral(":now"), now);
         q.bindValue(QStringLiteral(":limit"), limit);
         bindFilter(q, filter);
@@ -198,7 +229,7 @@ QVector<ZaloOfflineStore::SearchHit> ZaloOfflineStore::searchMessagesOn(const Db
         s.prepare(QStringLiteral("SELECT %1 FROM messages m WHERE m.is_recalled = 0 AND m.message_type <> 'system' "
                                  "AND length(m.text) > 0 AND (m.expire_on = 0 OR m.expire_on > :now)%2 "
                                  "ORDER BY m.ts DESC LIMIT 20000;")
-                      .arg(columns, filter.sql));
+                      .arg(kHitColumns, filter.sql));
         s.bindValue(QStringLiteral(":now"), now);
         bindFilter(s, filter);
         if (!s.exec()) return hits;
@@ -211,10 +242,7 @@ QVector<ZaloOfflineStore::SearchHit> ZaloOfflineStore::searchMessagesOn(const Db
     }
 
     Db::Query q(db);
-    q.prepare(QStringLiteral("SELECT %1 FROM messages_fts f JOIN messages m ON m.rowid = f.rowid "
-                             "WHERE messages_fts MATCH :match AND (m.expire_on = 0 OR m.expire_on > :now)%2 "
-                             "ORDER BY m.ts DESC LIMIT :limit;")
-                  .arg(columns, filter.sql));
+    q.prepare(indexedSearchSql(filter));
     q.bindValue(QStringLiteral(":match"), match);
     q.bindValue(QStringLiteral(":now"), now);
     q.bindValue(QStringLiteral(":limit"), limit);
@@ -222,6 +250,21 @@ QVector<ZaloOfflineStore::SearchHit> ZaloOfflineStore::searchMessagesOn(const Db
     if (!q.exec()) return hits;
     while (q.next()) hits.append(hitFrom(q));
     return hits;
+}
+
+QStringList ZaloOfflineStore::searchPlanForTesting(const QString& query, const QString& convId) const {
+    const SearchQuery parsed = parseSearchQuery(query);
+    const SearchFilterSql filter = buildSearchFilter(m_db, parsed, convId);
+    QStringList steps;
+    Db::Query q(m_db);
+    q.prepare(QStringLiteral("EXPLAIN QUERY PLAN ") + indexedSearchSql(filter));
+    q.bindValue(QStringLiteral(":match"), ftsQuery(parsed.text));
+    q.bindValue(QStringLiteral(":now"), QDateTime::currentMSecsSinceEpoch());
+    q.bindValue(QStringLiteral(":limit"), 60);
+    bindFilter(q, filter);
+    if (!q.exec()) return steps;
+    while (q.next()) steps << q.textAt(3);
+    return steps;
 }
 
 }

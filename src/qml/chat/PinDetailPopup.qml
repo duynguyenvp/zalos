@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZPopup {
@@ -15,10 +14,13 @@ ZPopup {
     }
     id: pinDetailPopup
     objectName: "pinDetailPopup"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     onAboutToShow: {
         pinDetailText.deselect();
         pinDetailFlick.contentY = 0;
+    }
+    function openEditNote(): void {
+        editNoteLazy.open();
     }
     readonly property PinDetailView pinView: ZaloClient.pinDetailView(pinDetailPopup.topicId)
     readonly property string fullText: pinView.text
@@ -46,7 +48,7 @@ ZPopup {
     height: Math.min(pinDetailPopup.hostHeight - 60, pinDetailColumn.implicitHeight + 2 * padding)
     modal: true
     padding: 16
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
     background: Rectangle { color: ThemeManager.surfaceColor; radius: 12; border.color: ThemeManager.popupBorderColor }
     contentItem: ColumnLayout {
         id: pinDetailColumn
@@ -149,7 +151,7 @@ ZPopup {
                 cursorShape: pinDetailImage.status === Image.Loading ? Qt.BusyCursor : Qt.PointingHandCursor
                 onClicked: {
                     if (pinDetailPopup.imageShown)
-                        ZaloClient.openLink(pinDetailPopup.href !== "" ? pinDetailPopup.href : pinDetailPopup.image);
+                        ZaloClient.links.openLink(pinDetailPopup.href !== "" ? pinDetailPopup.href : pinDetailPopup.image);
                     else if (pinDetailImage.status !== Image.Loading)
                         pinDetailPopup.retryImages();
                 }
@@ -165,13 +167,13 @@ ZPopup {
             contentHeight: pinDetailText.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            T.ScrollBar.vertical: ZScrollBar { policy: pinDetailFlick.contentHeight > pinDetailFlick.height ? T.ScrollBar.AsNeeded : T.ScrollBar.AlwaysOff }
+            ZScroll.vertical: ZScrollBar { policy: pinDetailFlick.contentHeight > pinDetailFlick.height ? ZScroll.AsNeeded : ZScroll.AlwaysOff }
             TextEdit {
                 id: pinDetailText
                 width: pinDetailFlick.width - 8
-                text: Theme.linkStyle + ZaloClient.linkifyText(pinDetailPopup.fullText)
+                text: Theme.linkStyle + ZaloClient.links.linkifyText(pinDetailPopup.fullText)
                 textFormat: TextEdit.RichText
-                onLinkActivated: function(link: string): void { ZaloClient.openLink(link); }
+                onLinkActivated: function(link: string): void { ZaloClient.links.openLink(link); }
                 HoverHandler { cursorShape: pinDetailText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
                 readOnly: true
                 selectByMouse: true
@@ -189,7 +191,7 @@ ZPopup {
             visible: pinDetailPopup.href !== "" && pinDetailPopup.href !== pinDetailPopup.fullText
             text: pinDetailPopup.href
             elide: Text.ElideMiddle
-            onClicked: ZaloClient.openLink(pinDetailPopup.href)
+            onClicked: ZaloClient.links.openLink(pinDetailPopup.href)
         }
         ZText {
             Layout.fillWidth: true
@@ -214,7 +216,7 @@ ZPopup {
                 visible: pinDetailPopup.detailType === 1 && ZaloClient.currentConversationIsGroup
                 variant: "secondary"
                 text: I18n.t("Sửa", "Edit")
-                onClicked: editNoteDialog.open()
+                onClicked: pinDetailPopup.openEditNote()
             }
             Item { Layout.fillWidth: true }
             ZButton {
@@ -230,26 +232,28 @@ ZPopup {
                 variant: "primary"
                 text: pinDetailText.selectedText !== "" ? I18n.t("Sao chép đoạn chọn", "Copy selection")
                                                              : I18n.t("Sao chép", "Copy")
-                onClicked: pinDetailPopup.copyRequested(pinDetailText.selectedText !== "" ? pinDetailText.selectedText
+                onClicked: pinDetailPopup.copyRequested(pinDetailText.selectedText !== "" ? TextUtils.selectionText(pinDetailText.selectedText)
                                                                                   : pinDetailPopup.fullText)
             }
         }
-        ZConfirmDialog {
-            id: editNoteDialog
-            objectName: "editNoteDialog"
-            maxWidth: 360
-            title: I18n.t("Sửa ghi chú", "Edit note")
-            okText: I18n.t("Lưu", "Save")
-            okEnabled: TextUtils.trimmed(noteField.text) !== "" && TextUtils.trimmed(noteField.text) !== pinDetailPopup.fullText
-            onAboutToShow: noteField.text = pinDetailPopup.fullText
-            onAccepted: {
-                ZaloClient.pins.editNote(pinDetailPopup.pinView.topicId, noteField.text);
-                pinDetailPopup.close();
-            }
-            ZTextField {
-                id: noteField
-                Layout.fillWidth: true
-                placeholderText: I18n.t("Nội dung ghi chú", "Note text")
+        LazyPopup {
+            id: editNoteLazy
+            ZConfirmDialog {
+                objectName: "editNoteDialog"
+                maxWidth: 360
+                title: I18n.t("Sửa ghi chú", "Edit note")
+                okText: I18n.t("Lưu", "Save")
+                okEnabled: TextUtils.trimmed(noteField.text) !== "" && TextUtils.trimmed(noteField.text) !== pinDetailPopup.fullText
+                onAboutToShow: noteField.text = pinDetailPopup.fullText
+                onAccepted: {
+                    ZaloClient.pins.editNote(pinDetailPopup.pinView.topicId, noteField.text);
+                    pinDetailPopup.close();
+                }
+                ZTextField {
+                    id: noteField
+                    Layout.fillWidth: true
+                    placeholderText: I18n.t("Nội dung ghi chú", "Note text")
+                }
             }
         }
     }

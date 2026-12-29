@@ -4,15 +4,21 @@ import QtQuick.Layouts
 import Zalos
 
 Item {
-    ZConfirmDialog {
-        id: upgradeConfirm
-        danger: true
-        title: I18n.t("Nâng cấp thành Cộng đồng?", "Upgrade to a Community?")
-        message: I18n.t("Nhóm sẽ thành Cộng đồng và không thể chuyển lại thành nhóm thường.", "The group becomes a Community and cannot go back to a regular group.")
-        okText: I18n.t("Nâng cấp", "Upgrade")
-        onAccepted: ZaloClient.groupAdmin.upgradeGroupToCommunity(ZaloClient.groupAdmin.groupId)
-    }
     id: root
+    function openUpgradeConfirm(): void {
+        upgradeConfirmLazy.open();
+    }
+    LazyPopup {
+        id: upgradeConfirmLazy
+        destroyOnClose: true
+        ZConfirmDialog {
+            danger: true
+            title: I18n.t("Nâng cấp thành Cộng đồng?", "Upgrade to a Community?")
+            message: I18n.t("Nhóm sẽ thành Cộng đồng và không thể chuyển lại thành nhóm thường.", "The group becomes a Community and cannot go back to a regular group.")
+            okText: I18n.t("Nâng cấp", "Upgrade")
+            onAccepted: ZaloClient.groupAdmin.upgradeGroupToCommunity(ZaloClient.groupAdmin.groupId)
+        }
+    }
     anchors.fill: parent
     readonly property bool canEdit: ZaloClient.groupAdmin.canAdminister
     readonly property bool settingsKnown: ZaloClient.social.groupSettings.known
@@ -39,7 +45,7 @@ Item {
     readonly property int pendingFocusLimit: 30
     function revealPending(): void {
         root.pendingFocusAttempts += 1;
-        const flick = scroll.contentItem as Flickable;
+        const flick = scroll;
         if (!flick) return;
         if (flick.dragging || flick.flicking) {
             root.pendingFocusAttempts = root.pendingFocusLimit;
@@ -159,13 +165,9 @@ Item {
                 spacing: Theme.dp(6)
 
                 SectionTitle { text: I18n.t("Link tham gia nhóm", "Group invite link") }
-                RowLayout {
-                    id: linkLoadingRow
+                ZLoadingRow {
                     visible: !ZaloClient.groupAdmin.link.loaded && ZaloClient.groupAdmin.link.error !== true && ZaloClient.isLoggedIn
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(8)
-                    ZBusyIndicator { width: Theme.dp(16); height: Theme.dp(16); running: linkLoadingRow.visible }
-                    SettingsSectionHint { text: I18n.t("Đang tải…", "Loading…") }
+                    text: I18n.t("Đang tải…", "Loading…")
                 }
                 SettingsSectionHint {
                     visible: !ZaloClient.groupAdmin.link.loaded && ZaloClient.groupAdmin.link.error !== true && !ZaloClient.isLoggedIn
@@ -240,13 +242,9 @@ Item {
                 ZDivider { color: ThemeManager.dividerColor }
 
                 SectionTitle { text: I18n.t("Cho phép thành viên", "Members can") }
-                RowLayout {
-                    id: settingsLoadingRow
+                ZLoadingRow {
                     visible: !root.settingsKnown
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(8)
-                    ZBusyIndicator { width: Theme.dp(16); height: Theme.dp(16); running: settingsLoadingRow.visible }
-                    SettingsSectionHint { text: I18n.t("Đang tải cài đặt nhóm…", "Loading group settings…") }
+                    text: I18n.t("Đang tải cài đặt nhóm…", "Loading group settings…")
                 }
                 SettingsSectionHint {
                     visible: root.settingsKnown && !root.canEdit
@@ -275,13 +273,13 @@ Item {
                         onClicked: ZaloClient.groupAdmin.reviewAll(true)
                     }
                 }
-                RowLayout {
-                    id: pendingLoadingRow
-                    visible: root.canEdit && ZaloClient.social.groupPending.length === 0 && !ZaloClient.groupAdmin.pendingLoaded
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(8)
-                    ZBusyIndicator { width: Theme.dp(16); height: Theme.dp(16); running: pendingLoadingRow.visible }
-                    SettingsSectionHint { text: I18n.t("Đang tải…", "Loading…") }
+                ZLoadingRow {
+                    visible: root.canEdit && ZaloClient.social.groupPending.length === 0 && !ZaloClient.groupAdmin.pendingLoaded && !ZaloClient.groupAdmin.pendingFailed
+                    text: I18n.t("Đang tải…", "Loading…")
+                }
+                SettingsSectionHint {
+                    visible: root.canEdit && ZaloClient.social.groupPending.length === 0 && !ZaloClient.groupAdmin.pendingLoaded && ZaloClient.groupAdmin.pendingFailed
+                    text: I18n.t("Chưa tải được danh sách. Hãy mở lại để thử lại.", "Couldn't load the list. Reopen to try again.")
                 }
                 SettingsSectionHint {
                     visible: root.canEdit && ZaloClient.social.groupPending.length === 0 && ZaloClient.groupAdmin.pendingLoaded
@@ -311,13 +309,13 @@ Item {
                     text: I18n.t("Chặn khỏi nhóm", "Blocked from the group")
                           + (ZaloClient.social.groupBlocked.length > 0 ? " (" + ZaloClient.social.groupBlocked.length + ")" : "")
                 }
-                RowLayout {
-                    id: blockedLoadingRow
-                    visible: root.canEdit && ZaloClient.social.groupBlocked.length === 0 && !ZaloClient.groupAdmin.blockedLoaded
-                    Layout.fillWidth: true
-                    spacing: Theme.dp(8)
-                    ZBusyIndicator { width: Theme.dp(16); height: Theme.dp(16); running: blockedLoadingRow.visible }
-                    SettingsSectionHint { text: I18n.t("Đang tải…", "Loading…") }
+                ZLoadingRow {
+                    visible: root.canEdit && ZaloClient.social.groupBlocked.length === 0 && !ZaloClient.groupAdmin.blockedLoaded && !ZaloClient.groupAdmin.blockedFailed
+                    text: I18n.t("Đang tải…", "Loading…")
+                }
+                SettingsSectionHint {
+                    visible: root.canEdit && ZaloClient.social.groupBlocked.length === 0 && !ZaloClient.groupAdmin.blockedLoaded && ZaloClient.groupAdmin.blockedFailed
+                    text: I18n.t("Chưa tải được danh sách. Hãy mở lại để thử lại.", "Couldn't load the list. Reopen to try again.")
                 }
                 SettingsSectionHint {
                     visible: root.canEdit && ZaloClient.social.groupBlocked.length === 0 && ZaloClient.groupAdmin.blockedLoaded
@@ -374,7 +372,7 @@ Item {
                     variant: "secondary"
                     iconName: "group_add"
                     text: I18n.t("Nâng cấp thành Cộng đồng", "Upgrade to Community")
-                    onClicked: upgradeConfirm.open()
+                    onClicked: root.openUpgradeConfirm()
                 }
             }
         }

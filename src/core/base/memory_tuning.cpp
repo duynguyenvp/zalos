@@ -1,4 +1,5 @@
 #include "core/base/memory_tuning.h"
+#include "core/base/zstd_util.h"
 
 #include <QByteArray>
 #include <QFile>
@@ -110,12 +111,14 @@ void decayProcessHeap() {
 }
 
 void releaseThreadHeap() {
+    ZstdUtil::releaseThreadZstdContexts();
 #if defined(__linux__) && defined(__ELF__)
     if (mi_collect) mi_collect(false);
 #endif
 }
 
 void trimProcessHeap() {
+    ZstdUtil::releaseThreadZstdContexts();
 #if defined(__linux__) && defined(__ELF__)
     if (mi_collect) mi_collect(true);
 #endif

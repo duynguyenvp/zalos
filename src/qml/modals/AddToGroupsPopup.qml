@@ -1,19 +1,18 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Templates as T
 import Zalos
 
 ZPopup {
     id: root
     objectName: "addToGroupsPopup"
-    parent: T.Overlay.overlay
+    parent: ZOverlay.overlay
     anchors.centerIn: parent
-    width: Math.min(T.Overlay.overlay.width - 32, 380)
-    height: Math.min(T.Overlay.overlay.height - 40, 520)
+    width: Math.min(ZOverlay.overlay.width - 32, 380)
+    height: Math.min(ZOverlay.overlay.height - 40, 520)
     modal: true
     padding: 16
-    closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
+    closePolicy: ZPopupBase.CloseOnEscape | ZPopupBase.CloseOnPressOutside
     property string userId: ""
     property string displayName: ""
     readonly property GroupInviteModel groupModel: GroupInviteModel {}

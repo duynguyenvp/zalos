@@ -83,12 +83,41 @@ struct CurlReplyShared {
     QMutex mutex;
     CurlReply* target{nullptr};
     std::atomic<bool> cancelled{false};
+    QList<QByteArray> pendingChunks;
+    int pendingHop{-1};
+    bool flushQueued{false};
 
     void post(std::function<void(CurlReply*)> fn) {
         QMutexLocker lock(&mutex);
         if (!target) return;
         CurlReply* reply = target;
         QMetaObject::invokeMethod(reply, [reply, fn = std::move(fn)]() { fn(reply); }, Qt::QueuedConnection);
+    }
+
+    void postChunk(int hop, QByteArray chunk) {
+        QMutexLocker lock(&mutex);
+        if (!target || chunk.isEmpty()) return;
+        if (pendingHop != hop) {
+            pendingChunks.clear();
+            pendingHop = hop;
+        }
+        pendingChunks.append(std::move(chunk));
+        if (flushQueued) return;
+        flushQueued = true;
+        CurlReply* reply = target;
+        auto self = this;
+        QMetaObject::invokeMethod(reply, [reply, self]() {
+            QList<QByteArray> batch;
+            int batchHop = -1;
+            {
+                QMutexLocker inner(&self->mutex);
+                self->flushQueued = false;
+                if (!self->target) return;
+                batchHop = self->pendingHop;
+                batch.swap(self->pendingChunks);
+            }
+            if (!batch.isEmpty()) reply->handleDataBatch(batchHop, batch);
+        }, Qt::QueuedConnection);
     }
 };
 
@@ -119,8 +148,7 @@ struct CurlReplyWorker {
             if (colon > 0) head.headers.append({line.left(colon).trimmed(), line.mid(colon + 1).trimmed()});
         };
         callbacks.data = [&shared, hop](const char* data, qsizetype size) {
-            QByteArray chunk(data, size);
-            shared->post([hop, chunk = std::move(chunk)](CurlReply* reply) { reply->handleData(hop, chunk); });
+            shared->postChunk(hop, QByteArray(data, size));
             return true;
         };
         const Curl::Result result = Curl::perform(transfer, callbacks);
@@ -154,20 +182,33 @@ CurlReply::~CurlReply() {
 void CurlReply::abort() {
     if (m_done) return;
     m_shared->cancelled.store(true);
-    m_buffer.clear();
+    m_chunks.clear();
+    m_chunkOffset = 0;
+    m_bufferedBytes = 0;
     fail(OperationCanceledError, QStringLiteral("Operation canceled"));
 }
 
 qint64 CurlReply::bytesAvailable() const {
-    return m_buffer.size() + QNetworkReply::bytesAvailable();
+    return m_bufferedBytes + QNetworkReply::bytesAvailable();
 }
 
 qint64 CurlReply::readData(char* data, qint64 maxSize) {
-    if (m_buffer.isEmpty()) return m_done ? -1 : 0;
-    const qint64 n = qMin<qint64>(maxSize, m_buffer.size());
-    std::memcpy(data, m_buffer.constData(), size_t(n));
-    m_buffer.remove(0, n);
-    return n;
+    if (m_bufferedBytes == 0) return m_done ? -1 : 0;
+    qint64 copied = 0;
+    while (copied < maxSize && !m_chunks.empty()) {
+        const QByteArray& front = m_chunks.front();
+        const qsizetype avail = front.size() - m_chunkOffset;
+        const qint64 take = qMin<qint64>(maxSize - copied, avail);
+        std::memcpy(data + copied, front.constData() + m_chunkOffset, size_t(take));
+        copied += take;
+        m_chunkOffset += qsizetype(take);
+        m_bufferedBytes -= take;
+        if (m_chunkOffset >= front.size()) {
+            m_chunks.pop_front();
+            m_chunkOffset = 0;
+        }
+    }
+    return copied;
 }
 
 int CurlReply::redirectPolicy() const {
@@ -271,8 +312,25 @@ void CurlReply::handleHead(int hop, const Head& head) {
 
 void CurlReply::handleData(int hop, const QByteArray& chunk) {
     if (hop != m_hop || m_done || m_redirecting || chunk.isEmpty()) return;
-    m_buffer += chunk;
+    m_chunks.push_back(chunk);
+    m_bufferedBytes += chunk.size();
     m_received += chunk.size();
+    emit readyRead();
+    if (m_done) return;
+    emit downloadProgress(m_received, m_total);
+}
+
+void CurlReply::handleDataBatch(int hop, const QList<QByteArray>& chunks) {
+    if (hop != m_hop || m_done || m_redirecting || chunks.isEmpty()) return;
+    qint64 added = 0;
+    for (const QByteArray& chunk : chunks) {
+        if (chunk.isEmpty()) continue;
+        m_chunks.push_back(chunk);
+        added += chunk.size();
+    }
+    if (added == 0) return;
+    m_bufferedBytes += added;
+    m_received += added;
     emit readyRead();
     if (m_done) return;
     emit downloadProgress(m_received, m_total);

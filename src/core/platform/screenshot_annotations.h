@@ -46,14 +46,15 @@ public:
     quint64 topStamp() const { return m_undo.isEmpty() ? 0 : m_undo.constLast().stamp; }
     qreal strokeWidth() const;
     int fontPixelSize() const;
+    QSize renderedSize() const { return m_renderedSize; }
 
     void setPlacement(const QRectF& contentNorm, const QRectF& contentInBase, const QSize& renderedSize);
-    void paintOnto(QPainter& painter) const;
+    void paintOnto(QPainter& painter, bool includeDraft = false) const;
     void reset();
 
     static quint64 nextStamp();
 
-    Q_INVOKABLE void beginShape(const QString& kind, qreal nx, qreal ny);
+    Q_INVOKABLE void beginShape(const QString& kind, qreal nx, qreal ny, const QString& colorHex = QString());
     Q_INVOKABLE void extendShape(qreal nx, qreal ny);
     Q_INVOKABLE void endShape(const QString& text = QString());
     Q_INVOKABLE void undo();
